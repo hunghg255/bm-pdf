@@ -38,7 +38,7 @@ test "xref stream packing retains source 32-bit shifts and releases failed alloc
 fn exercisePacking(allocator: Allocator) !void {
     const rows = [_][]const i32{ &.{ 2, 0x12345678, 3 }, &.{ 0, -1, 65535 } };
     const sizes = [_][]const u32{ &.{ 1, 6, 1 }, &.{ 1, 1, 2 } };
-    const packed = try encode(allocator, &rows, &sizes, &.{ 1, 6, 2 });
-    defer allocator.free(packed);
-    try std.testing.expectEqualSlices(u8, &.{ 2, 0x56, 0x78, 0x12, 0x34, 0x56, 0x78, 0, 3, 0, 0, 0, 0, 0, 0, 255, 255, 255 }, packed);
+    const encoded = try encode(allocator, &rows, &sizes, &.{ 1, 6, 2 });
+    defer allocator.free(encoded);
+    try std.testing.expectEqualSlices(u8, &.{ 2, 0x56, 0x78, 0x12, 0x34, 0x56, 0x78, 0, 3, 0, 0, 0, 0, 0, 0, 255, 255, 255 }, encoded);
 }

@@ -16,13 +16,13 @@ unique implementation. Symbols and built-in base-class members are excluded.
 
 ## Totals
 
-- Exports: 311; missing: 176; shape-present-unverified: 135.
+- Exports: 311; missing: 174; shape-present-unverified: 137.
 - Members: 2114; declared public members: 1361.
-- Member instance-state-uninspected: 121.
+- Member instance-state-uninspected: 139.
 - Member missing: 180.
-- Member missing-export: 1063.
-- Member shape-present-unverified: 750.
-- Upstream test files: 65; native Node test files: 40.
+- Member missing-export: 1016.
+- Member shape-present-unverified: 779.
+- Upstream test files: 65; native Node test files: 41.
 
 ## Export Matrix
 
@@ -97,7 +97,7 @@ unique implementation. Symbols and built-in base-class members are excluded.
 | `PDFContentStream` | shape-present-unverified | 14 | 0 | 2 |
 | `PDFContext` | shape-present-unverified | 21 | 0 | 4 |
 | `PDFCrossRefSection` | shape-present-unverified | 7 | 0 | 0 |
-| `PDFCrossRefStream` | missing | 17 | 17 | 0 |
+| `PDFCrossRefStream` | shape-present-unverified | 17 | 0 | 2 |
 | `PDFDict` | shape-present-unverified | 18 | 0 | 1 |
 | `PDFDocument` | shape-present-unverified | 47 | 0 | 4 |
 | `PDFDropdown` | shape-present-unverified | 40 | 1 | 3 |
@@ -119,7 +119,7 @@ unique implementation. Symbols and built-in base-class members are excluded.
 | `PDFObjectCopier` | missing | 2 | 2 | 0 |
 | `PDFObjectParser` | missing | 3 | 3 | 0 |
 | `PDFObjectParsingError` | missing | 0 | 0 | 0 |
-| `PDFObjectStream` | missing | 14 | 14 | 0 |
+| `PDFObjectStream` | shape-present-unverified | 14 | 0 | 2 |
 | `PDFObjectStreamParser` | missing | 5 | 5 | 0 |
 | `PDFOperator` | shape-present-unverified | 5 | 0 | 0 |
 | `PDFOperatorNames` | shape-present-unverified | 0 | 0 | 0 |

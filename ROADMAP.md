@@ -1142,3 +1142,21 @@ baseline does not close the complete source/API/type/test-case inventory gate.
   document context. Live trailerInfo/graph coherence, managed structures,
   enumeration/counters, writers, real fontkit, public types and browser/native
   platforms remain required. The original full rewrite goal remains open.
+
+## Object streams and cross-reference streams
+
+- Exported PDFObjectStream and PDFCrossRefStream on top of the existing
+  PDFFlateStream/Cache adapters. Object offsets/strings use the native document
+  structure formatter; cross-reference entry packing uses native `xref_stream.zig`
+  and keeps upstream's 32-bit shift/width quirks for large, negative, fractional
+  and non-finite values. Caches invalidate after each added entry.
+- Seven differential tests compare string/size/partial-target byte output against
+  pdf-lib 1.17.1 (upstream spec fixtures plus edge values), clone/context behavior,
+  empty-object-stream errors, encoded content via independent zlib inflation, and
+  a byte-identical PDF assembled from an object stream plus xref stream that both
+  engines load. Flate bytes are verified by decoding, not by matching pako output.
+- Toolchain note: renamed a test-local identifier that is a keyword in Zig 0.17.0.
+- Validation: zig build test, zig build, 288 Node tests and api:check pass on
+  Linux x64 (Zig 0.17.0, Node 22). Inventory now records 174 missing and 137
+  shape-present-unverified exports out of 311. PDFWriter/PDFStreamWriter, managed
+  structures, real fontkit, public types and browser/native platform gates remain.
