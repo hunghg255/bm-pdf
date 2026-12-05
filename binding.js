@@ -8,15 +8,15 @@
 function loadWasmInNode() {
   const { readFileSync } = require('node:fs');
   const path = require('node:path');
-  const { WASI } = require('node:wasi');
   const { instantiateNapiModuleSync } = require('@emnapi/core');
   const { getDefaultContext } = require('@emnapi/runtime');
   const file = process.env.BM_PDF_WASM_PATH || path.join(__dirname, 'dist', 'bm-pdf.wasm');
-  const wasi = new WASI({ version: 'preview1' });
-  if (typeof wasi.initialize !== 'function') {
-    wasi.initialize = instance => { wasi.setMemory(instance.exports.memory); instance.exports._initialize?.(); };
-  }
-  const { napiModule } = instantiateNapiModuleSync(readFileSync(file), { context: getDefaultContext(), wasi });
+  // The module only needs emnapi's WASI shims (as in browsers), so node:wasi
+  // and its experimental-feature warning are not involved.
+  const { napiModule } = instantiateNapiModuleSync(readFileSync(file), {
+    context: getDefaultContext(),
+    beforeInit({ instance }) { if (typeof instance.exports._initialize === 'function') instance.exports._initialize(); },
+  });
   return napiModule.exports;
 }
 
@@ -26,9 +26,10 @@ function load() {
   try {
     return require('./zig-out/bm-pdf.node');
   } catch (error) {
-    // No native addon for this platform: the portable WebAssembly build works
-    // everywhere Node.js has WASI.
-    if (error && error.code !== 'MODULE_NOT_FOUND') throw error;
+    // No usable native addon (not built, or built for another platform/ABI):
+    // the portable WebAssembly build works everywhere Node.js has WASI.
+    // BM_PDF_WASM=0 requires the native addon and reports its load error.
+    if (typeof process !== 'undefined' && process.env && process.env.BM_PDF_WASM === '0') throw error;
     return loadWasmInNode();
   }
 }

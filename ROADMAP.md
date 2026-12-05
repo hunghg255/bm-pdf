@@ -1223,3 +1223,38 @@ baseline does not close the complete source/API/type/test-case inventory gate.
   candidates: upstream validators/utils (`assertIs`, `assertIsOneOf`, ...) and
   their TypeError messages, Acro*/annotation low-level classes, page tree/leaf,
   PDFObjectCopier/parsers, document-context enumeration and fontkit/platforms.
+
+## WebAssembly, browser bundle and production packaging
+
+- `npm run build:wasm` builds `dist/bm-pdf.wasm` (wasm32-wasi, ReleaseSmall)
+  through napi-zig/emnapi. `binding.js` picks the browser-installed binding,
+  the WebAssembly build (`BM_PDF_WASM=1`, or whenever no usable native addon
+  loads) or the local native addon. Node.js runs the module with emnapi's own
+  WASI shims, as browsers do, so `node:wasi` is not required.
+- Native buffer APIs that mutated buffers nested in structs (LZW reader state,
+  Flate back-references) take top-level buffers or return new bytes, since
+  emnapi copies back only top-level Buffer arguments.
+- `npm run build:browser` emits `dist/bm-pdf.browser.mjs` (+ minified/map): an
+  ES module whose default `init(url|Response|bytes|Module)` loads the engine and
+  fills the 184 named exports. A Playwright test drives Chromium through fonts
+  (standard and fontkit subsets), drawing, PNG/JPEG, forms, metadata,
+  attachments, load/edit/copy/embed/flatten; outputs are checked with pdf-lib
+  and poppler.
+- Package exports map `browser` conditions to the bundle; the native addon is
+  not published. An `npm pack` consumer smoke test installs the tarball into a
+  clean project, runs it from Node (WebAssembly fallback) and from an
+  esbuild bundle in Chromium.
+- Loading recovers malformed files like pdf-lib (object scan, merged trailers,
+  object streams, missing `endobj`, wrong `/Length`, catalog repair); the nine
+  pdf-lib asset PDFs in `test/fixtures/pdfs` load/edit/save with pdf-lib's
+  outcomes, and saved pages render pixel-identical to pdf-lib's with poppler.
+  Form appearance updates no longer re-snapshot the document per field
+  (726-field form: 234 s -> 1.5 s).
+- Memory: 600 create/draw/form/save + load/edit/save cycles plateau (native
+  ~93 MB RSS, WebAssembly ~190 MB RSS including the linear-memory high-water
+  mark, which WebAssembly cannot shrink).
+- Validation: zig build test, 307 native tests, 307 WebAssembly tests, the
+  Chromium e2e test and api:check pass.
+- Known limits: browsers other than Chromium are not exercised;
+  `useObjectStreams`, `parseSpeed` and `ignoreEncryption` options are rejected;
+  127 upstream exports (mostly low-level core classes) are missing; no `.d.ts`.

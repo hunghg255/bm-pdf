@@ -49,6 +49,33 @@ async function main() {
 main();
 ```
 
+### Browsers and other WebAssembly hosts
+
+`npm run build:wasm && npm run build:browser` produces `dist/bm-pdf.wasm` and
+`dist/bm-pdf.browser.mjs` (plus a minified `.min.mjs`). The browser module has
+the same named exports as the Node entry; they are filled in once the default
+export `init()` has loaded the engine:
+
+```javascript
+import init, { PDFDocument, StandardFonts, rgb } from 'bm-pdf'; // resolves to the browser build in bundlers
+
+await init(); // fetches bm-pdf.wasm next to the module; also accepts a URL, Response, bytes or WebAssembly.Module
+const doc = await PDFDocument.create();
+const page = doc.addPage();
+page.drawText('Hello from WebAssembly', { font: await doc.embedFont(StandardFonts.Helvetica), x: 50, y: 700, color: rgb(0, 0, 0) });
+const bytes = await doc.save();
+```
+
+When a bundler copies assets, pass the asset URL explicitly, e.g.
+`await init(new URL('bm-pdf/bm-pdf.wasm', import.meta.url))` or a URL your
+bundler returns for `bm-pdf/bm-pdf.wasm`. Custom fonts need
+`doc.registerFontkit(fontkit)` with `@pdf-lib/fontkit`, as in pdf-lib.
+
+In Node.js a locally built native addon (`zig-out/bm-pdf.node`, not published) is used when present;
+otherwise, or with `BM_PDF_WASM=1`, the same WebAssembly module runs through
+emnapi and `node:wasi` (`BM_PDF_WASM_PATH` overrides its location). Browser
+coverage is verified with Playwright in Chromium (`npm run test:browser`).
+
 Implemented: new documents, loading PDFs with classic cross-reference tables,
 xref streams, hybrid xrefs and compressed object streams,
 page insertion/removal/resizing/rotation, text using

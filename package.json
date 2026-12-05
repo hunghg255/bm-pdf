@@ -51,7 +51,6 @@
     "browser/*.mjs",
     "browser/*.cjs",
     "!browser/entry.generated.mjs",
-    "zig-out/bm-pdf.node",
     "README.md",
     "THIRD_PARTY_NOTICES.md"
   ],
