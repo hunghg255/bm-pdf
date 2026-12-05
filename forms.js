@@ -3,6 +3,7 @@
 const references = new WeakMap();
 const { layoutText } = require('./text-layout');
 const { PDFRef } = require('./operators');
+const errors = require('./errors');
 const key = reference => `${reference.id}:${reference.generation}`;
 const TextAlignment = Object.freeze({ Left: 0, Center: 1, Right: 2, 0: 'Left', 1: 'Center', 2: 'Right' });
 const ImageAlignment = Object.freeze({ Left: 0, Center: 1, Right: 2, 0: 'Left', 1: 'Center', 2: 'Right' });
@@ -79,17 +80,22 @@ class PDFTextField extends PDFField {
   }
   getText() {
     const info = this._info();
-    if (info.text == null && this.isRichFormatted()) throw new Error(`Cannot read rich text field ${info.name}`);
+    if (info.text == null && this.isRichFormatted()) throw new errors.RichTextFieldReadError(this.getName());
     return info.text ?? undefined;
   }
   setText(text) {
     if (text !== undefined && typeof text !== 'string') throw new TypeError('Expected string or undefined');
+    const maxLength = this.getMaxLength();
+    if (maxLength !== undefined && text !== undefined && text.length > maxLength) throw new errors.ExceededMaxLengthError(text.length, maxLength, this.getName());
     this._edit({ action: 'text', text }, true);
   }
   getMaxLength() { return this._info().maxLength ?? undefined; }
   setMaxLength(maxLength) {
     if (maxLength !== undefined && (typeof maxLength !== 'number' || !Number.isFinite(maxLength) || maxLength < 0 || maxLength > Number.MAX_SAFE_INTEGER)) throw new RangeError('Invalid max length');
-    if (maxLength !== undefined) this.getText();
+    if (maxLength !== undefined) {
+      const text = this.getText();
+      if (text && text.length > maxLength) throw new errors.InvalidMaxLengthError(text.length, maxLength, this.getName());
+    }
     this._edit({ action: 'max_length', number: maxLength }, true);
   }
   removeMaxLength() { this.setMaxLength(undefined); }
@@ -284,6 +290,13 @@ class PDFSignature extends PDFField {}
 
 const classes = { Text: PDFTextField, CheckBox: PDFCheckBox, Dropdown: PDFDropdown, OptionList: PDFOptionList, RadioGroup: PDFRadioGroup, Button: PDFButton, Signature: PDFSignature };
 
+function splitFieldName(name) {
+  if (name.length === 0) throw new Error('PDF field names must not be empty strings');
+  const parts = name.split('.');
+  if (parts.includes('')) throw new Error(`Periods in PDF field names must be separated by at least one character: "${name}"`);
+  return parts;
+}
+
 class PDFForm {
   constructor(document) { this.doc = document; this._dirty = new Set(); document._native.editForm({ action: 'ensure' }); }
   markFieldAsDirty(fieldRef) { this._dirty.add(this._dirtyKey(fieldRef)); }
@@ -300,12 +313,12 @@ class PDFForm {
   }
   getField(name) {
     const field = this.getFieldMaybe(name);
-    if (!field) throw new Error(`No such form field: ${name}`);
+    if (!field) throw new errors.NoSuchFieldError(name);
     return field;
   }
   _typed(name, type) {
     const field = this.getField(name);
-    if (field.constructor !== type) throw new Error(`Unexpected field type for ${name}; expected ${type.name}`);
+    if (field.constructor !== type) throw new errors.UnexpectedFieldTypeError(name, type, field);
     return field;
   }
   getTextField(name) { return this._typed(name, PDFTextField); }
@@ -317,8 +330,22 @@ class PDFForm {
   getSignature(name) { return this._typed(name, PDFSignature); }
   _create(name, kind) {
     if (typeof name !== 'string') throw new TypeError('Expected field name');
-    this.doc._native.createFormField(kind, name);
+    const parts = splitFieldName(name);
+    try {
+      this.doc._native.createFormField(kind, name);
+    } catch (error) {
+      if (error?.message === 'FieldAlreadyExists') throw new errors.FieldAlreadyExistsError(this._conflictingPart(parts));
+      throw error;
+    }
     return this.getField(name);
+  }
+  // The native graph reports only that a name collides; recover the partial
+  // name upstream reports: the first ancestor that is a terminal field, or else
+  // the terminal part itself.
+  _conflictingPart(parts) {
+    const names = new Set(this.getFields().map(field => field.getName()));
+    for (let index = 0; index < parts.length - 1; index++) if (names.has(parts.slice(0, index + 1).join('.'))) return parts[index];
+    return parts[parts.length - 1];
   }
   createTextField(name) { return this._create(name, 'Text'); }
   createCheckBox(name) { return this._create(name, 'CheckBox'); }

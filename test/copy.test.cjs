@@ -115,7 +115,7 @@ test('copy rejects invalid inputs atomically and enforces document ownership', a
   assert.deepEqual(await destination.copyPages(source, []), []);
   await assert.rejects(destination.copyPages({}, [0]), /source PDFDocument/);
   await assert.rejects(destination.copyPages(source, [-1]), /indices/);
-  assert.throws(() => destination.addPage(sourcePage), /another document/);
+  assert.throws(() => destination.addPage(sourcePage), require('..').ForeignPageError);
   const [page] = await destination.copyPages(source, [0]);
   const foreign = await source.embedFont(StandardFonts.Helvetica);
   assert.throws(() => page.setFont(foreign), /another document/);

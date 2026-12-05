@@ -1183,3 +1183,27 @@ baseline does not close the complete source/API/type/test-case inventory gate.
   Inventory: 172 missing, 139 shape-present-unverified of 311 exports.
   Document-context enumeration/counters, `useObjectStreams` save parity,
   managed structures, real fontkit, public types and platform gates remain.
+
+## Upstream error classes
+
+- Exported all 36 remaining upstream error classes from `src/core/errors.ts` and
+  `src/api/errors.ts` (errors.js) with byte-identical messages, including the
+  upstream `contructor` lookup quirk in UnrecognizedStreamTypeError and the
+  PDFParsingError subclass hierarchy. They are real subclasses: pdf-lib 1.17.1's
+  ES5 build returns plain Error instances, so `instanceof` deliberately differs
+  while `message` and `String(error)` match.
+- Wired into existing paths instead of generic errors: encrypted load
+  (EncryptedPDFError), removePage on an empty document, foreign add/insert
+  pages, custom fonts without fontkit, mismatched embedPages sources, form
+  getField/typed getters, field-name validation (upstream's plain Error messages
+  for empty names/empty parts), FieldAlreadyExistsError with the upstream
+  conflicting partial name, rich-text reads and max-length set/text checks.
+- Three tests compare messages/String() against pdf-lib for these scenarios
+  (six name-conflict shapes, UTF-16 surrogate lengths, all typed getters) and
+  construct every exported class with upstream arguments; four older assertions
+  now expect the upstream classes.
+- Parser error classes are exported but the native parser still reports its own
+  error codes; mapping parser failures, upstream validator TypeError messages
+  (e.g. radio `assertIsOneOf`) and `ignoreEncryption` remain open.
+- Validation: zig build test, zig build, 296 Node tests and api:check pass.
+  Inventory: 136 missing, 175 shape-present-unverified of 311 exports.

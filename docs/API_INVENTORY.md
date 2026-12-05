@@ -16,13 +16,13 @@ unique implementation. Symbols and built-in base-class members are excluded.
 
 ## Totals
 
-- Exports: 311; missing: 172; shape-present-unverified: 139.
+- Exports: 311; missing: 136; shape-present-unverified: 175.
 - Members: 2114; declared public members: 1361.
 - Member instance-state-uninspected: 149.
 - Member missing: 180.
 - Member missing-export: 996.
 - Member shape-present-unverified: 789.
-- Upstream test files: 65; native Node test files: 42.
+- Upstream test files: 65; native Node test files: 43.
 
 ## Export Matrix
 
@@ -40,40 +40,40 @@ unique implementation. Symbols and built-in base-class members are excluded.
 | `CharCodes` | missing | 0 | 0 | 0 |
 | `ColorTypes` | shape-present-unverified | 0 | 0 | 0 |
 | `CombedTextLayoutError` | shape-present-unverified | 0 | 0 | 0 |
-| `CorruptPageTreeError` | missing | 0 | 0 | 0 |
+| `CorruptPageTreeError` | shape-present-unverified | 0 | 0 | 0 |
 | `CustomFontEmbedder` | missing | 12 | 12 | 0 |
 | `CustomFontSubsetEmbedder` | missing | 12 | 12 | 0 |
 | `Duplex` | shape-present-unverified | 0 | 0 | 0 |
-| `EncryptedPDFError` | missing | 0 | 0 | 0 |
-| `ExceededMaxLengthError` | missing | 0 | 0 | 0 |
-| `FieldAlreadyExistsError` | missing | 0 | 0 | 0 |
-| `FieldExistsAsNonTerminalError` | missing | 0 | 0 | 0 |
+| `EncryptedPDFError` | shape-present-unverified | 0 | 0 | 0 |
+| `ExceededMaxLengthError` | shape-present-unverified | 0 | 0 | 0 |
+| `FieldAlreadyExistsError` | shape-present-unverified | 0 | 0 | 0 |
+| `FieldExistsAsNonTerminalError` | shape-present-unverified | 0 | 0 | 0 |
 | `FileEmbedder` | missing | 4 | 4 | 0 |
-| `FontkitNotRegisteredError` | missing | 0 | 0 | 0 |
-| `ForeignPageError` | missing | 0 | 0 | 0 |
+| `FontkitNotRegisteredError` | shape-present-unverified | 0 | 0 | 0 |
+| `ForeignPageError` | shape-present-unverified | 0 | 0 | 0 |
 | `ImageAlignment` | shape-present-unverified | 0 | 0 | 0 |
-| `IndexOutOfBoundsError` | missing | 0 | 0 | 0 |
-| `InvalidAcroFieldValueError` | missing | 0 | 0 | 0 |
-| `InvalidFieldNamePartError` | missing | 0 | 0 | 0 |
-| `InvalidMaxLengthError` | missing | 0 | 0 | 0 |
-| `InvalidPDFDateStringError` | missing | 0 | 0 | 0 |
-| `InvalidTargetIndexError` | missing | 0 | 0 | 0 |
+| `IndexOutOfBoundsError` | shape-present-unverified | 0 | 0 | 0 |
+| `InvalidAcroFieldValueError` | shape-present-unverified | 0 | 0 | 0 |
+| `InvalidFieldNamePartError` | shape-present-unverified | 0 | 0 | 0 |
+| `InvalidMaxLengthError` | shape-present-unverified | 0 | 0 | 0 |
+| `InvalidPDFDateStringError` | shape-present-unverified | 0 | 0 | 0 |
+| `InvalidTargetIndexError` | shape-present-unverified | 0 | 0 | 0 |
 | `JpegEmbedder` | missing | 6 | 6 | 0 |
 | `LineCapStyle` | shape-present-unverified | 0 | 0 | 0 |
 | `LineJoinStyle` | shape-present-unverified | 0 | 0 | 0 |
 | `MethodNotImplementedError` | shape-present-unverified | 0 | 0 | 0 |
-| `MissingCatalogError` | missing | 0 | 0 | 0 |
-| `MissingDAEntryError` | missing | 0 | 0 | 0 |
-| `MissingKeywordError` | missing | 0 | 0 | 0 |
-| `MissingOnValueCheckError` | missing | 0 | 0 | 0 |
-| `MissingPDFHeaderError` | missing | 0 | 0 | 0 |
-| `MissingPageContentsEmbeddingError` | missing | 0 | 0 | 0 |
-| `MissingTfOperatorError` | missing | 0 | 0 | 0 |
-| `MultiSelectValueError` | missing | 0 | 0 | 0 |
-| `NextByteAssertionError` | missing | 0 | 0 | 0 |
-| `NoSuchFieldError` | missing | 0 | 0 | 0 |
+| `MissingCatalogError` | shape-present-unverified | 0 | 0 | 0 |
+| `MissingDAEntryError` | shape-present-unverified | 0 | 0 | 0 |
+| `MissingKeywordError` | shape-present-unverified | 0 | 0 | 0 |
+| `MissingOnValueCheckError` | shape-present-unverified | 0 | 0 | 0 |
+| `MissingPDFHeaderError` | shape-present-unverified | 0 | 0 | 0 |
+| `MissingPageContentsEmbeddingError` | shape-present-unverified | 0 | 0 | 0 |
+| `MissingTfOperatorError` | shape-present-unverified | 0 | 0 | 0 |
+| `MultiSelectValueError` | shape-present-unverified | 0 | 0 | 0 |
+| `NextByteAssertionError` | shape-present-unverified | 0 | 0 | 0 |
+| `NoSuchFieldError` | shape-present-unverified | 0 | 0 | 0 |
 | `NonFullScreenPageMode` | shape-present-unverified | 0 | 0 | 0 |
-| `NumberParsingError` | missing | 0 | 0 | 0 |
+| `NumberParsingError` | shape-present-unverified | 0 | 0 | 0 |
 | `PDFAcroButton` | missing | 37 | 37 | 0 |
 | `PDFAcroCheckBox` | missing | 41 | 41 | 0 |
 | `PDFAcroChoice` | missing | 37 | 37 | 0 |
@@ -110,7 +110,7 @@ unique implementation. Symbols and built-in base-class members are excluded.
 | `PDFHexString` | shape-present-unverified | 10 | 0 | 0 |
 | `PDFImage` | shape-present-unverified | 9 | 1 | 4 |
 | `PDFInvalidObject` | shape-present-unverified | 5 | 0 | 0 |
-| `PDFInvalidObjectParsingError` | missing | 0 | 0 | 0 |
+| `PDFInvalidObjectParsingError` | shape-present-unverified | 0 | 0 | 0 |
 | `PDFJavaScript` | missing | 4 | 4 | 0 |
 | `PDFName` | shape-present-unverified | 34 | 0 | 0 |
 | `PDFNull` | shape-present-unverified | 5 | 0 | 0 |
@@ -118,7 +118,7 @@ unique implementation. Symbols and built-in base-class members are excluded.
 | `PDFObject` | shape-present-unverified | 4 | 0 | 0 |
 | `PDFObjectCopier` | missing | 2 | 2 | 0 |
 | `PDFObjectParser` | missing | 3 | 3 | 0 |
-| `PDFObjectParsingError` | missing | 0 | 0 | 0 |
+| `PDFObjectParsingError` | shape-present-unverified | 0 | 0 | 0 |
 | `PDFObjectStream` | shape-present-unverified | 14 | 0 | 2 |
 | `PDFObjectStreamParser` | missing | 5 | 5 | 0 |
 | `PDFOperator` | shape-present-unverified | 5 | 0 | 0 |
@@ -129,13 +129,13 @@ unique implementation. Symbols and built-in base-class members are excluded.
 | `PDFPageLeaf` | missing | 48 | 48 | 0 |
 | `PDFPageTree` | missing | 27 | 27 | 0 |
 | `PDFParser` | missing | 5 | 5 | 0 |
-| `PDFParsingError` | missing | 0 | 0 | 0 |
+| `PDFParsingError` | shape-present-unverified | 0 | 0 | 0 |
 | `PDFRadioGroup` | shape-present-unverified | 28 | 1 | 3 |
 | `PDFRawStream` | shape-present-unverified | 12 | 0 | 2 |
 | `PDFRef` | shape-present-unverified | 8 | 0 | 3 |
 | `PDFSignature` | shape-present-unverified | 16 | 2 | 3 |
 | `PDFStream` | shape-present-unverified | 9 | 0 | 1 |
-| `PDFStreamParsingError` | missing | 0 | 0 | 0 |
+| `PDFStreamParsingError` | shape-present-unverified | 0 | 0 | 0 |
 | `PDFStreamWriter` | shape-present-unverified | 2 | 0 | 0 |
 | `PDFString` | shape-present-unverified | 10 | 0 | 0 |
 | `PDFTextField` | shape-present-unverified | 48 | 1 | 3 |
@@ -144,27 +144,27 @@ unique implementation. Symbols and built-in base-class members are excluded.
 | `PDFWidgetAnnotation` | missing | 37 | 37 | 0 |
 | `PDFWriter` | shape-present-unverified | 2 | 0 | 0 |
 | `PDFXRefStreamParser` | missing | 2 | 2 | 0 |
-| `PageEmbeddingMismatchedContextError` | missing | 0 | 0 | 0 |
+| `PageEmbeddingMismatchedContextError` | shape-present-unverified | 0 | 0 | 0 |
 | `PageSizes` | shape-present-unverified | 0 | 0 | 0 |
 | `ParseSpeeds` | missing | 0 | 0 | 0 |
 | `PngEmbedder` | missing | 6 | 6 | 0 |
 | `PrintScaling` | shape-present-unverified | 0 | 0 | 0 |
 | `PrivateConstructorError` | shape-present-unverified | 0 | 0 | 0 |
 | `ReadingDirection` | shape-present-unverified | 0 | 0 | 0 |
-| `RemovePageFromEmptyDocumentError` | missing | 0 | 0 | 0 |
-| `ReparseError` | missing | 0 | 0 | 0 |
-| `RichTextFieldReadError` | missing | 0 | 0 | 0 |
+| `RemovePageFromEmptyDocumentError` | shape-present-unverified | 0 | 0 | 0 |
+| `ReparseError` | shape-present-unverified | 0 | 0 | 0 |
+| `RichTextFieldReadError` | shape-present-unverified | 0 | 0 | 0 |
 | `RotationTypes` | missing | 0 | 0 | 0 |
-| `StalledParserError` | missing | 0 | 0 | 0 |
+| `StalledParserError` | shape-present-unverified | 0 | 0 | 0 |
 | `StandardFontEmbedder` | missing | 10 | 10 | 0 |
 | `StandardFontValues` | missing | 0 | 0 | 0 |
 | `StandardFonts` | shape-present-unverified | 0 | 0 | 0 |
 | `TextAlignment` | shape-present-unverified | 0 | 0 | 0 |
 | `TextRenderingMode` | shape-present-unverified | 0 | 0 | 0 |
-| `UnbalancedParenthesisError` | missing | 0 | 0 | 0 |
-| `UnexpectedFieldTypeError` | missing | 0 | 0 | 0 |
+| `UnbalancedParenthesisError` | shape-present-unverified | 0 | 0 | 0 |
+| `UnexpectedFieldTypeError` | shape-present-unverified | 0 | 0 | 0 |
 | `UnexpectedObjectTypeError` | shape-present-unverified | 0 | 0 | 0 |
-| `UnrecognizedStreamTypeError` | missing | 0 | 0 | 0 |
+| `UnrecognizedStreamTypeError` | shape-present-unverified | 0 | 0 | 0 |
 | `UnsupportedEncodingError` | shape-present-unverified | 0 | 0 | 0 |
 | `ViewerPreferences` | shape-present-unverified | 42 | 15 | 1 |
 | `addRandomSuffix` | missing | 0 | 0 | 0 |

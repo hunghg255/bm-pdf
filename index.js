@@ -8,6 +8,7 @@ const streamObjects = require('./stream-objects');
 const documentStructures = require('./document-structures');
 const writerStreams = require('./writer-streams');
 const writers = require('./writers');
+const errors = require('./errors');
 const cacheObjects = require('./cache');
 const contextObjects = require('./pdf-context');
 const streamDecoders = require('./stream-decode');
@@ -336,7 +337,12 @@ class PDFDocument {
     } else if (input instanceof ArrayBuffer) input = new Uint8Array(input);
     if (!(input instanceof Uint8Array)) throw new TypeError('Expected PDF bytes, an ArrayBuffer or base64');
     const document = new PDFDocument();
-    document._native = NativeDocument.load(input);
+    try {
+      document._native = NativeDocument.load(input);
+    } catch (error) {
+      if (error?.message === 'EncryptedPdf') throw new errors.EncryptedPDFError();
+      throw error;
+    }
     const version = document._native.contextHeaderVersion();
     document.context.header = documentStructures.PDFHeader.forVersion(parseInt(version.major, 10), parseInt(version.minor, 10));
     for (const id of document._native.getPageIds()) document.#pages.set(id, new PDFPage(document, id));
@@ -428,7 +434,7 @@ class PDFDocument {
   insertPage(index, size = PageSizes.A4) {
     this.#checkIndex(index, true);
     if (size instanceof PDFPage) {
-      if (size.doc !== this) throw new Error('Page belongs to another document; use copyPages first');
+      if (size.doc !== this) throw new errors.ForeignPageError();
       this._native.insertExistingPage(index, pageIds.get(size));
       return size;
     }
@@ -439,6 +445,7 @@ class PDFDocument {
     return page;
   }
   removePage(index) {
+    if (this.getPageCount() === 0) throw new errors.RemovePageFromEmptyDocumentError();
     this.#checkIndex(index, false);
     this._native.removePage(index);
   }
@@ -475,7 +482,7 @@ class PDFDocument {
     if (id >= 0) {
       return this.embedStandardFont(name, options.customName);
     }
-    if (!this.#fontkit) throw new Error('No fontkit instance registered; call registerFontkit first');
+    if (!this.#fontkit) throw new errors.FontkitNotRegisteredError();
     const state = await CustomFont.create(this, this.#fontkit, imageBytes(name), options);
     const font = new PDFFont(this, state.font.postscriptName || 'Font', state.id);
     customFontStates.set(font, state);
@@ -500,7 +507,7 @@ class PDFDocument {
     if (!Array.isArray(boundingBoxes) || !Array.isArray(transformationMatrices)) throw new TypeError('Expected bounding box and matrix arrays');
     if (pages.length === 0) return [];
     const source = pages[0].doc;
-    if (pages.some(page => page.doc !== source)) throw new Error('Page embedding requires a single source document');
+    if (pages.some(page => page.doc !== source)) throw new errors.PageEmbeddingMismatchedContextError();
     const options = pages.map((page, index) => {
       const boundingBox = boundingBoxes[index];
       if (boundingBox !== undefined) {
@@ -628,4 +635,4 @@ function setStrokingColor(color) {
   return color.type === 'Grayscale' ? operators.setStrokingGrayscaleColor(...components) : color.type === 'CMYK' ? operators.setStrokingCmykColor(...components) : operators.setStrokingRgbColor(...components);
 }
 
-module.exports = { ...operators, ...collections, ...streamObjects, ...documentStructures, ...writerStreams, ...writers, ...cacheObjects, ...contextObjects, ...streamDecoders, ...forms, ...viewerPreferences, ...textUtils, layoutSinglelineText, layoutMultilineText, layoutCombedText, CombedTextLayoutError, PDFDocument, PDFPage, PDFFont, PDFImage, PDFEmbeddedPage, StandardFonts, AFRelationship, PageSizes, rgb, grayscale, cmyk, ColorTypes, BlendMode, LineCapStyle, colorToComponents, componentsToColor, setFillingColor, setStrokingColor, degrees, radians };
+module.exports = { ...operators, ...collections, ...streamObjects, ...documentStructures, ...writerStreams, ...writers, ...errors, ...cacheObjects, ...contextObjects, ...streamDecoders, ...forms, ...viewerPreferences, ...textUtils, layoutSinglelineText, layoutMultilineText, layoutCombedText, CombedTextLayoutError, PDFDocument, PDFPage, PDFFont, PDFImage, PDFEmbeddedPage, StandardFonts, AFRelationship, PageSizes, rgb, grayscale, cmyk, ColorTypes, BlendMode, LineCapStyle, colorToComponents, componentsToColor, setFillingColor, setStrokingColor, degrees, radians };

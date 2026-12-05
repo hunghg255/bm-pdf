@@ -21,7 +21,7 @@ npm test
 `npm run api:inventory` regenerates `docs/API_INVENTORY.md` and its detailed JSON
 matrix from the installed pdf-lib oracle, emitted class declarations and local
 upstream test files. `npm run api:check` checks freshness without rewriting them.
-The current audit lists 311 runtime exports: 172 missing and 139 shape-present
+The current audit lists 311 runtime exports: 136 missing and 175 shape-present
 but behavior-unverified. It also records inherited members, uninspected instance
 state and 65 upstream test files whose port coverage still needs review. These
 counts are an explicit backlog, not a percentage-complete or parity claim; type-
