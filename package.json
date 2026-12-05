@@ -9,7 +9,9 @@
     "api:check": "node scripts/api-inventory.cjs --check",
     "test": "zig build test && zig build && node --test test/*.test.cjs",
     "build:wasm": "zig build -Dtarget=wasm32-wasi -Doptimize=ReleaseSmall -p zig-out-wasm && node scripts/copy-wasm.cjs",
-    "test:wasm": "node scripts/run-tests.cjs --wasm"
+    "test:wasm": "node scripts/run-tests.cjs --wasm",
+    "build:browser": "node scripts/build-browser.cjs",
+    "test:browser": "node --test test/browser/run.cjs"
   },
   "engines": {
     "node": ">=18.17"

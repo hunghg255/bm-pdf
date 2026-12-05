@@ -8,3 +8,4 @@ reference/
 test-output/
 zig-out-wasm/
 dist/
+browser/entry.generated.mjs
