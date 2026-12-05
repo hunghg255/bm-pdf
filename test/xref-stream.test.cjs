@@ -5,7 +5,7 @@ const assert = require('node:assert/strict');
 const { deflateSync } = require('node:zlib');
 const upstream = require('pdf-lib');
 const { PDFDocument } = require('..');
-const { rewritePdf } = require('../zig-out/bm-pdf.node');
+const { rewritePdf } = require('../binding');
 const { asciiHex, ascii85, runLength, lzw } = require('./filter-fixtures.cjs');
 
 function indirect(id, body) {

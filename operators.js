@@ -1,6 +1,6 @@
 'use strict';
 
-const binding = require('./zig-out/bm-pdf.node');
+const binding = require('./binding');
 
 class MethodNotImplementedError extends Error {
   constructor(className, methodName) { super(`Method ${className}.${methodName}() not implemented`); }

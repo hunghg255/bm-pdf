@@ -34,6 +34,38 @@ pub fn copyMatch(buffer: []u8, position: usize, distance: usize, length: usize) 
     for (position..position + length) |offset| buffer[offset] = if (offset >= distance) buffer[offset - distance] else 0;
 }
 
+/// Returns the `length` bytes of an LZ77 match given only the bytes that
+/// precede it (`window`, at most `distance` bytes). Positions before the start
+/// of the output read as zero, like `copyMatch`. Unlike `copyMatch`, no caller
+/// buffer is modified, which keeps WebAssembly calls cheap and copy-safe.
+pub fn expandMatch(allocator: std.mem.Allocator, window: []const u8, distance: usize, length: usize) ![]u8 {
+    if (window.len > distance or distance == 0 and length > 0) return error.InvalidFlateMatchBounds;
+    const output = try allocator.alloc(u8, length);
+    for (output, 0..) |*byte, index| {
+        if (index >= distance) {
+            byte.* = output[index - distance];
+        } else {
+            const back = distance - index;
+            byte.* = if (back <= window.len) window[window.len - back] else 0;
+        }
+    }
+    return output;
+}
+
+test "match expansion from a window agrees with in-place copies" {
+    var buffer = [_]u8{ 'A', 'B', 'C', 0, 0, 0, 0, 0, 0, 0 };
+    for ([_]usize{ 1, 2, 3, 4, 9 }) |distance| {
+        var copy = buffer;
+        try copyMatch(&copy, 3, distance, 7);
+        const window = buffer[3 - @min(3, distance) .. 3];
+        const expanded = try expandMatch(std.testing.allocator, window, distance, 7);
+        defer std.testing.allocator.free(expanded);
+        try std.testing.expectEqualSlices(u8, copy[3..], expanded);
+    }
+    try std.testing.expectError(error.InvalidFlateMatchBounds, expandMatch(std.testing.allocator, "abc", 2, 1));
+    try std.testing.expectError(error.OutOfMemory, expandMatch(std.testing.failing_allocator, "", 1, 1));
+}
+
 test "flate reader tables release failed allocations and match expansion stays bounded" {
     var backing = std.testing.FailingAllocator.init(std.testing.allocator, .{ .resize_fail_index = 0 });
     try std.testing.checkAllAllocationFailures(backing.allocator(), exerciseTable, .{});

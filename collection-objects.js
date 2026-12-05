@@ -1,6 +1,6 @@
 'use strict';
 
-const binding = require('./zig-out/bm-pdf.node');
+const binding = require('./binding');
 const { PDFObject, PDFNumber, PDFName, PDFNull } = require('./operators');
 
 function format(parts, dictionary) {

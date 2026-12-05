@@ -1,6 +1,6 @@
 'use strict';
 
-const binding = require('./zig-out/bm-pdf.node');
+const binding = require('./binding');
 const { NativeDocument } = binding;
 const operators = require('./operators');
 const collections = require('./collection-objects');

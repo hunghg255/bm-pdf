@@ -1,7 +1,7 @@
 'use strict';
 
 const { PDFObject, PDFName, PDFNumber, MethodNotImplementedError } = require('./operators');
-const { deflatePdfBytes } = require('./zig-out/bm-pdf.node');
+const { deflatePdfBytes } = require('./binding');
 const { Cache } = require('./cache');
 
 class PDFStream extends PDFObject {

@@ -75,11 +75,14 @@ test('native Flate block and bit state matches deterministic compressed-byte mut
 });
 
 test('native Flate match bounds and code-length guards fail before modifying caller buffers', () => {
-  const binding = require('../zig-out/bm-pdf.node');
+  const binding = require('../binding');
   const buffer = Buffer.from('AB......');
   assert.throws(() => binding.copyFlateMatch(buffer, 7, 1, 2), /InvalidFlateMatchBounds/);
   assert.equal(buffer.toString(), 'AB......');
   binding.copyFlateMatch(buffer, 2, 2, 6);
   assert.equal(buffer.toString(), 'ABABABAB');
+  assert.equal(Buffer.from(binding.expandFlateMatch(Buffer.from('AB'), 2, 6)).toString(), 'ABABAB');
+  assert.deepEqual(Array.from(binding.expandFlateMatch(Buffer.from('B'), 3, 4)), [0, 0, 66, 0]);
+  assert.throws(() => binding.expandFlateMatch(Buffer.from('ABC'), 2, 1), /InvalidFlateMatchBounds/);
   assert.throws(() => binding.buildFlateHuffman(Buffer.from([16])), /InvalidFlateCodeLengths/);
 });

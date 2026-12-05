@@ -1,7 +1,7 @@
 'use strict';
 
 const { MethodNotImplementedError } = require('./operators');
-const binding = require('./zig-out/bm-pdf.node');
+const binding = require('./binding');
 
 function uint16(reader) {
   const high = reader.getByte();
@@ -182,7 +182,8 @@ class LZWStream extends DecodeStream {
     let buffer = this.ensureBuffer(this.bufferLength + estimated);
     for (let index = 0; index < 512; index++) {
       const code = this.readBits(current.codeLength);
-      const result = binding.stepLzwReader(this.#buffers, current, code);
+      const buffers = this.#buffers;
+      const result = binding.stepLzwReader(buffers.values, buffers.lengths, buffers.previous, buffers.sequence, current, code);
       current = result.state;
       if (result.action === 'End') { this.eof = true; delete this.lzwState; this.#buffers = undefined; break; }
       if (result.action === 'Clear') continue;
@@ -331,7 +332,7 @@ class FlateStream extends DecodeStream {
       const distanceExtra = distanceCode < 4 || distanceCode > 29 ? 0 : Math.floor(distanceCode / 2) - 1;
       const distance = (distanceCode > 29 ? 0 : distanceCode < 4 ? distanceCode + 1 : (distanceCode % 2 + 2) * 2 ** distanceExtra + 1) + (distanceExtra ? this.getBits(distanceExtra) : 0);
       if (position + length >= buffer.length) { buffer = this.ensureBuffer(position + length); bytes = Buffer.from(buffer.buffer, buffer.byteOffset, buffer.byteLength); }
-      binding.copyFlateMatch(bytes, position, distance, length);
+      buffer.set(binding.expandFlateMatch(bytes.subarray(Math.max(0, position - Math.min(distance, position)), position), distance, length), position);
       position += length;
     }
   }

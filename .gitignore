@@ -6,3 +6,5 @@ node_modules/
 reference/
 .agent-guard/
 test-output/
+zig-out-wasm/
+dist/

@@ -40,7 +40,6 @@ pub fn decodeRunLengthBlock(allocator: std.mem.Allocator, header: napi.Buffer, l
     return .{ .data = try @import("reader_blocks.zig").runLengthBlock(allocator, header.data, literal.data) };
 }
 
-pub const LzwReaderBuffers = struct { values: napi.Buffer, lengths: napi.Buffer, previous: napi.Buffer, sequence: napi.Buffer };
 
 pub const FlateReaderTable = struct { codes: napi.Buffer, max_length: u4 };
 
@@ -53,13 +52,19 @@ pub fn copyFlateMatch(buffer: napi.Buffer, position: u32, distance: u32, length:
     try @import("flate_reader.zig").copyMatch(buffer.data, position, distance, length);
 }
 
-pub fn stepLzwReader(buffers: LzwReaderBuffers, state: @import("lzw_reader.zig").State, code: ?u16) !@import("lzw_reader.zig").Result {
-    if (buffers.lengths.data.len != 8192 or buffers.previous.data.len != 8192) return error.InvalidLzwReaderArrays;
+pub fn expandFlateMatch(allocator: std.mem.Allocator, window: napi.Buffer, distance: u32, length: u32) !napi.Buffer {
+    return .{ .data = try @import("flate_reader.zig").expandMatch(allocator, window.data, distance, length) };
+}
+
+// The dictionary arrays are separate top-level arguments: on WebAssembly,
+// napi-zig copies writes to Buffer arguments (not to struct fields) back to JS.
+pub fn stepLzwReader(values: napi.Buffer, lengths: napi.Buffer, previous: napi.Buffer, sequence: napi.Buffer, state: @import("lzw_reader.zig").State, code: ?u16) !@import("lzw_reader.zig").Result {
+    if (lengths.data.len != 8192 or previous.data.len != 8192) return error.InvalidLzwReaderArrays;
     return @import("lzw_reader.zig").step(.{
-        .values = buffers.values.data,
-        .lengths = std.mem.bytesAsSlice(u16, buffers.lengths.data),
-        .previous = std.mem.bytesAsSlice(u16, buffers.previous.data),
-        .sequence = buffers.sequence.data,
+        .values = values.data,
+        .lengths = std.mem.bytesAsSlice(u16, lengths.data),
+        .previous = std.mem.bytesAsSlice(u16, previous.data),
+        .sequence = sequence.data,
     }, state, code);
 }
 

@@ -3,7 +3,7 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const upstream = require('pdf-lib');
-const { rewritePdf } = require('../zig-out/bm-pdf.node');
+const { rewritePdf } = require('../binding');
 
 function classicPdf(bodies, trailer = '/Root 1 0 R') {
   let source = '%PDF-1.7\n';

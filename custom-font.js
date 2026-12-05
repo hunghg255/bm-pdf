@@ -1,6 +1,6 @@
 'use strict';
 
-const binding = require('./zig-out/bm-pdf.node');
+const binding = require('./binding');
 
 class CustomFont {
   static async create(document, fontkit, bytes, options) {

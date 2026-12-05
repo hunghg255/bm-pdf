@@ -1,6 +1,6 @@
 'use strict';
 
-const { NativeDocument, deflatePdfBytes } = require('./zig-out/bm-pdf.node');
+const { NativeDocument, deflatePdfBytes } = require('./binding');
 const { PDFObject, PDFRef, PDFName, PDFNumber, PDFBool, PDFNull, PDFString, PDFHexString, PDFOperator } = require('./operators');
 const { PDFArray, PDFDict } = require('./collection-objects');
 const { PDFRawStream, PDFContentStream } = require('./stream-objects');

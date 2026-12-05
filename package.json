@@ -7,7 +7,9 @@
     "build": "zig build",
     "api:inventory": "node scripts/api-inventory.cjs",
     "api:check": "node scripts/api-inventory.cjs --check",
-    "test": "zig build test && zig build && node --test test/*.test.cjs"
+    "test": "zig build test && zig build && node --test test/*.test.cjs",
+    "build:wasm": "zig build -Dtarget=wasm32-wasi -Doptimize=ReleaseSmall -p zig-out-wasm && node scripts/copy-wasm.cjs",
+    "test:wasm": "node scripts/run-tests.cjs --wasm"
   },
   "engines": {
     "node": ">=18.17"
@@ -15,5 +17,9 @@
   "private": true,
   "devDependencies": {
     "pdf-lib": "1.17.1"
+  },
+  "dependencies": {
+    "@emnapi/core": "^1.11.3",
+    "@emnapi/runtime": "^1.11.3"
   }
 }

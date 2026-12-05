@@ -1,6 +1,6 @@
 'use strict';
 
-const binding = require('./zig-out/bm-pdf.node');
+const binding = require('./binding');
 
 function cleanText(text) {
   if (typeof text !== 'string' && !(text instanceof String)) throw new TypeError('Expected text');
