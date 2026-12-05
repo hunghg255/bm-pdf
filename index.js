@@ -9,6 +9,7 @@ const documentStructures = require('./document-structures');
 const writerStreams = require('./writer-streams');
 const writers = require('./writers');
 const errors = require('./errors');
+const enums = require('./enums');
 const cacheObjects = require('./cache');
 const contextObjects = require('./pdf-context');
 const streamDecoders = require('./stream-decode');
@@ -94,6 +95,7 @@ function cmyk(cyan, magenta, yellow, key) {
   return { type: 'CMYK', cyan, magenta, yellow, key };
 }
 
+const RotationTypes = { Degrees: 'degrees', Radians: 'radians' };
 const ColorTypes = Object.freeze({ Grayscale: 'Grayscale', RGB: 'RGB', CMYK: 'CMYK' });
 const BlendMode = Object.freeze(Object.fromEntries(['Normal', 'Multiply', 'Screen', 'Overlay', 'Darken', 'Lighten', 'ColorDodge', 'ColorBurn', 'HardLight', 'SoftLight', 'Difference', 'Exclusion'].map(name => [name, name])));
 const LineCapStyle = operators.LineCapStyle;
@@ -635,4 +637,4 @@ function setStrokingColor(color) {
   return color.type === 'Grayscale' ? operators.setStrokingGrayscaleColor(...components) : color.type === 'CMYK' ? operators.setStrokingCmykColor(...components) : operators.setStrokingRgbColor(...components);
 }
 
-module.exports = { ...operators, ...collections, ...streamObjects, ...documentStructures, ...writerStreams, ...writers, ...errors, ...cacheObjects, ...contextObjects, ...streamDecoders, ...forms, ...viewerPreferences, ...textUtils, layoutSinglelineText, layoutMultilineText, layoutCombedText, CombedTextLayoutError, PDFDocument, PDFPage, PDFFont, PDFImage, PDFEmbeddedPage, StandardFonts, AFRelationship, PageSizes, rgb, grayscale, cmyk, ColorTypes, BlendMode, LineCapStyle, colorToComponents, componentsToColor, setFillingColor, setStrokingColor, degrees, radians };
+module.exports = { ...operators, ...collections, ...streamObjects, ...documentStructures, ...writerStreams, ...writers, ...errors, ...enums, ...cacheObjects, ...contextObjects, ...streamDecoders, ...forms, ...viewerPreferences, ...textUtils, layoutSinglelineText, layoutMultilineText, layoutCombedText, CombedTextLayoutError, PDFDocument, PDFPage, PDFFont, PDFImage, PDFEmbeddedPage, StandardFonts, StandardFontValues: Object.values(StandardFonts), RotationTypes, AFRelationship, PageSizes, rgb, grayscale, cmyk, ColorTypes, BlendMode, LineCapStyle, colorToComponents, componentsToColor, setFillingColor, setStrokingColor, degrees, radians };

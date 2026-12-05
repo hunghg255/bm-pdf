@@ -16,28 +16,28 @@ unique implementation. Symbols and built-in base-class members are excluded.
 
 ## Totals
 
-- Exports: 311; missing: 136; shape-present-unverified: 175.
+- Exports: 311; missing: 127; shape-present-unverified: 184.
 - Members: 2114; declared public members: 1361.
 - Member instance-state-uninspected: 149.
 - Member missing: 180.
-- Member missing-export: 996.
-- Member shape-present-unverified: 789.
-- Upstream test files: 65; native Node test files: 43.
+- Member missing-export: 796.
+- Member shape-present-unverified: 989.
+- Upstream test files: 65; native Node test files: 44.
 
 ## Export Matrix
 
 | Export | Shape Status | Public Members | Missing Public Members | Uninspected Public Members |
 | --- | --- | ---: | ---: | ---: |
 | `AFRelationship` | shape-present-unverified | 0 | 0 | 0 |
-| `AcroButtonFlags` | missing | 0 | 0 | 0 |
-| `AcroChoiceFlags` | missing | 0 | 0 | 0 |
-| `AcroFieldFlags` | missing | 0 | 0 | 0 |
-| `AcroTextFlags` | missing | 0 | 0 | 0 |
-| `AnnotationFlags` | missing | 0 | 0 | 0 |
+| `AcroButtonFlags` | shape-present-unverified | 0 | 0 | 0 |
+| `AcroChoiceFlags` | shape-present-unverified | 0 | 0 | 0 |
+| `AcroFieldFlags` | shape-present-unverified | 0 | 0 | 0 |
+| `AcroTextFlags` | shape-present-unverified | 0 | 0 | 0 |
+| `AnnotationFlags` | shape-present-unverified | 0 | 0 | 0 |
 | `AppearanceCharacteristics` | missing | 16 | 16 | 0 |
 | `BlendMode` | shape-present-unverified | 0 | 0 | 0 |
 | `Cache` | shape-present-unverified | 4 | 0 | 0 |
-| `CharCodes` | missing | 0 | 0 | 0 |
+| `CharCodes` | shape-present-unverified | 0 | 0 | 0 |
 | `ColorTypes` | shape-present-unverified | 0 | 0 | 0 |
 | `CombedTextLayoutError` | shape-present-unverified | 0 | 0 | 0 |
 | `CorruptPageTreeError` | shape-present-unverified | 0 | 0 | 0 |
@@ -146,7 +146,7 @@ unique implementation. Symbols and built-in base-class members are excluded.
 | `PDFXRefStreamParser` | missing | 2 | 2 | 0 |
 | `PageEmbeddingMismatchedContextError` | shape-present-unverified | 0 | 0 | 0 |
 | `PageSizes` | shape-present-unverified | 0 | 0 | 0 |
-| `ParseSpeeds` | missing | 0 | 0 | 0 |
+| `ParseSpeeds` | shape-present-unverified | 0 | 0 | 0 |
 | `PngEmbedder` | missing | 6 | 6 | 0 |
 | `PrintScaling` | shape-present-unverified | 0 | 0 | 0 |
 | `PrivateConstructorError` | shape-present-unverified | 0 | 0 | 0 |
@@ -154,10 +154,10 @@ unique implementation. Symbols and built-in base-class members are excluded.
 | `RemovePageFromEmptyDocumentError` | shape-present-unverified | 0 | 0 | 0 |
 | `ReparseError` | shape-present-unverified | 0 | 0 | 0 |
 | `RichTextFieldReadError` | shape-present-unverified | 0 | 0 | 0 |
-| `RotationTypes` | missing | 0 | 0 | 0 |
+| `RotationTypes` | shape-present-unverified | 0 | 0 | 0 |
 | `StalledParserError` | shape-present-unverified | 0 | 0 | 0 |
 | `StandardFontEmbedder` | missing | 10 | 10 | 0 |
-| `StandardFontValues` | missing | 0 | 0 | 0 |
+| `StandardFontValues` | shape-present-unverified | 0 | 0 | 0 |
 | `StandardFonts` | shape-present-unverified | 0 | 0 | 0 |
 | `TextAlignment` | shape-present-unverified | 0 | 0 | 0 |
 | `TextRenderingMode` | shape-present-unverified | 0 | 0 | 0 |

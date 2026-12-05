@@ -1207,3 +1207,19 @@ baseline does not close the complete source/API/type/test-case inventory gate.
   (e.g. radio `assertIsOneOf`) and `ignoreEncryption` remain open.
 - Validation: zig build test, zig build, 296 Node tests and api:check pass.
   Inventory: 136 missing, 175 shape-present-unverified of 311 exports.
+
+## Flag, character-code and constant enums
+
+- Exported AcroFieldFlags, AcroButtonFlags, AcroTextFlags, AcroChoiceFlags,
+  AnnotationFlags, CharCodes and ParseSpeeds as TypeScript-style numeric enums
+  with reverse mappings and upstream key order (including CharCodes Minus/Dash
+  aliasing and ParseSpeeds.Fastest = Infinity), plus RotationTypes and
+  StandardFontValues.
+- Two tests compare entries/order with pdf-lib and check that flags written by
+  native field edits decode with the exported values in upstream's reader.
+  ParseSpeeds is a constant only: `PDFDocument.load` still rejects `parseSpeed`.
+- Validation: zig build test, zig build, 298 Node tests and api:check pass.
+  Inventory: 127 missing, 184 shape-present-unverified of 311 exports. Next
+  candidates: upstream validators/utils (`assertIs`, `assertIsOneOf`, ...) and
+  their TypeError messages, Acro*/annotation low-level classes, page tree/leaf,
+  PDFObjectCopier/parsers, document-context enumeration and fontkit/platforms.
