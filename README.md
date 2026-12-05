@@ -326,9 +326,13 @@ EarlyChange 0/1, 9-12-bit codes, dictionary resets and next-code sequences.
 Decoding rejects invalid codes/characters, incomplete runs and truncated LZW.
 Per-stream output is limited to 64 MiB; filter chains have a 64-filter/256 MiB
 aggregate decoded-output budget. Temporary decode stages are released together,
-independently of the returned bytes. Encrypted PDFs and
-malformed-file recovery are not supported yet. Output still uses classic tables;
-`save({ useObjectStreams: true })` is not implemented yet.
+independently of the returned bytes. Malformed files are recovered by scanning
+for objects when the cross-reference data is unusable, as pdf-lib does.
+Encrypted PDFs are rejected with `EncryptedPDFError` unless loaded with
+`ignoreEncryption: true` (not decrypted, as upstream; `isEncrypted` reports
+them). `save()` writes classic cross-reference tables by default;
+`save({ useObjectStreams: true })` writes compressed object streams and a
+cross-reference stream.
 Unsupported drawing/save options fail
 explicitly. Metadata supports Unicode. Custom-font infrastructure accepts a
 caller-supplied fontkit-compatible instance with `registerFontkit(provider)` and

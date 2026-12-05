@@ -240,9 +240,13 @@ pub const Document = struct {
     }
 
     pub fn load(allocator: Allocator, input: []const u8) !Document {
+        return loadWithOptions(allocator, input, .{});
+    }
+
+    pub fn loadWithOptions(allocator: Allocator, input: []const u8, options: parser.Source.LoadOptions) !Document {
         var document = Document.init(allocator);
         errdefer document.deinit();
-        const source = try parser.Source.load(allocator, input);
+        const source = try parser.Source.loadWithOptions(allocator, input, options);
         document.source = source;
         const catalog = try source.dereference(source.trailer.get("Root").?);
         const root = catalog.get("Pages") orelse return error.MissingPageTree;
@@ -1692,10 +1696,24 @@ pub const Document = struct {
     }
 
     pub fn save(self: *const Document, allocator: Allocator) ![]u8 {
+        return self.saveWithOptions(allocator, .{});
+    }
+
+    pub const SaveOptions = struct { object_streams: bool = false, objects_per_stream: u32 = 50 };
+
+    pub fn saveWithOptions(self: *const Document, allocator: Allocator, options: SaveOptions) ![]u8 {
         var arena = std.heap.ArenaAllocator.init(allocator);
         defer arena.deinit();
         var result = try self.buildSnapshot(arena.allocator());
-        return result.graph.save(allocator);
+        return if (options.object_streams) result.graph.saveWithObjectStreams(allocator, options.objects_per_stream) else result.graph.save(allocator);
+    }
+
+    /// pdf-lib's `isEncrypted`: the trailer names an encryption dictionary.
+    pub fn isEncrypted(self: *const Document) bool {
+        const source = self.source orelse return false;
+        const value = source.trailer.get("Encrypt") orelse return false;
+        const resolved = source.dereference(value) catch return false;
+        return resolved != .null;
     }
 
     const BuiltSnapshot = struct { graph: parser.Snapshot, pages: std.AutoHashMapUnmanaged(u32, parser.Object), forms: []parser.Object };

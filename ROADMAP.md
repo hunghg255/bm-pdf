@@ -1255,6 +1255,13 @@ baseline does not close the complete source/API/type/test-case inventory gate.
   mark, which WebAssembly cannot shrink).
 - Validation: zig build test, 307 native tests, 307 WebAssembly tests, the
   Chromium e2e test and api:check pass.
+- Load/save options: `ignoreEncryption` (+ `isEncrypted`), `parseSpeed`,
+  `objectsPerTick` and `useObjectStreams: true` (native object streams and a
+  Flate cross-reference stream, renders identical to classic output) are
+  supported; option type errors match upstream. Classic xref tables stay the
+  default save format (pdf-lib defaults to object streams). `updateMetadata`
+  checks Creator/CreationDate presence like upstream.
 - Known limits: browsers other than Chromium are not exercised;
-  `useObjectStreams`, `parseSpeed` and `ignoreEncryption` options are rejected;
-  127 upstream exports (mostly low-level core classes) are missing; no `.d.ts`.
+  `throwOnInvalidObject: true` and `capNumbers: true` are rejected; encrypted
+  files are not decrypted (as upstream); 127 upstream exports (mostly
+  low-level core classes) are missing; no `.d.ts`.

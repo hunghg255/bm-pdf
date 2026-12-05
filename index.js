@@ -25,7 +25,7 @@ const standardFontIds = new WeakMap();
 // it and advances the document's version, which invalidates JS-side caches
 // (form field listings). Unknown methods count as mutating, so a missing
 // entry costs speed, never correctness.
-const readOnlyNativeMethods = new Set(['getPageIds', 'getSize', 'getBox', 'getRotation', 'getMetadata', 'hasViewerPreferences', 'getViewerPreference', 'contextObjectLimit', 'contextHeaderVersion', 'contextObjectState', 'contextObjectIsStream', 'readContextScalar', 'readContextObject', 'findAnnotationPage', 'customFontWidth', 'customFontHeight', 'customFontSizeAtHeight', 'validateTextOptions', 'formFields', 'formHasXFA', 'buttonCaptions', 'textWidgetInfos']);
+const readOnlyNativeMethods = new Set(['getPageIds', 'getSize', 'getBox', 'getRotation', 'getMetadata', 'hasViewerPreferences', 'getViewerPreference', 'contextObjectLimit', 'contextHeaderVersion', 'contextObjectState', 'contextObjectIsStream', 'readContextScalar', 'readContextObject', 'findAnnotationPage', 'customFontWidth', 'customFontHeight', 'customFontSizeAtHeight', 'validateTextOptions', 'formFields', 'formHasXFA', 'buttonCaptions', 'textWidgetInfos', 'isEncrypted']);
 const nativeVersions = nativeState.versions;
 function trackNative(native) {
   const state = { version: 0 };
@@ -170,6 +170,13 @@ function nativeShape(options, page) {
     color: colorOptions(options.color), borderColor: colorOptions(options.borderColor),
     rotate: toRadians(options.rotate), xSkew: toRadians(options.xSkew), ySkew: toRadians(options.ySkew),
   };
+}
+
+// Mirrors upstream's assertIs for primitive type names (message included).
+function assertPrimitive(value, name, type) {
+  if (typeof value === type) return;
+  const actual = value === null ? 'null' : typeof value;
+  throw new TypeError(`\`${name}\` must be of type \`${type}\`, but was actually of type \`${actual}\``);
 }
 
 function supported(options, names) {
@@ -359,14 +366,22 @@ class PDFDocument {
     return document;
   }
   static async load(input, options = {}) {
-    supported(options, ['updateMetadata']);
+    supported(options, ['updateMetadata', 'ignoreEncryption', 'parseSpeed', 'throwOnInvalidObject', 'capNumbers']);
+    const { ignoreEncryption = false, parseSpeed = 100, throwOnInvalidObject = false, capNumbers = false } = options;
+    assertPrimitive(ignoreEncryption, 'ignoreEncryption', 'boolean');
+    // parseSpeed only sets how often pdf-lib's parser yields; parsing here is
+    // native and synchronous, so any number is accepted.
+    assertPrimitive(parseSpeed, 'parseSpeed', 'number');
+    assertPrimitive(throwOnInvalidObject, 'throwOnInvalidObject', 'boolean');
+    if (throwOnInvalidObject) throw new Error('Unsupported option value: throwOnInvalidObject: true');
+    if (capNumbers) throw new Error('Unsupported option value: capNumbers: true');
     if (typeof input === 'string') {
       input = Buffer.from(input.replace(/^data:application\/pdf;base64,/, ''), 'base64');
     } else if (input instanceof ArrayBuffer) input = new Uint8Array(input);
     if (!(input instanceof Uint8Array)) throw new TypeError('Expected PDF bytes, an ArrayBuffer or base64');
     const document = new PDFDocument();
     try {
-      document._native = trackNative(NativeDocument.load(input));
+      document._native = trackNative(ignoreEncryption ? NativeDocument.loadWithOptions(input, true) : NativeDocument.load(input));
     } catch (error) {
       if (error?.message === 'EncryptedPdf') throw new errors.EncryptedPDFError();
       throw error;
@@ -377,13 +392,17 @@ class PDFDocument {
     if (options.updateMetadata === undefined || options.updateMetadata) document.#updateInfo();
     return document;
   }
+  /** True when the trailer references an encryption dictionary (loaded with `ignoreEncryption`). */
+  get isEncrypted() { return this._native.isEncrypted(); }
   #updateInfo() {
     const producer = 'pdf-lib (https://github.com/Hopding/pdf-lib)';
     const now = new Date();
     this.setProducer(producer);
     this.setModificationDate(now);
-    if (!this.getCreator()) this.setCreator(producer);
-    if (!this.getCreationDate()) this.setCreationDate(now);
+    // Upstream checks presence, not validity: an empty Creator or an
+    // unparsable (e.g. still-encrypted) CreationDate is kept.
+    if (this._native.getMetadata(4) == null) this.setCreator(producer);
+    if (this._native.getMetadata(6) == null) this.setCreationDate(now);
   }
   getPageCount() { return this._native.getPageIds().length; }
   getForm() {
@@ -638,14 +657,18 @@ class PDFDocument {
     this._native.setLanguage(Buffer.from(operators.PDFString.of(value).asBytes()));
   }
   async save(options = {}) {
-    supported(options, ['useObjectStreams', 'addDefaultPage', 'updateFieldAppearances']);
+    supported(options, ['useObjectStreams', 'addDefaultPage', 'objectsPerTick', 'updateFieldAppearances']);
     if (options.updateFieldAppearances !== undefined && typeof options.updateFieldAppearances !== 'boolean') throw new TypeError('Expected updateFieldAppearances boolean');
-    if (options.useObjectStreams === true) throw new Error('Object streams are not implemented yet');
+    // objectsPerTick only sets how often pdf-lib's writer yields; native
+    // serialization is synchronous.
+    if (options.objectsPerTick !== undefined) assertPrimitive(options.objectsPerTick, 'objectsPerTick', 'number');
     if (this.getPageCount() === 0 && options.addDefaultPage !== false) this.addPage();
     if (options.updateFieldAppearances !== false) this.#form?.updateFieldAppearances();
     await this.flush();
     this.context._flushToNative();
-    return this._native.save();
+    // Classic xref tables remain the default (readable by PDF 1.4 tools);
+    // `useObjectStreams: true` writes pdf-lib's object/xref stream layout.
+    return options.useObjectStreams === true ? this._native.saveObjectStreams(50) : this._native.save();
   }
   async saveAsBase64(options = {}) {
     const { dataUri = false, ...saveOptions } = options;

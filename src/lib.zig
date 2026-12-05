@@ -201,6 +201,14 @@ pub const NativeDocument = struct {
         return .{ ._document = try pdf.Document.load(napi.allocator, input.data) };
     }
 
+    pub fn loadWithOptions(input: napi.Buffer, ignore_encryption: bool) !NativeDocument {
+        return .{ ._document = try pdf.Document.loadWithOptions(napi.allocator, input.data, .{ .ignore_encryption = ignore_encryption }) };
+    }
+
+    pub fn isEncrypted(self: *NativeDocument) bool {
+        return self._document.isEncrypted();
+    }
+
     pub fn deinit(self: *NativeDocument) void {
         self._document.deinit();
     }
@@ -533,6 +541,13 @@ pub const NativeDocument = struct {
     pub fn save(self: *NativeDocument, allocator: std.mem.Allocator) !napi.Buffer {
         try self._document.freezeEmbedded(null);
         return .{ .data = try self._document.save(allocator) };
+    }
+
+    /// Saves with compressed object streams and a cross-reference stream
+    /// (pdf-lib's `useObjectStreams`), `objects_per_stream` objects per stream.
+    pub fn saveObjectStreams(self: *NativeDocument, allocator: std.mem.Allocator, objects_per_stream: u32) !napi.Buffer {
+        try self._document.freezeEmbedded(null);
+        return .{ .data = try self._document.saveWithOptions(allocator, .{ .object_streams = true, .objects_per_stream = objects_per_stream }) };
     }
 };
 

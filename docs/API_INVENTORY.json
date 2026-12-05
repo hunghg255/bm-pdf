@@ -17643,7 +17643,7 @@
           "scope": "instance",
           "visibility": "public",
           "expectedKind": "absent",
-          "actualKind": "absent",
+          "actualKind": "accessor",
           "status": "instance-state-uninspected",
           "declaration": {
             "file": "node_modules/pdf-lib/cjs/api/PDFDocument.d.ts",
@@ -38170,6 +38170,7 @@
       "test/form-lifecycle.test.cjs",
       "test/forms.test.cjs",
       "test/images.test.cjs",
+      "test/load-save-options.test.cjs",
       "test/load.test.cjs",
       "test/lzw-reader.test.cjs",
       "test/metadata.test.cjs",

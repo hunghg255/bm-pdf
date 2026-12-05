@@ -21,7 +21,8 @@ async function summarize(implementation, bytes) {
   return { pages: document.getPageCount(), fields, reloadedPages: reloaded.getPageCount(), title: document.getTitle() };
 }
 
-for (const file of readdirSync(directory).filter(name => name.endsWith('.pdf')).sort()) {
+// Encrypted fixtures need ignoreEncryption; load-save-options.test.cjs covers them.
+for (const file of readdirSync(directory).filter(name => name.endsWith('.pdf') && !name.startsWith('encrypted_')).sort()) {
   test(`${file} loads, edits and saves like pdf-lib`, async () => {
     const bytes = readFileSync(path.join(directory, file));
     const warn = console.warn;

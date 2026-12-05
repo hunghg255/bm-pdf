@@ -31,24 +31,33 @@ pub const Source = struct {
     /// Set for documents rebuilt by `recover`: references to missing or
     /// unreadable objects resolve to null, as PDF readers treat them.
     lenient: bool = false,
+    /// pdf-lib's `ignoreEncryption`: load encrypted files without decrypting
+    /// them (strings and streams keep their encrypted bytes).
+    ignore_encryption: bool = false,
+
+    pub const LoadOptions = struct { ignore_encryption: bool = false };
 
     /// Loads through the cross-reference data; if that fails for any reason
     /// other than encryption or memory, rebuilds the object table by scanning
     /// the file (as pdf-lib's sequential parser effectively does). The strict
     /// error is reported when recovery fails too.
     pub fn load(allocator: Allocator, input: []const u8) !*Source {
-        return loadStrict(allocator, input) catch |failure| switch (failure) {
+        return loadWithOptions(allocator, input, .{});
+    }
+
+    pub fn loadWithOptions(allocator: Allocator, input: []const u8, options: LoadOptions) !*Source {
+        return loadStrict(allocator, input, options) catch |failure| switch (failure) {
             error.EncryptedPdf, error.OutOfMemory => failure,
-            else => recover(allocator, input) catch |second| switch (second) {
+            else => recover(allocator, input, options) catch |second| switch (second) {
                 error.EncryptedPdf, error.OutOfMemory => second,
                 else => failure,
             },
         };
     }
 
-    fn loadStrict(allocator: Allocator, input: []const u8) !*Source {
+    fn loadStrict(allocator: Allocator, input: []const u8, options: LoadOptions) !*Source {
         const source = try allocator.create(Source);
-        source.* = .{ .arena = .init(allocator) };
+        source.* = .{ .arena = .init(allocator), .ignore_encryption = options.ignore_encryption };
         errdefer source.deinit(allocator);
         const owned = source.arena.allocator();
         source.data = try owned.dupe(u8, input);
@@ -70,7 +79,7 @@ pub const Source = struct {
                     if (source.trailer.get(entry.key) == null) source.trailer = try put(owned, source.trailer, entry.key, entry.value);
                 }
             }
-            if (trailer.get("Encrypt")) |encryption| if (encryption != .null) return error.EncryptedPdf;
+            if (!source.ignore_encryption) if (trailer.get("Encrypt")) |encryption| if (encryption != .null) return error.EncryptedPdf;
             if (trailer.get("XRefStm")) |supplement| {
                 const hybrid_offset = try supplement.unsigned();
                 if (seen.contains(hybrid_offset)) return error.CyclicXref;
@@ -140,7 +149,7 @@ pub const Source = struct {
         if (stream != .stream) return error.InvalidXrefStream;
         const kind = stream.get("Type") orelse return error.InvalidXrefStream;
         if (kind != .name or !std.mem.eql(u8, kind.name, "XRef")) return error.InvalidXrefStream;
-        if (stream.get("Encrypt")) |encryption| if (encryption != .null) return error.EncryptedPdf;
+        if (!self.ignore_encryption) if (stream.get("Encrypt")) |encryption| if (encryption != .null) return error.EncryptedPdf;
         const widths = stream.get("W") orelse return error.InvalidXrefStream;
         if (widths != .array or widths.array.len != 3) return error.InvalidXrefStream;
         var sizes: [3]usize = undefined;
@@ -328,9 +337,9 @@ pub const Source = struct {
         return first.position < second.position;
     }
 
-    fn recover(allocator: Allocator, input: []const u8) !*Source {
+    fn recover(allocator: Allocator, input: []const u8, options: LoadOptions) !*Source {
         const source = try allocator.create(Source);
-        source.* = .{ .arena = .init(allocator), .lenient = true };
+        source.* = .{ .arena = .init(allocator), .lenient = true, .ignore_encryption = options.ignore_encryption };
         errdefer source.deinit(allocator);
         const owned = source.arena.allocator();
         source.data = try owned.dupe(u8, input);
@@ -395,7 +404,7 @@ pub const Source = struct {
             for (trailer.value.dictionary) |entry| source.trailer = try put(owned, source.trailer, entry.key, entry.value);
         }
         source.trailer = try omit(owned, source.trailer, &.{ "Prev", "XRefStm" });
-        if (source.trailer.get("Encrypt")) |encryption| if (try source.dereference(encryption) != .null) return error.EncryptedPdf;
+        if (!source.ignore_encryption) if (source.trailer.get("Encrypt")) |encryption| if (try source.dereference(encryption) != .null) return error.EncryptedPdf;
         const root = if (source.trailer.get("Root")) |value| try source.dereference(value) else Object.null;
         if (root != .dictionary) {
             const reference = catalog orelse return error.MissingCatalog;
@@ -565,6 +574,145 @@ pub const Snapshot = struct {
         try trailer.writeWithStringFormats(writer, &self.string_formats);
         try writer.print("\nstartxref\n{d}\n%%EOF\n", .{xref});
         return output.toOwnedSlice();
+    }
+
+    /// Serializes like pdf-lib's PDFStreamWriter (`useObjectStreams: true`):
+    /// generation-0 non-stream objects are packed `objects_per_stream` to a
+    /// Flate-compressed object stream, other objects stay top-level, and a
+    /// compressed cross-reference stream replaces the xref table/trailer.
+    pub fn saveWithObjectStreams(self: *Snapshot, allocator: Allocator, objects_per_stream: u32) ![]u8 {
+        if (objects_per_stream == 0) return error.InvalidObjectsPerStream;
+        const temporary = self.allocator;
+        const ids = try temporary.alloc(u32, self.entries.count());
+        var iterator = self.entries.keyIterator();
+        var index: usize = 0;
+        while (iterator.next()) |id| : (index += 1) ids[index] = id.*;
+        std.mem.sort(u32, ids, {}, std.sort.asc(u32));
+        const encrypt: ?Ref = if (self.trailer.get("Encrypt")) |value| (if (value == .reference) value.reference else null) else null;
+
+        // Row per object number: type (0 free, 1 offset, 2 compressed), field 2, field 3.
+        const Row = struct { id: u32, kind: u8, second: u64, third: u64 };
+        var rows: std.ArrayList(Row) = .empty;
+        var chunks: std.ArrayList(std.ArrayList(u32)) = .empty;
+        var next_id: u32 = self.max_id + 1;
+        var chunk_ids: std.ArrayList(u32) = .empty;
+        var uncompressed: std.ArrayList(u32) = .empty;
+        for (ids) |id| {
+            if (id == 0) return error.InvalidObjectNumber;
+            const entry = self.entries.get(id).?;
+            const is_encrypt = if (encrypt) |reference| reference.id == id and reference.generation == entry.generation else false;
+            if (is_encrypt or entry.value == .stream or entry.generation != 0) {
+                try uncompressed.append(temporary, id);
+                continue;
+            }
+            if (chunks.items.len == 0 or chunks.items[chunks.items.len - 1].items.len % objects_per_stream == 0) {
+                try chunks.append(temporary, .empty);
+                if (next_id == std.math.maxInt(u32)) return error.TooManyObjects;
+                try chunk_ids.append(temporary, next_id);
+                next_id += 1;
+            }
+            const chunk = &chunks.items[chunks.items.len - 1];
+            try rows.append(temporary, .{ .id = id, .kind = 2, .second = chunk_ids.items[chunk_ids.items.len - 1], .third = chunk.items.len });
+            try chunk.append(temporary, id);
+        }
+
+        var output: std.Io.Writer.Allocating = .init(allocator);
+        errdefer output.deinit();
+        const writer = &output.writer;
+        try writer.writeAll("%PDF-1.7\n%\xe2\xe3\xcf\xd3\n");
+        for (uncompressed.items) |id| {
+            const entry = self.entries.get(id).?;
+            try rows.append(temporary, .{ .id = id, .kind = 1, .second = output.written().len, .third = entry.generation });
+            try writer.print("{d} {d} obj\n", .{ id, entry.generation });
+            try entry.value.writeWithStringFormats(writer, &self.string_formats);
+            try writer.writeAll("\nendobj\n");
+        }
+        for (chunks.items, chunk_ids.items) |chunk, stream_id| {
+            var offsets: std.Io.Writer.Allocating = .init(temporary);
+            var bodies: std.Io.Writer.Allocating = .init(temporary);
+            for (chunk.items) |id| {
+                try offsets.writer.print("{d} {d} ", .{ id, bodies.written().len });
+                try self.entries.get(id).?.value.writeWithStringFormats(&bodies.writer, &self.string_formats);
+                try bodies.writer.writeByte('\n');
+            }
+            const first = offsets.written().len;
+            try offsets.writer.writeAll(bodies.written());
+            const dictionary = try temporary.dupe(objects.Entry, &.{
+                .{ .key = "Filter", .value = .{ .name = "FlateDecode" } },
+                .{ .key = "Type", .value = .{ .name = "ObjStm" } },
+                .{ .key = "N", .value = .{ .integer = @intCast(chunk.items.len) } },
+                .{ .key = "First", .value = .{ .integer = @intCast(first) } },
+            });
+            const stream = Object{ .stream = .{ .dictionary = dictionary, .data = try filters.compress(temporary, temporary, offsets.written()) } };
+            try rows.append(temporary, .{ .id = stream_id, .kind = 1, .second = output.written().len, .third = 0 });
+            try writer.print("{d} 0 obj\n", .{stream_id});
+            try stream.writeWithStringFormats(writer, &self.string_formats);
+            try writer.writeAll("\nendobj\n");
+        }
+        const xref_id = next_id;
+        const xref_offset = output.written().len;
+        try rows.append(temporary, .{ .id = xref_id, .kind = 1, .second = xref_offset, .third = 0 });
+        try rows.append(temporary, .{ .id = 0, .kind = 0, .second = 0, .third = 65535 });
+        std.mem.sort(Row, rows.items, {}, struct {
+            fn less(_: void, a: Row, b: Row) bool {
+                return a.id < b.id;
+            }
+        }.less);
+        var max_second: u64 = 0;
+        var max_third: u64 = 0;
+        for (rows.items) |row| {
+            max_second = @max(max_second, row.second);
+            max_third = @max(max_third, row.third);
+        }
+        const widths = [3]u8{ 1, bytesFor(max_second), bytesFor(max_third) };
+        var data: std.ArrayList(u8) = .empty;
+        var index_entries: std.ArrayList(Object) = .empty;
+        var start: usize = 0;
+        while (start < rows.items.len) {
+            var end = start + 1;
+            while (end < rows.items.len and rows.items[end].id == rows.items[end - 1].id + 1) end += 1;
+            try index_entries.append(temporary, .{ .integer = rows.items[start].id });
+            try index_entries.append(temporary, .{ .integer = @intCast(end - start) });
+            start = end;
+        }
+        for (rows.items) |row| {
+            try appendBigEndian(temporary, &data, row.kind, widths[0]);
+            try appendBigEndian(temporary, &data, row.second, widths[1]);
+            try appendBigEndian(temporary, &data, row.third, widths[2]);
+        }
+        var trailer = try omit(temporary, self.trailer, &.{ "Prev", "XRefStm", "Size", "Type", "W", "Index", "Length", "Filter", "DecodeParms" });
+        const width_values = try temporary.alloc(Object, 3);
+        for (widths, width_values) |width, *value| value.* = .{ .integer = width };
+        const head = try temporary.dupe(objects.Entry, &.{
+            .{ .key = "Filter", .value = .{ .name = "FlateDecode" } },
+            .{ .key = "Type", .value = .{ .name = "XRef" } },
+            .{ .key = "Size", .value = .{ .integer = @as(i64, xref_id) + 1 } },
+            .{ .key = "W", .value = .{ .array = width_values } },
+            .{ .key = "Index", .value = .{ .array = index_entries.items } },
+        });
+        const dictionary = try temporary.alloc(objects.Entry, head.len + trailer.dictionary.len);
+        @memcpy(dictionary[0..head.len], head);
+        @memcpy(dictionary[head.len..], trailer.dictionary);
+        trailer = .{ .stream = .{ .dictionary = dictionary, .data = try filters.compress(temporary, temporary, data.items) } };
+        try writer.print("{d} 0 obj\n", .{xref_id});
+        try trailer.writeWithStringFormats(writer, &self.string_formats);
+        try writer.print("\nendobj\n\nstartxref\n{d}\n%%EOF\n", .{xref_offset});
+        return output.toOwnedSlice();
+    }
+
+    fn bytesFor(value: u64) u8 {
+        var width: u8 = 1;
+        var remaining = value >> 8;
+        while (remaining != 0) : (remaining >>= 8) width += 1;
+        return width;
+    }
+
+    fn appendBigEndian(allocator: Allocator, data: *std.ArrayList(u8), value: u64, width: u8) !void {
+        var shift: u8 = width;
+        while (shift > 0) {
+            shift -= 1;
+            try data.append(allocator, @truncate(value >> @intCast(@as(u32, shift) * 8)));
+        }
     }
 };
 

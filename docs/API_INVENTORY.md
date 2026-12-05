@@ -22,7 +22,7 @@ unique implementation. Symbols and built-in base-class members are excluded.
 - Member missing: 180.
 - Member missing-export: 796.
 - Member shape-present-unverified: 989.
-- Upstream test files: 65; native Node test files: 45.
+- Upstream test files: 65; native Node test files: 46.
 
 ## Export Matrix
 
