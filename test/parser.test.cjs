@@ -81,8 +81,22 @@ test('incremental revisions use latest objects and retain free-entry tombstones'
   assert.doesNotMatch(output.toString('latin1'), /\(old title\)|\/Prev/);
 });
 
-test('malformed xrefs, stream lengths, encryption and recursion fail without a crash', () => {
-  const invalid = [
+// Loading falls back to rebuilding the object table by scanning the file when
+// the cross-reference data is unusable, so malformed inputs load or fail as in
+// pdf-lib's sequential parser, and never crash.
+async function loadOutcome(bytes) {
+  let native;
+  let reference;
+  try { native = { pages: (await (await upstream.PDFDocument.load(rewritePdf(bytes))).getPageCount()) }; } catch (error) { native = 'throws'; }
+  const warn = console.warn;
+  const log = console.log;
+  console.warn = console.log = () => {};
+  try { reference = { pages: (await upstream.PDFDocument.load(bytes)).getPageCount() }; } catch (error) { reference = 'throws'; } finally { console.warn = warn; console.log = log; }
+  return [native, reference];
+}
+
+test('malformed xrefs, stream lengths, encryption and recursion load or fail like upstream without a crash', async () => {
+  const cases = [
     Buffer.from('not a PDF'),
     Buffer.from('%PDF-1.7\nstartxref\n999999999\n%%EOF'),
     classicPdf([catalog, emptyPages, '<< /Length 999999999 >>\nstream\nshort\nendstream']),
@@ -91,13 +105,23 @@ test('malformed xrefs, stream lengths, encryption and recursion fail without a c
     classicPdf([catalog, emptyPages, '['.repeat(130) + '0' + ']'.repeat(130)]),
     classicPdf([catalog, emptyPages, '(unterminated']),
   ];
-  for (const bytes of invalid) assert.throws(() => rewritePdf(bytes));
+  const outcomes = [];
+  for (const bytes of cases) {
+    const [native, reference] = await loadOutcome(bytes);
+    assert.deepEqual(native, reference);
+    outcomes.push(native);
+  }
+  assert.deepEqual(outcomes, ['throws', 'throws', { pages: 0 }, { pages: 0 }, 'throws', { pages: 0 }, { pages: 0 }]);
+  assert.throws(() => rewritePdf(cases[4]), /EncryptedPdf/);
   const valid = classicPdf([catalog, emptyPages]);
   const endOfObjects = valid.indexOf(Buffer.from('xref'));
-  for (let length = 0; length <= endOfObjects; length++) assert.throws(() => rewritePdf(valid.subarray(0, length)));
+  for (let length = 0; length <= endOfObjects; length++) {
+    const [native, reference] = await loadOutcome(valid.subarray(0, length));
+    assert.deepEqual(native, reference, `truncated at ${length}`);
+  }
   const offset = valid.length;
   const cycle = Buffer.concat([valid, Buffer.from(`xref\n0 1\n0000000000 65535 f \ntrailer\n<< /Root 1 0 R /Prev ${offset} >>\nstartxref\n${offset}\n%%EOF\n`)]);
-  assert.throws(() => rewritePdf(cycle), /CyclicXref/);
+  assert.deepEqual(await loadOutcome(cycle), [{ pages: 0 }, { pages: 0 }]);
 });
 
 test('default upstream xref and object streams are expanded into a readable graph', async () => {

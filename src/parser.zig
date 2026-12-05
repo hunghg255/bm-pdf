@@ -28,8 +28,25 @@ pub const Source = struct {
     decoded_bytes: usize = 0,
     string_formats: objects.StringFormats = .{},
     header_version: @import("document_format.zig").HeaderVersion = .{},
+    /// Set for documents rebuilt by `recover`: references to missing or
+    /// unreadable objects resolve to null, as PDF readers treat them.
+    lenient: bool = false,
 
+    /// Loads through the cross-reference data; if that fails for any reason
+    /// other than encryption or memory, rebuilds the object table by scanning
+    /// the file (as pdf-lib's sequential parser effectively does). The strict
+    /// error is reported when recovery fails too.
     pub fn load(allocator: Allocator, input: []const u8) !*Source {
+        return loadStrict(allocator, input) catch |failure| switch (failure) {
+            error.EncryptedPdf, error.OutOfMemory => failure,
+            else => recover(allocator, input) catch |second| switch (second) {
+                error.EncryptedPdf, error.OutOfMemory => second,
+                else => failure,
+            },
+        };
+    }
+
+    fn loadStrict(allocator: Allocator, input: []const u8) !*Source {
         const source = try allocator.create(Source);
         source.* = .{ .arena = .init(allocator) };
         errdefer source.deinit(allocator);
@@ -70,6 +87,7 @@ pub const Source = struct {
         const root = source.trailer.get("Root") orelse return error.MissingCatalog;
         const catalog = try source.dereference(root);
         if (catalog != .dictionary) return error.InvalidCatalog;
+        try source.repairRoot();
         return source;
     }
 
@@ -204,8 +222,8 @@ pub const Source = struct {
 
     pub fn resolve(self: *Source, reference: Ref, depth: usize) anyerror!Object {
         if (depth >= 128) return error.ObjectNestingTooDeep;
-        const entry = self.entries.getPtr(reference.id) orelse return error.MissingPdfObject;
-        if (!entry.active or entry.generation != reference.generation) return error.MissingPdfObject;
+        const entry = self.entries.getPtr(reference.id) orelse return if (self.lenient) .null else error.MissingPdfObject;
+        if (!entry.active or entry.generation != reference.generation) return if (self.lenient) .null else error.MissingPdfObject;
         if (entry.value) |value| return value;
         if (entry.loading) return error.CyclicStreamLength;
         entry.loading = true;
@@ -261,6 +279,149 @@ pub const Source = struct {
         return value;
     }
 
+    const Recovered = struct { reference: Ref, value: Object, end: usize };
+
+    /// Reads `N G obj ... [endobj]` tolerating a missing `endobj` and a wrong,
+    /// indirect or missing stream `/Length` (the data then ends before the
+    /// next `endstream`).
+    fn readObjectLenient(self: *Source, offset: usize) !Recovered {
+        const data = self.data;
+        var parser = Parser{ .allocator = self.arena.allocator(), .data = data, .position = offset, .string_formats = &self.string_formats };
+        const reference = Ref{ .id = try parser.readUnsigned(u32), .generation = try parser.readUnsigned(u16) };
+        if (!parser.keyword("obj")) return error.InvalidObjectHeader;
+        var value = try parser.value(0);
+        if (value == .dictionary and parser.keyword("stream")) {
+            while (parser.position < data.len and (data[parser.position] == 32 or data[parser.position] == 9)) parser.position += 1;
+            if (parser.position < data.len and data[parser.position] == 13) parser.position += 1;
+            if (parser.position < data.len and data[parser.position] == 10) parser.position += 1;
+            const start = parser.position;
+            var end: ?usize = null;
+            if (value.get("Length")) |length| {
+                if (length.unsigned()) |size| {
+                    if (size <= data.len - start) {
+                        var probe = Parser{ .allocator = parser.allocator, .data = data, .position = start + size };
+                        if (probe.keyword("endstream")) {
+                            end = start + size;
+                            parser.position = probe.position;
+                        }
+                    }
+                } else |_| {}
+            }
+            if (end == null) {
+                const found = std.mem.indexOfPos(u8, data, start, "endstream") orelse return error.InvalidStreamLength;
+                var stop = found;
+                if (stop > start and data[stop - 1] == 10) stop -= 1;
+                if (stop > start and data[stop - 1] == 13) stop -= 1;
+                end = stop;
+                parser.position = found + "endstream".len;
+            }
+            const dictionary = value.dictionary;
+            value = .{ .stream = .{ .dictionary = dictionary, .data = data[start..end.?] } };
+        }
+        _ = parser.keyword("endobj");
+        return .{ .reference = reference, .value = value, .end = parser.position };
+    }
+
+    const Located = struct { position: usize, value: Object };
+
+    fn lessLocated(_: void, first: Located, second: Located) bool {
+        return first.position < second.position;
+    }
+
+    fn recover(allocator: Allocator, input: []const u8) !*Source {
+        const source = try allocator.create(Source);
+        source.* = .{ .arena = .init(allocator), .lenient = true };
+        errdefer source.deinit(allocator);
+        const owned = source.arena.allocator();
+        source.data = try owned.dupe(u8, input);
+        const data = source.data;
+        const header = std.mem.indexOf(u8, data, "%PDF-") orelse return error.InvalidPdfHeader;
+        source.header_version = try @import("document_format.zig").readVersion(data[header..]);
+        var trailers: std.ArrayList(Located) = .empty;
+        var object_streams: std.ArrayList(Located) = .empty;
+        var catalog: ?Ref = null;
+        var consumed: usize = header;
+        var search: usize = header;
+        while (std.mem.indexOfPos(u8, data, search, "obj")) |keyword_at| {
+            search = keyword_at + 3;
+            if (search < data.len and !objects.delimiter(data[search])) continue;
+            const start = objectHeaderStart(data, keyword_at) orelse continue;
+            if (start < consumed) continue;
+            const found = source.readObjectLenient(start) catch continue;
+            try source.entries.put(owned, found.reference.id, .{ .offset = start, .generation = found.reference.generation, .active = true, .value = found.value });
+            const kind = found.value.get("Type");
+            if (kind != null and kind.? == .name) {
+                if (found.value == .stream and std.mem.eql(u8, kind.?.name, "XRef")) {
+                    try trailers.append(owned, .{ .position = start, .value = try omit(owned, .{ .dictionary = found.value.stream.dictionary }, &.{ "Type", "W", "Index", "Length", "Filter", "DecodeParms" }) });
+                } else if (found.value == .stream and std.mem.eql(u8, kind.?.name, "ObjStm") and found.reference.generation == 0) {
+                    try object_streams.append(owned, .{ .position = start, .value = .{ .integer = found.reference.id } });
+                } else if (found.value == .dictionary and std.mem.eql(u8, kind.?.name, "Catalog")) catalog = found.reference;
+            }
+            consumed = found.end;
+            search = found.end;
+        }
+        search = header;
+        while (std.mem.indexOfPos(u8, data, search, "trailer")) |at| {
+            search = at + "trailer".len;
+            var parser = Parser{ .allocator = owned, .data = data, .position = search, .string_formats = &source.string_formats };
+            const value = parser.value(0) catch continue;
+            if (value == .dictionary) try trailers.append(owned, .{ .position = at, .value = value });
+        }
+        for (object_streams.items) |container| {
+            const id: u32 = @intCast(container.value.integer);
+            const stream = source.objectStream(id, 0) catch continue;
+            for (stream.ids, 0..) |object_id, index| {
+                if (source.entries.get(object_id)) |existing| {
+                    if (existing.compressed == null and existing.offset > container.position) continue;
+                }
+                try source.entries.put(owned, object_id, .{ .offset = container.position, .generation = 0, .active = true, .compressed = .{ .container = id, .index = @intCast(index) } });
+            }
+        }
+        var iterator = source.entries.iterator();
+        while (iterator.next()) |entry| {
+            if (!entry.value_ptr.active or entry.value_ptr.value != null) continue;
+            const value = source.resolve(.{ .id = entry.key_ptr.*, .generation = entry.value_ptr.generation }, 0) catch {
+                entry.value_ptr.active = false;
+                continue;
+            };
+            entry.value_ptr.value = value;
+            if (value == .dictionary) if (value.get("Type")) |kind| if (kind == .name and std.mem.eql(u8, kind.name, "Catalog")) {
+                catalog = .{ .id = entry.key_ptr.*, .generation = entry.value_ptr.generation };
+            };
+        }
+        std.mem.sort(Located, trailers.items, {}, lessLocated);
+        source.trailer = .{ .dictionary = &.{} };
+        for (trailers.items) |trailer| {
+            for (trailer.value.dictionary) |entry| source.trailer = try put(owned, source.trailer, entry.key, entry.value);
+        }
+        source.trailer = try omit(owned, source.trailer, &.{ "Prev", "XRefStm" });
+        if (source.trailer.get("Encrypt")) |encryption| if (try source.dereference(encryption) != .null) return error.EncryptedPdf;
+        const root = if (source.trailer.get("Root")) |value| try source.dereference(value) else Object.null;
+        if (root != .dictionary) {
+            const reference = catalog orelse return error.MissingCatalog;
+            source.trailer = try put(owned, source.trailer, "Root", .{ .reference = reference });
+        }
+        try source.repairRoot();
+        return source;
+    }
+
+    /// Like pdf-lib's `maybeRecoverRoot`: when /Root does not name a catalog
+    /// with a page tree, use the last `/Type /Catalog` dictionary that has one.
+    fn repairRoot(self: *Source) !void {
+        const current = try self.dereference(self.trailer.get("Root") orelse Object.null);
+        if (current == .dictionary and current.get("Pages") != null) return;
+        var best: ?Ref = null;
+        var iterator = self.entries.iterator();
+        while (iterator.next()) |entry| {
+            const value = entry.value_ptr.value orelse continue;
+            if (!entry.value_ptr.active or value != .dictionary or value.get("Pages") == null) continue;
+            const kind = value.get("Type") orelse continue;
+            if (kind != .name or !std.mem.eql(u8, kind.name, "Catalog")) continue;
+            if (best == null or entry.key_ptr.* > best.?.id) best = .{ .id = entry.key_ptr.*, .generation = entry.value_ptr.generation };
+        }
+        if (best) |reference| self.trailer = try put(self.arena.allocator(), self.trailer, "Root", .{ .reference = reference });
+    }
+
     pub fn dereference(self: *Source, value: Object) !Object {
         var current = value;
         var depth: usize = 0;
@@ -295,6 +456,50 @@ pub const Source = struct {
         return result;
     }
 };
+
+/// Start of `N G` before an `obj` keyword at `keyword_at`, if the bytes there
+/// form an object header.
+fn objectHeaderStart(data: []const u8, keyword_at: usize) ?usize {
+    var position = keyword_at;
+    const backOverWhitespace = struct {
+        fn run(bytes: []const u8, at: *usize) bool {
+            const before = at.*;
+            while (at.* > 0 and objects.whitespace(bytes[at.* - 1])) at.* -= 1;
+            return at.* != before;
+        }
+    }.run;
+    const backOverDigits = struct {
+        fn run(bytes: []const u8, at: *usize) bool {
+            const before = at.*;
+            while (at.* > 0 and before - at.* < 10 and std.ascii.isDigit(bytes[at.* - 1])) at.* -= 1;
+            return at.* != before and (at.* == 0 or !std.ascii.isDigit(bytes[at.* - 1]));
+        }
+    }.run;
+    if (!backOverWhitespace(data, &position) or !backOverDigits(data, &position)) return null;
+    if (!backOverWhitespace(data, &position) or !backOverDigits(data, &position)) return null;
+    if (position > 0 and !objects.delimiter(data[position - 1])) return null;
+    return position;
+}
+
+test "recovery rebuilds objects, trailers and catalogs from damaged files" {
+    const damaged =
+        "junk%PDF-1.4\n1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\n" ++
+        "2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 >> endobj\n" ++
+        "3 0 obj << /Type /Page /Parent 2 0 R /Contents 4 0 R /MediaBox [0 0 10 10] >> endobj\n" ++
+        "4 0 obj << /Length 99 >> stream\nq 1 0 obj Q\nendstream endobj\n" ++
+        "trailer << /Root 9 0 R /Size 5 >>\nstartxref 12345\n%%EOF";
+    const source = try Source.load(std.testing.allocator, damaged);
+    defer source.deinit(std.testing.allocator);
+    try std.testing.expect(source.lenient);
+    try std.testing.expectEqual(@as(u32, 1), source.trailer.get("Root").?.reference.id);
+    const contents = try source.resolve(.{ .id = 4 }, 0);
+    try std.testing.expectEqualStrings("q 1 0 obj Q", contents.stream.data);
+    try std.testing.expectEqual(Object.null, try source.resolve(.{ .id = 42 }, 0));
+    try std.testing.expectEqualStrings("1", source.header_version.major);
+    try std.testing.expectError(error.MissingStartXref, Source.load(std.testing.allocator, "%PDF-1.4\nnothing here"));
+    try std.testing.expectEqual(@as(?usize, null), objectHeaderStart("x1 0 obj", 5));
+    try std.testing.expectEqual(@as(?usize, 1), objectHeaderStart("\n12 0 obj", 6));
+}
 
 pub const Snapshot = struct {
     allocator: Allocator,

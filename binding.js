@@ -3,7 +3,8 @@
 // Selects the Zig engine binding:
 // - a binding installed by the browser entry (globalThis.__bmPdfBinding),
 // - the WebAssembly build through emnapi when BM_PDF_WASM=1 (Node.js),
-// - otherwise the native Node-API addon.
+// - otherwise the native Node-API addon, falling back to WebAssembly when it
+//   is not built for this platform.
 function loadWasmInNode() {
   const { readFileSync } = require('node:fs');
   const path = require('node:path');
@@ -22,7 +23,14 @@ function loadWasmInNode() {
 function load() {
   if (globalThis.__bmPdfBinding) return globalThis.__bmPdfBinding;
   if (typeof process !== 'undefined' && process.env && process.env.BM_PDF_WASM === '1') return loadWasmInNode();
-  return require('./zig-out/bm-pdf.node');
+  try {
+    return require('./zig-out/bm-pdf.node');
+  } catch (error) {
+    // No native addon for this platform: the portable WebAssembly build works
+    // everywhere Node.js has WASI.
+    if (error && error.code !== 'MODULE_NOT_FOUND') throw error;
+    return loadWasmInNode();
+  }
 }
 
 module.exports = load();

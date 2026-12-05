@@ -1,7 +1,7 @@
 {
   "name": "bm-pdf",
   "version": "0.1.0",
-  "description": "pdf-lib rewrite in Zig using napi-zig (in development)",
+  "description": "pdf-lib-compatible PDF library with a Zig engine for Node.js (native or WebAssembly) and browsers",
   "main": "index.js",
   "scripts": {
     "build": "zig build",
@@ -26,5 +26,38 @@
   "dependencies": {
     "@emnapi/core": "^1.11.3",
     "@emnapi/runtime": "^1.11.3"
-  }
+  },
+  "exports": {
+    ".": {
+      "browser": "./dist/bm-pdf.browser.mjs",
+      "default": "./index.js"
+    },
+    "./browser": "./dist/bm-pdf.browser.mjs",
+    "./browser.min": "./dist/bm-pdf.browser.min.mjs",
+    "./bm-pdf.wasm": "./dist/bm-pdf.wasm",
+    "./package.json": "./package.json"
+  },
+  "browser": {
+    "./index.js": "./dist/bm-pdf.browser.mjs"
+  },
+  "files": [
+    "*.js",
+    "!scripts",
+    "dist/bm-pdf.wasm",
+    "dist/bm-pdf.browser.mjs",
+    "dist/bm-pdf.browser.min.mjs",
+    "dist/bm-pdf.browser.min.mjs.map",
+    "dist/*.LEGAL.txt",
+    "browser/*.mjs",
+    "browser/*.cjs",
+    "!browser/entry.generated.mjs",
+    "zig-out/bm-pdf.node",
+    "README.md",
+    "THIRD_PARTY_NOTICES.md"
+  ],
+  "sideEffects": [
+    "./dist/bm-pdf.browser.mjs",
+    "./dist/bm-pdf.browser.min.mjs",
+    "./browser/buffer-global.mjs"
+  ]
 }

@@ -139,6 +139,16 @@ const ImportBatch = struct {
     removed: std.AutoHashMapUnmanaged(u32, void) = .empty,
 };
 
+/// The source graph merged with the first `applied` import batches. Batches
+/// are only ever appended, so later calls merge just the new ones instead of
+/// rebuilding the whole graph (which made bulk form edits quadratic).
+const SnapshotCache = struct {
+    arena: std.heap.ArenaAllocator,
+    graph: parser.Snapshot,
+    applied: usize = 0,
+    last: ?*ImportBatch = null,
+};
+
 pub const Document = struct {
     allocator: Allocator,
     pages: std.ArrayList(*Page) = .empty,
@@ -153,6 +163,7 @@ pub const Document = struct {
     standard_references: [fonts.len]?parser.Ref = @splat(null),
     context_max_id: u32 = 0,
     embedded: std.ArrayList(embedded_pages.Embedded) = .empty,
+    snapshot_cache: ?*SnapshotCache = null,
 
     pub fn init(allocator: Allocator) Document {
         return .{ .allocator = allocator };
@@ -183,7 +194,49 @@ pub const Document = struct {
         for (self.aliases.items) |alias| self.allocator.free(alias.name);
         self.aliases.deinit(self.allocator);
         self.embedded.deinit(self.allocator);
+        self.dropSnapshotCache();
         if (self.source) |source| source.deinit(self.allocator);
+    }
+
+    fn dropSnapshotCache(self: *Document) void {
+        if (self.snapshot_cache) |cache| {
+            cache.arena.deinit();
+            self.allocator.destroy(cache);
+            self.snapshot_cache = null;
+        }
+    }
+
+    fn refreshSnapshotCache(self: *Document) !*SnapshotCache {
+        if (self.snapshot_cache) |cache| {
+            const valid = cache.applied <= self.imports.items.len and (cache.applied == 0 or self.imports.items[cache.applied - 1] == cache.last.?);
+            if (!valid) self.dropSnapshotCache();
+        }
+        if (self.snapshot_cache == null) {
+            const created = try self.allocator.create(SnapshotCache);
+            created.* = .{ .arena = .init(self.allocator), .graph = undefined };
+            errdefer {
+                created.arena.deinit();
+                self.allocator.destroy(created);
+            }
+            const owned = created.arena.allocator();
+            created.graph = if (self.source) |source| try source.snapshot(owned) else parser.Snapshot{ .allocator = owned, .trailer = .{ .dictionary = &.{} } };
+            self.snapshot_cache = created;
+        }
+        const cache = self.snapshot_cache.?;
+        errdefer self.dropSnapshotCache();
+        const owned = cache.arena.allocator();
+        for (self.imports.items[cache.applied..]) |batch| {
+            var iterator = batch.graph.entries.iterator();
+            while (iterator.next()) |entry| try cache.graph.entries.put(owned, entry.key_ptr.*, entry.value_ptr.*);
+            var removed = batch.removed.keyIterator();
+            while (removed.next()) |id| _ = cache.graph.entries.remove(id.*);
+            cache.graph.max_id = @max(cache.graph.max_id, batch.graph.max_id);
+            if (batch.graph.trailer.get("Root")) |root| cache.graph.trailer = try parser.put(owned, cache.graph.trailer, "Root", root);
+            if (batch.graph.trailer.get("Info")) |info| cache.graph.trailer = try parser.put(owned, cache.graph.trailer, "Info", info);
+            cache.applied += 1;
+            cache.last = batch;
+        }
+        return cache;
     }
 
     pub fn load(allocator: Allocator, input: []const u8) !Document {
@@ -741,16 +794,11 @@ pub const Document = struct {
     }
 
     fn baseSnapshot(self: *const Document, allocator: Allocator) !parser.Snapshot {
-        var snapshot = if (self.source) |source| try source.snapshot(allocator) else parser.Snapshot{ .allocator = allocator, .trailer = .{ .dictionary = &.{} } };
-        for (self.imports.items) |batch| {
-            var iterator = batch.graph.entries.iterator();
-            while (iterator.next()) |entry| try snapshot.entries.put(allocator, entry.key_ptr.*, entry.value_ptr.*);
-            var removed = batch.removed.keyIterator();
-            while (removed.next()) |id| _ = snapshot.entries.remove(id.*);
-            snapshot.max_id = @max(snapshot.max_id, batch.graph.max_id);
-            if (batch.graph.trailer.get("Root")) |root| snapshot.trailer = try parser.put(allocator, snapshot.trailer, "Root", root);
-            if (batch.graph.trailer.get("Info")) |info| snapshot.trailer = try parser.put(allocator, snapshot.trailer, "Info", info);
-        }
+        // The cache is an internal memo; documents are never placed in
+        // read-only memory, so updating it from const readers is sound.
+        const cache = try @constCast(self).refreshSnapshotCache();
+        var snapshot = parser.Snapshot{ .allocator = allocator, .trailer = cache.graph.trailer, .max_id = cache.graph.max_id };
+        snapshot.entries = try cache.graph.entries.clone(allocator);
         snapshot.max_id = @max(snapshot.max_id, self.context_max_id);
         snapshot.string_formats.context = self;
         snapshot.string_formats.lookup = stringFormat;

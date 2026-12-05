@@ -38179,6 +38179,7 @@
       "test/pdf-context.test.cjs",
       "test/public-text-layout.test.cjs",
       "test/radio-fields.test.cjs",
+      "test/real-world-pdfs.test.cjs",
       "test/resource-references.test.cjs",
       "test/stream-decode.test.cjs",
       "test/stream-objects.test.cjs",

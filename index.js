@@ -8,6 +8,7 @@ const streamObjects = require('./stream-objects');
 const documentStructures = require('./document-structures');
 const writerStreams = require('./writer-streams');
 const writers = require('./writers');
+const nativeState = require('./native-state');
 const errors = require('./errors');
 const enums = require('./enums');
 const cacheObjects = require('./cache');
@@ -20,6 +21,31 @@ const { layoutSinglelineText, layoutMultilineText, layoutCombedText, CombedTextL
 const { CustomFont } = require('./custom-font');
 const customFontStates = new WeakMap();
 const standardFontIds = new WeakMap();
+// Native methods that only read document state. Every other call may change
+// it and advances the document's version, which invalidates JS-side caches
+// (form field listings). Unknown methods count as mutating, so a missing
+// entry costs speed, never correctness.
+const readOnlyNativeMethods = new Set(['getPageIds', 'getSize', 'getBox', 'getRotation', 'getMetadata', 'hasViewerPreferences', 'getViewerPreference', 'contextObjectLimit', 'contextHeaderVersion', 'contextObjectState', 'contextObjectIsStream', 'readContextScalar', 'readContextObject', 'findAnnotationPage', 'customFontWidth', 'customFontHeight', 'customFontSizeAtHeight', 'validateTextOptions', 'formFields', 'formHasXFA', 'buttonCaptions', 'textWidgetInfos']);
+const nativeVersions = nativeState.versions;
+function trackNative(native) {
+  const state = { version: 0 };
+  nativeVersions.set(native, state);
+  let prototype = Object.getPrototypeOf(native);
+  for (const name of Object.getOwnPropertyNames(prototype)) {
+    const method = prototype[name];
+    if (name === 'constructor' || typeof method !== 'function' || readOnlyNativeMethods.has(name)) continue;
+    Object.defineProperty(native, name, {
+      configurable: true,
+      writable: true,
+      value(...args) {
+        state.version++;
+        try { return method.apply(this, args); } finally { state.version++; }
+      },
+    });
+  }
+  return native;
+}
+
 const publicReference = reference => operators.PDFRef.of(reference.id, reference.generation);
 
 const StandardFonts = Object.freeze({
@@ -325,7 +351,7 @@ class PDFDocument {
   #scripts = [];
   defaultWordBreaks = [' '];
   #pages = new Map();
-  constructor() { this._native = new NativeDocument(); this.context = new contextObjects.PDFContext(this); this.catalog = new viewerPreferences.PDFCatalog(this); }
+  constructor() { this._native = trackNative(new NativeDocument()); this.context = new contextObjects.PDFContext(this); this.catalog = new viewerPreferences.PDFCatalog(this); }
   static async create(options = {}) {
     supported(options, ['updateMetadata']);
     const document = new PDFDocument();
@@ -340,7 +366,7 @@ class PDFDocument {
     if (!(input instanceof Uint8Array)) throw new TypeError('Expected PDF bytes, an ArrayBuffer or base64');
     const document = new PDFDocument();
     try {
-      document._native = NativeDocument.load(input);
+      document._native = trackNative(NativeDocument.load(input));
     } catch (error) {
       if (error?.message === 'EncryptedPdf') throw new errors.EncryptedPDFError();
       throw error;

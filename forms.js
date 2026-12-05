@@ -4,6 +4,7 @@ const references = new WeakMap();
 const { layoutText } = require('./text-layout');
 const { PDFRef } = require('./operators');
 const errors = require('./errors');
+const { versionOf } = require('./native-state');
 const key = reference => `${reference.id}:${reference.generation}`;
 const TextAlignment = Object.freeze({ Left: 0, Center: 1, Right: 2, 0: 'Left', 1: 'Center', 2: 'Right' });
 const ImageAlignment = Object.freeze({ Left: 0, Center: 1, Right: 2, 0: 'Left', 1: 'Center', 2: 'Right' });
@@ -12,7 +13,7 @@ class PDFField {
   constructor(form, info) { this.doc = form.doc; this._form = form; this.ref = PDFRef.of(info.reference.id, info.reference.generation); references.set(this, info.reference); }
   _info() {
     const reference = references.get(this);
-    const info = this.doc._native.formFields().find(field => key(field.reference) === key(reference));
+    const info = this._form._infoMap().get(key(reference));
     if (!info) throw new Error('Form field no longer exists');
     return info;
   }
@@ -306,7 +307,21 @@ class PDFForm {
     if (fieldRef !== undefined && !(fieldRef instanceof PDFRef)) throw new TypeError('Expected a PDFRef or undefined');
     return fieldRef === undefined ? undefined : key({ id: fieldRef.objectNumber, generation: fieldRef.generationNumber });
   }
-  getFields() { return this.doc._native.formFields().map(info => new classes[info.kind](this, info)); }
+  // Field listings are cached until the native document changes; while
+  // appearances are regenerated in bulk the listing taken at the start is
+  // kept, since appearance updates do not change field names, kinds or values.
+  _infos() {
+    if (this._frozen) return this._frozen;
+    const version = versionOf(this.doc._native);
+    if (version === undefined || this._cache?.version !== version) {
+      const list = this.doc._native.formFields();
+      const map = new Map(list.map(info => [key(info.reference), info]));
+      this._cache = { version: versionOf(this.doc._native), list, map };
+    }
+    return this._cache;
+  }
+  _infoMap() { return this._infos().map; }
+  getFields() { return this._infos().list.map(info => new classes[info.kind](this, info)); }
   getFieldMaybe(name) {
     if (typeof name !== 'string') throw new TypeError('Expected field name');
     return this.getFields().find(field => field.getName() === name);
@@ -369,15 +384,24 @@ class PDFForm {
   getDefaultFont() { return this._defaultFont ??= this.doc.embedStandardFont('Helvetica'); }
   updateFieldAppearances(font) {
     if (font !== undefined) this.doc._validateFormFont(font);
-    for (const info of this.doc._native.formFields()) {
-      if (info.kind === 'CheckBox' || info.kind === 'RadioGroup') {
-        if (info.needsAppearance) this.getField(info.name).defaultUpdateAppearances();
-        if (info.kind === 'CheckBox') this._dirty.delete(key(info.reference));
-      } else if (info.widgetCount === 0 && info.kind !== 'Button') this._dirty.delete(key(info.reference));
-      else if (['Text', 'Dropdown', 'OptionList', 'Button'].includes(info.kind)) {
-        if (this._dirty.has(key(info.reference)) || info.needsAppearance) this.getField(info.name).defaultUpdateAppearances(font ?? this.getDefaultFont());
+    const snapshot = this._infos();
+    const field = info => new classes[info.kind](this, info);
+    let defaultFont;
+    const fieldFont = () => font ?? (defaultFont ??= this.getDefaultFont());
+    this._frozen = snapshot;
+    try {
+      for (const info of snapshot.list) {
+        if (info.kind === 'CheckBox' || info.kind === 'RadioGroup') {
+          if (info.needsAppearance) field(info).defaultUpdateAppearances();
+          if (info.kind === 'CheckBox') this._dirty.delete(key(info.reference));
+        } else if (info.widgetCount === 0 && info.kind !== 'Button') this._dirty.delete(key(info.reference));
+        else if (['Text', 'Dropdown', 'OptionList', 'Button'].includes(info.kind)) {
+          if (this._dirty.has(key(info.reference)) || info.needsAppearance) field(info).defaultUpdateAppearances(fieldFont());
+        }
+        else if (this._dirty.has(key(info.reference)) || info.needsAppearance) throw new Error('Automatic form appearance generation is not implemented yet; save with updateFieldAppearances: false to retain existing appearances');
       }
-      else if (this._dirty.has(key(info.reference)) || info.needsAppearance) throw new Error('Automatic form appearance generation is not implemented yet; save with updateFieldAppearances: false to retain existing appearances');
+    } finally {
+      this._frozen = undefined;
     }
   }
 }

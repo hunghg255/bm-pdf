@@ -118,7 +118,7 @@ pub fn whitespace(byte: u8) bool {
     return byte == 0 or byte == 9 or byte == 10 or byte == 12 or byte == 13 or byte == 32;
 }
 
-fn delimiter(byte: u8) bool {
+pub fn delimiter(byte: u8) bool {
     return whitespace(byte) or std.mem.indexOfScalar(u8, "()<>[]{}/%", byte) != null;
 }
 
