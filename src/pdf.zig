@@ -1666,6 +1666,17 @@ pub const Document = struct {
         const page_tree = try snapshot.add(empty);
         const font_references = try temporary.alloc(parser.Object, fonts.len + self.custom.items.len);
         for (fonts, font_references[0..fonts.len], 0..) |font, *reference, index| {
+            // Standard fonts are written only when something can reference
+            // them: a reserved ref (embedded or used by a form appearance) or
+            // a page content stream that selects their resource name.
+            reference.* = .null;
+            if (self.standard_references[index] == null) {
+                var used = false;
+                for (self.registry.items) |page| {
+                    if (usesFontName(page.contents.items, page.font_prefix, index)) used = true;
+                }
+                if (!used) continue;
+            }
             const object = try standardFontObject(temporary, @intCast(index), font);
             if (self.standard_references[index]) |reserved| {
                 try snapshot.replace(reserved, object);
@@ -1724,10 +1735,12 @@ pub const Document = struct {
             var font_dictionary = if (resources.get("Font")) |raw| try snapshot.dereference(raw) else empty;
             if (font_dictionary == .null) font_dictionary = empty;
             for (font_references, 0..) |reference, index| {
+                if (reference == .null or !usesFontName(page.contents.items, page.font_prefix, index)) continue;
                 const name = try std.fmt.allocPrint(temporary, "{s}{d}", .{ page.font_prefix, index });
                 font_dictionary = try parser.put(temporary, font_dictionary, name, reference);
             }
             for (alias_references, 0..) |reference, index| {
+                if (!usesFontName(page.contents.items, page.font_prefix, alias_start + index)) continue;
                 const name = try std.fmt.allocPrint(temporary, "{s}{d}", .{ page.font_prefix, alias_start + index });
                 font_dictionary = try parser.put(temporary, font_dictionary, name, reference);
             }
@@ -1815,6 +1828,28 @@ pub const Document = struct {
 
 fn makeDictionary(allocator: Allocator, entries: []const parser.objects.Entry) !parser.Object {
     return .{ .dictionary = try allocator.dupe(parser.objects.Entry, entries) };
+}
+
+/// Whether page content selects the font resource `/{prefix}{index}` (the
+/// name must end at a PDF delimiter, so `/F1` does not match `/F10`).
+fn usesFontName(contents: []const u8, prefix: []const u8, index: usize) bool {
+    var buffer: [64]u8 = undefined;
+    const name = std.fmt.bufPrint(&buffer, "/{s}{d}", .{ prefix, index }) catch return true;
+    var start: usize = 0;
+    while (std.mem.indexOfPos(u8, contents, start, name)) |found| {
+        const end = found + name.len;
+        if (end == contents.len or std.mem.indexOfScalar(u8, " \t\r\n\x0c\x00()<>[]{}/%", contents[end]) != null) return true;
+        start = found + 1;
+    }
+    return false;
+}
+
+test "font resource names match whole PDF names only" {
+    try std.testing.expect(usesFontName("BT\n/F4 12 Tf", "F", 4));
+    try std.testing.expect(!usesFontName("BT\n/F40 12 Tf", "F", 4));
+    try std.testing.expect(usesFontName("/F40 12 Tf /F4", "F", 4));
+    try std.testing.expect(usesFontName("/BMF1/F2", "BMF", 1));
+    try std.testing.expect(!usesFontName("", "F", 0));
 }
 
 fn standardFontObject(allocator: Allocator, standard: u32, name: []const u8) !parser.Object {

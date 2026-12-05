@@ -84,7 +84,9 @@ test('Symbol and ZapfDingbats render through native encoding without WinAnsi ove
   page.drawText('✂✈✓', { font: dingbats, x: 20, y: 200 });
   const parsed = await upstream.PDFDocument.load(await document.save());
   const fonts = parsed.getPage(0).node.Resources().lookup(upstream.PDFName.of('Font'));
-  for (const key of ['F12', 'F13']) assert.equal(fonts.lookup(upstream.PDFName.of(key)).get(upstream.PDFName.of('Encoding')), undefined);
+  const byBase = new Map(fonts.keys().map(key => { const font = fonts.lookup(key); return [font.get(upstream.PDFName.of('BaseFont')).asString(), font]; }));
+  assert.deepEqual([...byBase.keys()].sort(), ['/Symbol', '/ZapfDingbats']);
+  for (const font of byBase.values()) assert.equal(font.get(upstream.PDFName.of('Encoding')), undefined);
   const copied = await document.copy();
   copied.getPage(0).drawText('α', { font: copied.embedStandardFont(native.StandardFonts.Symbol) });
   assert.equal((await upstream.PDFDocument.load(await copied.save())).getPageCount(), 1);
