@@ -1160,3 +1160,26 @@ baseline does not close the complete source/API/type/test-case inventory gate.
   Linux x64 (Zig 0.17.0, Node 22). Inventory now records 174 missing and 137
   shape-present-unverified exports out of 311. PDFWriter/PDFStreamWriter, managed
   structures, real fontkit, public types and browser/native platform gates remain.
+
+## PDFWriter and PDFStreamWriter
+
+- Exported PDFWriter and PDFStreamWriter for standalone contexts. They orchestrate
+  the native-formatted header, indirect objects, PDFCrossRefSection/trailer and
+  PDFObjectStream/PDFCrossRefStream classes exactly as upstream does, including
+  objectsPerTick yielding, objectsPerStream chunking, uncompressed placement of
+  streams/invalid objects/nonzero generations/Encrypt, and Size accounting.
+  Document-owned contexts still reject enumeration/counters (unchanged), so
+  `PDFDocument.save` keeps its native serializer and does not use these writers.
+- Five differential tests: classic and stream writers produce byte-identical
+  output to pdf-lib 1.17.1 for the upstream spec scene plus Info/ID, a generation-3
+  object, PDFInvalidObject, a content stream and many small objects, across
+  several objectsPerTick/objectsPerStream values; parsedObjects and setTimeout
+  yield counts match; encoded output inflates to upstream object/xref stream
+  contents and loads in both engines; protected helper/state shape matches.
+- Independent check: pypdf strict mode reads classic and stream-writer outputs
+  (`test-output/classic-writer.pdf`, `test-output/stream-writer.pdf`) and
+  extracts the expected text.
+- Validation: zig build test, zig build, 293 Node tests and api:check pass.
+  Inventory: 172 missing, 139 shape-present-unverified of 311 exports.
+  Document-context enumeration/counters, `useObjectStreams` save parity,
+  managed structures, real fontkit, public types and platform gates remain.

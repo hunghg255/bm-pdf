@@ -16,13 +16,13 @@ unique implementation. Symbols and built-in base-class members are excluded.
 
 ## Totals
 
-- Exports: 311; missing: 174; shape-present-unverified: 137.
+- Exports: 311; missing: 172; shape-present-unverified: 139.
 - Members: 2114; declared public members: 1361.
-- Member instance-state-uninspected: 139.
+- Member instance-state-uninspected: 149.
 - Member missing: 180.
-- Member missing-export: 1016.
-- Member shape-present-unverified: 779.
-- Upstream test files: 65; native Node test files: 41.
+- Member missing-export: 996.
+- Member shape-present-unverified: 789.
+- Upstream test files: 65; native Node test files: 42.
 
 ## Export Matrix
 
@@ -136,13 +136,13 @@ unique implementation. Symbols and built-in base-class members are excluded.
 | `PDFSignature` | shape-present-unverified | 16 | 2 | 3 |
 | `PDFStream` | shape-present-unverified | 9 | 0 | 1 |
 | `PDFStreamParsingError` | missing | 0 | 0 | 0 |
-| `PDFStreamWriter` | missing | 2 | 2 | 0 |
+| `PDFStreamWriter` | shape-present-unverified | 2 | 0 | 0 |
 | `PDFString` | shape-present-unverified | 10 | 0 | 0 |
 | `PDFTextField` | shape-present-unverified | 48 | 1 | 3 |
 | `PDFTrailer` | shape-present-unverified | 4 | 0 | 0 |
 | `PDFTrailerDict` | shape-present-unverified | 5 | 0 | 1 |
 | `PDFWidgetAnnotation` | missing | 37 | 37 | 0 |
-| `PDFWriter` | missing | 2 | 2 | 0 |
+| `PDFWriter` | shape-present-unverified | 2 | 0 | 0 |
 | `PDFXRefStreamParser` | missing | 2 | 2 | 0 |
 | `PageEmbeddingMismatchedContextError` | missing | 0 | 0 | 0 |
 | `PageSizes` | shape-present-unverified | 0 | 0 | 0 |

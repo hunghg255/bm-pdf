@@ -11,15 +11,15 @@
   "summary": {
     "exports": 311,
     "exportStatuses": {
-      "missing": 174,
-      "shape-present-unverified": 137
+      "missing": 172,
+      "shape-present-unverified": 139
     },
     "members": 2114,
     "memberStatuses": {
-      "instance-state-uninspected": 139,
+      "instance-state-uninspected": 149,
       "missing": 180,
-      "missing-export": 1016,
-      "shape-present-unverified": 779
+      "missing-export": 996,
+      "shape-present-unverified": 789
     },
     "declaredPublicMembers": 1361
   },
@@ -31201,8 +31201,8 @@
     {
       "name": "PDFStreamWriter",
       "expectedKind": "function",
-      "actualKind": "absent",
-      "status": "missing",
+      "actualKind": "function",
+      "status": "shape-present-unverified",
       "declaration": {
         "file": "node_modules/pdf-lib/cjs/core/writers/PDFStreamWriter.d.ts",
         "line": 7
@@ -31213,8 +31213,8 @@
           "scope": "instance",
           "visibility": "protected",
           "expectedKind": "function",
-          "actualKind": "absent",
-          "status": "missing-export",
+          "actualKind": "function",
+          "status": "shape-present-unverified",
           "declaration": {
             "file": "node_modules/pdf-lib/cjs/core/writers/PDFStreamWriter.d.ts",
             "inheritedFrom": null,
@@ -31231,8 +31231,8 @@
           "scope": "instance",
           "visibility": "protected",
           "expectedKind": "function",
-          "actualKind": "absent",
-          "status": "missing-export",
+          "actualKind": "function",
+          "status": "shape-present-unverified",
           "declaration": {
             "file": "node_modules/pdf-lib/cjs/core/writers/PDFWriter.d.ts",
             "inheritedFrom": "PDFWriter",
@@ -31250,7 +31250,7 @@
           "visibility": "protected",
           "expectedKind": "absent",
           "actualKind": "absent",
-          "status": "missing-export",
+          "status": "instance-state-uninspected",
           "declaration": {
             "file": "node_modules/pdf-lib/cjs/core/writers/PDFWriter.d.ts",
             "inheritedFrom": "PDFWriter",
@@ -31267,8 +31267,8 @@
           "scope": "instance",
           "visibility": "protected",
           "expectedKind": "function",
-          "actualKind": "absent",
-          "status": "missing-export",
+          "actualKind": "function",
+          "status": "shape-present-unverified",
           "declaration": {
             "file": "node_modules/pdf-lib/cjs/core/writers/PDFWriter.d.ts",
             "inheritedFrom": "PDFWriter",
@@ -31286,7 +31286,7 @@
           "visibility": "private",
           "expectedKind": "absent",
           "actualKind": "absent",
-          "status": "missing-export",
+          "status": "instance-state-uninspected",
           "declaration": {
             "file": "node_modules/pdf-lib/cjs/core/writers/PDFStreamWriter.d.ts",
             "inheritedFrom": null,
@@ -31304,7 +31304,7 @@
           "visibility": "private",
           "expectedKind": "absent",
           "actualKind": "absent",
-          "status": "missing-export",
+          "status": "instance-state-uninspected",
           "declaration": {
             "file": "node_modules/pdf-lib/cjs/core/writers/PDFStreamWriter.d.ts",
             "inheritedFrom": null,
@@ -31322,7 +31322,7 @@
           "visibility": "protected",
           "expectedKind": "absent",
           "actualKind": "absent",
-          "status": "missing-export",
+          "status": "instance-state-uninspected",
           "declaration": {
             "file": "node_modules/pdf-lib/cjs/core/writers/PDFWriter.d.ts",
             "inheritedFrom": "PDFWriter",
@@ -31340,7 +31340,7 @@
           "visibility": "private",
           "expectedKind": "absent",
           "actualKind": "absent",
-          "status": "missing-export",
+          "status": "instance-state-uninspected",
           "declaration": {
             "file": "node_modules/pdf-lib/cjs/core/writers/PDFWriter.d.ts",
             "inheritedFrom": "PDFWriter",
@@ -31357,8 +31357,8 @@
           "scope": "instance",
           "visibility": "public",
           "expectedKind": "function",
-          "actualKind": "absent",
-          "status": "missing-export",
+          "actualKind": "function",
+          "status": "shape-present-unverified",
           "declaration": {
             "file": "node_modules/pdf-lib/cjs/core/writers/PDFWriter.d.ts",
             "inheritedFrom": "PDFWriter",
@@ -31376,7 +31376,7 @@
           "visibility": "protected",
           "expectedKind": "absent",
           "actualKind": "absent",
-          "status": "missing-export",
+          "status": "instance-state-uninspected",
           "declaration": {
             "file": "node_modules/pdf-lib/cjs/core/writers/PDFWriter.d.ts",
             "inheritedFrom": "PDFWriter",
@@ -31393,8 +31393,8 @@
           "scope": "static",
           "visibility": "public",
           "expectedKind": "function",
-          "actualKind": "absent",
-          "status": "missing-export",
+          "actualKind": "function",
+          "status": "shape-present-unverified",
           "declaration": {
             "file": "node_modules/pdf-lib/cjs/core/writers/PDFStreamWriter.d.ts",
             "inheritedFrom": null,
@@ -33577,8 +33577,8 @@
     {
       "name": "PDFWriter",
       "expectedKind": "function",
-      "actualKind": "absent",
-      "status": "missing",
+      "actualKind": "function",
+      "status": "shape-present-unverified",
       "declaration": {
         "file": "node_modules/pdf-lib/cjs/core/writers/PDFWriter.d.ts",
         "line": 17
@@ -33589,8 +33589,8 @@
           "scope": "instance",
           "visibility": "protected",
           "expectedKind": "function",
-          "actualKind": "absent",
-          "status": "missing-export",
+          "actualKind": "function",
+          "status": "shape-present-unverified",
           "declaration": {
             "file": "node_modules/pdf-lib/cjs/core/writers/PDFWriter.d.ts",
             "inheritedFrom": null,
@@ -33607,8 +33607,8 @@
           "scope": "instance",
           "visibility": "protected",
           "expectedKind": "function",
-          "actualKind": "absent",
-          "status": "missing-export",
+          "actualKind": "function",
+          "status": "shape-present-unverified",
           "declaration": {
             "file": "node_modules/pdf-lib/cjs/core/writers/PDFWriter.d.ts",
             "inheritedFrom": null,
@@ -33626,7 +33626,7 @@
           "visibility": "protected",
           "expectedKind": "absent",
           "actualKind": "absent",
-          "status": "missing-export",
+          "status": "instance-state-uninspected",
           "declaration": {
             "file": "node_modules/pdf-lib/cjs/core/writers/PDFWriter.d.ts",
             "inheritedFrom": null,
@@ -33643,8 +33643,8 @@
           "scope": "instance",
           "visibility": "protected",
           "expectedKind": "function",
-          "actualKind": "absent",
-          "status": "missing-export",
+          "actualKind": "function",
+          "status": "shape-present-unverified",
           "declaration": {
             "file": "node_modules/pdf-lib/cjs/core/writers/PDFWriter.d.ts",
             "inheritedFrom": null,
@@ -33662,7 +33662,7 @@
           "visibility": "protected",
           "expectedKind": "absent",
           "actualKind": "absent",
-          "status": "missing-export",
+          "status": "instance-state-uninspected",
           "declaration": {
             "file": "node_modules/pdf-lib/cjs/core/writers/PDFWriter.d.ts",
             "inheritedFrom": null,
@@ -33680,7 +33680,7 @@
           "visibility": "private",
           "expectedKind": "absent",
           "actualKind": "absent",
-          "status": "missing-export",
+          "status": "instance-state-uninspected",
           "declaration": {
             "file": "node_modules/pdf-lib/cjs/core/writers/PDFWriter.d.ts",
             "inheritedFrom": null,
@@ -33697,8 +33697,8 @@
           "scope": "instance",
           "visibility": "public",
           "expectedKind": "function",
-          "actualKind": "absent",
-          "status": "missing-export",
+          "actualKind": "function",
+          "status": "shape-present-unverified",
           "declaration": {
             "file": "node_modules/pdf-lib/cjs/core/writers/PDFWriter.d.ts",
             "inheritedFrom": null,
@@ -33716,7 +33716,7 @@
           "visibility": "protected",
           "expectedKind": "absent",
           "actualKind": "absent",
-          "status": "missing-export",
+          "status": "instance-state-uninspected",
           "declaration": {
             "file": "node_modules/pdf-lib/cjs/core/writers/PDFWriter.d.ts",
             "inheritedFrom": null,
@@ -33733,8 +33733,8 @@
           "scope": "static",
           "visibility": "public",
           "expectedKind": "function",
-          "actualKind": "absent",
-          "status": "missing-export",
+          "actualKind": "function",
+          "status": "shape-present-unverified",
           "declaration": {
             "file": "node_modules/pdf-lib/cjs/core/writers/PDFWriter.d.ts",
             "inheritedFrom": null,
@@ -38186,6 +38186,7 @@
       "test/transforms.test.cjs",
       "test/viewer-preferences.test.cjs",
       "test/writer-streams.test.cjs",
+      "test/writers.test.cjs",
       "test/xref-stream.test.cjs"
     ]
   },
