@@ -1,0 +1,630 @@
+'use strict';
+
+const binding = require('./zig-out/bm-pdf.node');
+const { NativeDocument } = binding;
+const operators = require('./operators');
+const collections = require('./collection-objects');
+const streamObjects = require('./stream-objects');
+const documentStructures = require('./document-structures');
+const writerStreams = require('./writer-streams');
+const cacheObjects = require('./cache');
+const contextObjects = require('./pdf-context');
+const streamDecoders = require('./stream-decode');
+const forms = require('./forms');
+const viewerPreferences = require('./viewer-preferences');
+const textUtils = require('./text-utils');
+const { layoutSinglelineText, layoutMultilineText, layoutCombedText, CombedTextLayoutError } = require('./text-layout');
+const { CustomFont } = require('./custom-font');
+const customFontStates = new WeakMap();
+const standardFontIds = new WeakMap();
+const publicReference = reference => operators.PDFRef.of(reference.id, reference.generation);
+
+const StandardFonts = Object.freeze({
+  Courier: 'Courier', CourierBold: 'Courier-Bold', CourierOblique: 'Courier-Oblique',
+  CourierBoldOblique: 'Courier-BoldOblique', Helvetica: 'Helvetica',
+  HelveticaBold: 'Helvetica-Bold', HelveticaOblique: 'Helvetica-Oblique',
+  HelveticaBoldOblique: 'Helvetica-BoldOblique', TimesRoman: 'Times-Roman',
+  TimesRomanBold: 'Times-Bold', TimesRomanItalic: 'Times-Italic',
+  TimesRomanBoldItalic: 'Times-BoldItalic', Symbol: 'Symbol', ZapfDingbats: 'ZapfDingbats',
+});
+const fontNames = Object.values(StandardFonts);
+const AFRelationship = Object.freeze({ Source: 'Source', Data: 'Data', Alternative: 'Alternative', Supplement: 'Supplement', EncryptedPayload: 'EncryptedPayload', FormData: 'EncryptedPayload', Schema: 'Schema', Unspecified: 'Unspecified' });
+const pageIds = new WeakMap();
+const imageIds = new WeakMap();
+const embeddedPageIds = new WeakMap();
+const PageSizes = Object.freeze({ A4: [595.28, 841.89], Letter: [612, 792], Legal: [612, 1008], Tabloid: [792, 1224] });
+
+function finite(value, name) {
+  if (typeof value !== 'number' || !Number.isFinite(value)) throw new TypeError(`${name} must be a finite number`);
+  return value;
+}
+
+function imageBytes(value) {
+  if (typeof value === 'string') value = Buffer.from(value.replace(/^data:[^,]*;base64,/i, ''), 'base64');
+  else if (value instanceof ArrayBuffer) value = new Uint8Array(value);
+  if (!(value instanceof Uint8Array)) throw new TypeError('Expected image bytes, ArrayBuffer or base64');
+  return value;
+}
+
+class PDFImage {
+  constructor(document, info) {
+    this.doc = document;
+    this.width = info.width;
+    this.height = info.height;
+    imageIds.set(this, info.id);
+    this.ref = publicReference(document._native.imageReference(info.id));
+  }
+  scale(factor) { finite(factor, 'Scale'); return { width: this.width * factor, height: this.height * factor }; }
+  scaleToFit(width, height) { return this.scale(Math.min(finite(width, 'Width') / this.width, finite(height, 'Height') / this.height)); }
+  size() { return this.scale(1); }
+  async embed() {}
+}
+
+class PDFEmbeddedPage {
+  constructor(document, info) {
+    this.doc = document;
+    this.width = info.width;
+    this.height = info.height;
+    embeddedPageIds.set(this, info.id);
+    this.ref = publicReference(document._native.embeddedPageReference(info.id));
+  }
+  scale(factor) { finite(factor, 'Scale'); return { width: this.width * factor, height: this.height * factor }; }
+  size() { return this.scale(1); }
+  async embed() { await this.doc._flushFonts(); this.doc._native.embedPage(embeddedPageIds.get(this)); }
+}
+
+function rgb(red, green, blue) {
+  for (const value of [red, green, blue]) {
+    finite(value, 'Color component');
+    if (value < 0 || value > 1) throw new RangeError('Color components must be between 0 and 1');
+  }
+  return { type: 'RGB', red, green, blue };
+}
+
+function grayscale(gray) {
+  rgb(gray, gray, gray);
+  return { type: 'Grayscale', gray };
+}
+
+function cmyk(cyan, magenta, yellow, key) {
+  rgb(cyan, magenta, yellow);
+  grayscale(key);
+  return { type: 'CMYK', cyan, magenta, yellow, key };
+}
+
+const ColorTypes = Object.freeze({ Grayscale: 'Grayscale', RGB: 'RGB', CMYK: 'CMYK' });
+const BlendMode = Object.freeze(Object.fromEntries(['Normal', 'Multiply', 'Screen', 'Overlay', 'Darken', 'Lighten', 'ColorDodge', 'ColorBurn', 'HardLight', 'SoftLight', 'Difference', 'Exclusion'].map(name => [name, name])));
+const LineCapStyle = operators.LineCapStyle;
+
+function colorToComponents(color) {
+  colorOptions(color);
+  switch (color?.type) {
+    case 'RGB': return [color.red, color.green, color.blue];
+    case 'Grayscale': return [color.gray];
+    case 'CMYK': return [color.cyan, color.magenta, color.yellow, color.key];
+    default: throw new TypeError('Expected a color');
+  }
+}
+
+function componentsToColor(components, scale = 1) {
+  if (components?.length === 1) return grayscale(components[0] * scale);
+  if (components?.length === 3) return rgb(...components.map(value => value * scale));
+  if (components?.length === 4) return cmyk(...components.map(value => value * scale));
+  return undefined;
+}
+
+function degrees(angle) { return { type: 'degrees', angle: finite(angle, 'Angle') }; }
+function radians(angle) { return { type: 'radians', angle: finite(angle, 'Angle') }; }
+
+function colorOptions(color) {
+  if (color === undefined) return undefined;
+  if (color?.type === 'RGB') return { ...rgb(color.red, color.green, color.blue), space: 'rgb' };
+  if (color?.type === 'Grayscale') return { ...grayscale(color.gray), space: 'gray' };
+  if (color?.type === 'CMYK') return { ...cmyk(color.cyan, color.magenta, color.yellow, color.key), space: 'cmyk' };
+  throw new TypeError('Expected an RGB, grayscale or CMYK color');
+}
+
+function toRadians(rotation) {
+  if (rotation === undefined) return 0;
+  if (!rotation || !['degrees', 'radians'].includes(rotation.type)) throw new TypeError('Expected a rotation');
+  const angle = finite(rotation.angle, 'Angle');
+  return rotation.type === 'degrees' ? angle * (Math.PI / 180) : angle;
+}
+
+const shapeNames = ['x', 'y', 'color', 'borderColor', 'borderWidth', 'opacity', 'borderOpacity', 'borderDashArray', 'borderDashPhase', 'borderLineCap', 'blendMode'];
+const transformNames = ['rotate', 'xSkew', 'ySkew'];
+
+function nativeShape(options, page) {
+  return {
+    ...options, x: options.x ?? page.getX(), y: options.y ?? page.getY(),
+    color: colorOptions(options.color), borderColor: colorOptions(options.borderColor),
+    rotate: toRadians(options.rotate), xSkew: toRadians(options.xSkew), ySkew: toRadians(options.ySkew),
+  };
+}
+
+function supported(options, names) {
+  for (const name of Object.keys(options)) {
+    if (!names.includes(name)) throw new Error(`Unsupported option: ${name}`);
+  }
+}
+
+class PDFFont {
+  constructor(document, name, id, metricId = id) { this.doc = document; this.name = name; this.id = id; this.ref = publicReference(document._native.fontReference(id)); standardFontIds.set(this, metricId); }
+  encodeText(text) {
+    if (typeof text !== 'string') throw new TypeError('Expected text');
+    const state = customFontStates.get(this);
+    return operators.PDFHexString.of(state ? binding.encodeGlyphs(state.encode(text)) : binding.encodeFontText(standardFontIds.get(this), text));
+  }
+  widthOfTextAtSize(text, size) {
+    const state = customFontStates.get(this);
+    return state ? state.width(text, finite(size, 'Font size')) : binding.fontWidth(standardFontIds.get(this), text, finite(size, 'Font size'));
+  }
+  heightAtSize(size, options = {}) {
+    supported(options, ['descender']);
+    if (options.descender !== undefined && typeof options.descender !== 'boolean') throw new TypeError('Expected a boolean descender option');
+    return customFontStates.has(this) ? this.doc._native.customFontHeight(this.id, finite(size, 'Font size'), options.descender ?? true) : binding.fontHeight(standardFontIds.get(this), finite(size, 'Font size'), options.descender ?? true);
+  }
+  sizeAtHeight(height) { return customFontStates.has(this) ? this.doc._native.customFontSizeAtHeight(this.id, finite(height, 'Font height')) : binding.fontSizeAtHeight(standardFontIds.get(this), finite(height, 'Font height')); }
+  getCharacterSet() { return customFontStates.has(this) ? [...customFontStates.get(this).font.characterSet] : binding.fontCharacterSet(standardFontIds.get(this)); }
+  async embed() { await customFontStates.get(this)?.embed(); }
+}
+
+class PDFPage {
+  #document;
+  #id;
+  #position = { x: 0, y: 0 };
+  #font;
+  #fontSize = 24;
+  #lineHeight = 24;
+  #fontColor = rgb(0, 0, 0);
+
+  constructor(document, id) { this.#document = document; this.#id = id; this.ref = publicReference(document._native.pageReference(id)); pageIds.set(this, id); }
+  get doc() { return this.#document; }
+  getSize() { return this.doc._native.getSize(this.#id); }
+  getWidth() { return this.getSize().width; }
+  getHeight() { return this.getSize().height; }
+  setSize(width, height) { this.doc._native.setSize(this.#id, width, height); }
+  setWidth(width) { this.setSize(width, this.getHeight()); }
+  setHeight(height) { this.setSize(this.getWidth(), height); }
+  getRotation() { return degrees(this.doc._native.getRotation(this.#id)); }
+  setRotation(rotation) {
+    if (!rotation || !['degrees', 'radians'].includes(rotation.type)) throw new TypeError('Expected a rotation');
+    const angle = rotation.type === 'radians' ? rotation.angle * 180 / Math.PI : rotation.angle;
+    finite(angle, 'Angle');
+    if (angle % 90 !== 0) throw new RangeError('Page rotation must be a multiple of 90');
+    this.doc._native.setRotation(this.#id, angle);
+  }
+  getPosition() { return { ...this.#position }; }
+  getX() { return this.#position.x; }
+  getY() { return this.#position.y; }
+  moveTo(x, y) { this.#position = { x: finite(x, 'x'), y: finite(y, 'y') }; }
+  moveUp(amount) { this.moveTo(this.getX(), this.getY() + finite(amount, 'amount')); }
+  moveDown(amount) { this.moveUp(-finite(amount, 'amount')); }
+  moveRight(amount) { this.moveTo(this.getX() + finite(amount, 'amount'), this.getY()); }
+  moveLeft(amount) { this.moveRight(-finite(amount, 'amount')); }
+  resetPosition() { this.doc._native.resetPosition(this.#id); this.moveTo(0, 0); }
+  translateContent(horizontal, vertical) { this.doc._native.transformContent(this.#id, finite(horizontal, 'x'), finite(vertical, 'y'), true); }
+  scaleContent(horizontal, vertical) { this.doc._native.transformContent(this.#id, finite(horizontal, 'x'), finite(vertical, 'y'), false); }
+  scaleAnnotations(horizontal, vertical) { this.doc._native.scaleAnnotations(this.#id, finite(horizontal, 'x'), finite(vertical, 'y')); }
+  scale(horizontal, vertical) { this.doc._native.scalePage(this.#id, finite(horizontal, 'x'), finite(vertical, 'y')); }
+  getMediaBox() { return this.doc._native.getBox(this.#id, 0); }
+  getCropBox() { return this.doc._native.getBox(this.#id, 1); }
+  getBleedBox() { return this.doc._native.getBox(this.#id, 2); }
+  getTrimBox() { return this.doc._native.getBox(this.#id, 3); }
+  getArtBox() { return this.doc._native.getBox(this.#id, 4); }
+  setMediaBox(horizontal, vertical, width, height) { this.doc._native.setBox(this.#id, 0, { x: horizontal, y: vertical, width, height }); }
+  setCropBox(horizontal, vertical, width, height) { this.doc._native.setBox(this.#id, 1, { x: horizontal, y: vertical, width, height }); }
+  setBleedBox(horizontal, vertical, width, height) { this.doc._native.setBox(this.#id, 2, { x: horizontal, y: vertical, width, height }); }
+  setTrimBox(horizontal, vertical, width, height) { this.doc._native.setBox(this.#id, 3, { x: horizontal, y: vertical, width, height }); }
+  setArtBox(horizontal, vertical, width, height) { this.doc._native.setBox(this.#id, 4, { x: horizontal, y: vertical, width, height }); }
+  setFont(font) {
+    if (!(font instanceof PDFFont) || font.doc !== this.doc) throw new TypeError('Font belongs to another document');
+    this.#font = font;
+  }
+  setFontSize(size) {
+    finite(size, 'Font size');
+    this.#fontSize = size;
+  }
+  setFontColor(color) { colorOptions(color); this.#fontColor = color; }
+  setLineHeight(height) { this.#lineHeight = finite(height, 'Line height'); }
+  drawText(text, options = {}) {
+    if (typeof text !== 'string') throw new TypeError('Text must be a string');
+    supported(options, ['x', 'y', 'size', 'font', 'color', 'lineHeight', 'maxWidth', 'wordBreaks', ...transformNames, 'opacity', 'blendMode']);
+    if (options.size !== undefined) finite(options.size, 'Font size');
+    if (options.lineHeight !== undefined) finite(options.lineHeight, 'Line height');
+    const font = options.font ?? this.#font;
+    if (font && (!(font instanceof PDFFont) || font.doc !== this.doc)) throw new TypeError('Font belongs to another document');
+    const nativeOptions = {
+      x: options.x ?? this.getX(), y: options.y ?? this.getY(), size: options.size || this.#fontSize,
+      font: font?.id ?? 4, color: colorOptions(options.color ?? this.#fontColor),
+      lineHeight: options.lineHeight || this.#lineHeight,
+      maxWidth: options.maxWidth, wordBreaks: options.wordBreaks ?? this.doc.defaultWordBreaks,
+      rotate: toRadians(options.rotate), xSkew: toRadians(options.xSkew), ySkew: toRadians(options.ySkew),
+      opacity: options.opacity, blendMode: options.blendMode,
+    };
+    const state = customFontStates.get(font);
+    if (state) {
+      this.doc._native.validateTextOptions(this.#id, nativeOptions);
+      const lines = state.lines(text, nativeOptions.size, options.maxWidth, nativeOptions.wordBreaks).map(line => state.encode(line));
+      this.doc._native.drawGlyphLines(this.#id, lines, nativeOptions);
+    } else this.doc._native.drawText(this.#id, text, nativeOptions);
+  }
+  drawRectangle(options = {}) {
+    supported(options, [...shapeNames, ...transformNames, 'width', 'height']);
+    this.doc._native.drawRectangle(this.#id, nativeShape(options, this));
+  }
+  drawSquare(options = {}) {
+    supported(options, [...shapeNames, ...transformNames, 'size']);
+    const { size = 100, ...rest } = options;
+    this.drawRectangle({ ...rest, width: size, height: size });
+  }
+  drawLine(options) {
+    supported(options, ['start', 'end', 'thickness', 'color', 'opacity', 'blendMode', 'lineCap', 'dashArray', 'dashPhase']);
+    this.doc._native.drawLine(this.#id, { ...options, color: colorOptions(options.color) });
+  }
+  drawEllipse(options = {}) {
+    supported(options, [...shapeNames, 'xScale', 'yScale', 'rotate']);
+    const { xScale = 100, yScale = 100, ...rest } = options;
+    this.doc._native.drawEllipse(this.#id, { ...nativeShape(rest, this), width: xScale, height: yScale });
+  }
+  drawCircle(options = {}) {
+    supported(options, [...shapeNames, 'size']);
+    const { size = 100, ...rest } = options;
+    this.drawEllipse({ ...rest, xScale: size, yScale: size });
+  }
+  drawSvgPath(path, options = {}) {
+    if (typeof path !== 'string') throw new TypeError('Expected an SVG path string');
+    supported(options, [...shapeNames, 'rotate', 'scale']);
+    const { scale = 1, ...style } = options;
+    if (!('color' in options) && !('borderColor' in options)) style.borderColor = rgb(0, 0, 0);
+    this.doc._native.drawSvgPath(this.#id, path, nativeShape(style, this), finite(scale, 'Scale'));
+  }
+  pushOperators(...values) {
+    if (values.some(value => !(value instanceof operators.PDFOperator))) throw new TypeError('Expected PDFOperator instances');
+    if (values.length === 0) return;
+    const serialized = Buffer.alloc(values.reduce((size, value) => size + value.sizeInBytes() + 1, 0));
+    let offset = 0;
+    for (const value of values) {
+      offset += value.copyBytesInto(serialized, offset);
+      serialized[offset++] = 10;
+    }
+    this.doc._native.pushOperators(this.#id, serialized);
+  }
+  drawImage(image, options = {}) {
+    if (!(image instanceof PDFImage) || image.doc !== this.doc) throw new TypeError('Image belongs to another document');
+    supported(options, ['x', 'y', 'width', 'height', ...transformNames, 'opacity', 'blendMode']);
+    this.doc._native.drawImage(this.#id, imageIds.get(image), {
+      ...options, x: options.x ?? this.getX(), y: options.y ?? this.getY(),
+      width: options.width ?? image.width, height: options.height ?? image.height,
+      rotate: toRadians(options.rotate), xSkew: toRadians(options.xSkew), ySkew: toRadians(options.ySkew),
+    });
+  }
+  drawPage(embeddedPage, options = {}) {
+    if (!(embeddedPage instanceof PDFEmbeddedPage) || embeddedPage.doc !== this.doc) throw new TypeError('Embedded page belongs to another document');
+    supported(options, ['x', 'y', 'width', 'height', 'xScale', 'yScale', ...transformNames, 'opacity', 'blendMode']);
+    for (const name of ['width', 'height', 'xScale', 'yScale']) if (options[name] !== undefined) finite(options[name], name);
+    this.doc._native.drawPage(this.#id, embeddedPageIds.get(embeddedPage), {
+      x: options.x ?? this.getX(), y: options.y ?? this.getY(),
+      width: options.width !== undefined ? options.width / embeddedPage.width : options.xScale ?? 1,
+      height: options.height !== undefined ? options.height / embeddedPage.height : options.yScale ?? 1,
+      rotate: toRadians(options.rotate), xSkew: toRadians(options.xSkew), ySkew: toRadians(options.ySkew),
+      opacity: options.opacity, blendMode: options.blendMode,
+    });
+  }
+}
+
+class PDFDocument {
+  _customFonts = [];
+  #fontkit;
+  #form;
+  #attachments = [];
+  #scripts = [];
+  defaultWordBreaks = [' '];
+  #pages = new Map();
+  constructor() { this._native = new NativeDocument(); this.context = new contextObjects.PDFContext(this); this.catalog = new viewerPreferences.PDFCatalog(this); }
+  static async create(options = {}) {
+    supported(options, ['updateMetadata']);
+    const document = new PDFDocument();
+    if (options.updateMetadata === undefined || options.updateMetadata) document.#updateInfo();
+    return document;
+  }
+  static async load(input, options = {}) {
+    supported(options, ['updateMetadata']);
+    if (typeof input === 'string') {
+      input = Buffer.from(input.replace(/^data:application\/pdf;base64,/, ''), 'base64');
+    } else if (input instanceof ArrayBuffer) input = new Uint8Array(input);
+    if (!(input instanceof Uint8Array)) throw new TypeError('Expected PDF bytes, an ArrayBuffer or base64');
+    const document = new PDFDocument();
+    document._native = NativeDocument.load(input);
+    const version = document._native.contextHeaderVersion();
+    document.context.header = documentStructures.PDFHeader.forVersion(parseInt(version.major, 10), parseInt(version.minor, 10));
+    for (const id of document._native.getPageIds()) document.#pages.set(id, new PDFPage(document, id));
+    if (options.updateMetadata === undefined || options.updateMetadata) document.#updateInfo();
+    return document;
+  }
+  #updateInfo() {
+    const producer = 'pdf-lib (https://github.com/Hopding/pdf-lib)';
+    const now = new Date();
+    this.setProducer(producer);
+    this.setModificationDate(now);
+    if (!this.getCreator()) this.setCreator(producer);
+    if (!this.getCreationDate()) this.setCreationDate(now);
+  }
+  getPageCount() { return this._native.getPageIds().length; }
+  getForm() {
+    this.#form ??= new forms.PDFForm(this);
+    if (this.#form.hasXFA()) {
+      console.warn('Removing XFA form data as pdf-lib does not support reading or writing XFA');
+      this.#form.deleteXFA();
+    }
+    return this.#form;
+  }
+  _addCheckBoxWidget(reference, page, options) {
+    const prepared = this._fieldWidgetOptions(page, options, 50);
+    this._native.addCheckBoxWidget(reference, prepared.pageId, prepared.options);
+  }
+  _addRadioWidget(reference, option, page, options) {
+    const defaults = { ...options };
+    for (const [key, fallback] of Object.entries({ textColor: rgb(0, 0, 0), backgroundColor: rgb(1, 1, 1), borderColor: rgb(0, 0, 0), borderWidth: 1 })) {
+      if (defaults[key] === null) throw new TypeError(`Invalid ${key}`);
+      defaults[key] ??= fallback;
+    }
+    const prepared = this._fieldWidgetOptions(page, defaults, 50);
+    this._native.addRadioWidget(reference, prepared.pageId, prepared.options, option);
+  }
+  _preparePushButtonWidget(page, options) {
+    options ??= {};
+    for (const key of ['x', 'y', 'width', 'height', 'borderWidth']) if (options[key] !== undefined) finite(options[key], key);
+    for (const key of ['textColor', 'backgroundColor', 'borderColor']) if (options[key] !== undefined) colorOptions(options[key]);
+    const width = options.borderWidth ?? 0;
+    return this._fieldWidgetOptions(page, {
+      ...options, x: (options.x ?? 0) - width / 2, y: (options.y ?? 0) - width / 2,
+      borderWidth: width, borderColor: options.borderColor,
+      textColor: options.textColor ?? rgb(0, 0, 0), backgroundColor: options.backgroundColor ?? rgb(0.75, 0.75, 0.75),
+    }, 100);
+  }
+  _validateFormFont(font) {
+    if (!(font instanceof PDFFont) || font.doc !== this) throw new TypeError('Font belongs to another document');
+  }
+  _setFieldImage(reference, image, alignment) {
+    if (!(image instanceof PDFImage) || image.doc !== this) throw new TypeError('Image belongs to another document');
+    this._native.setFieldImage(reference, imageIds.get(image), alignment === 1 ? 1 : alignment === 2 ? 2 : 0);
+  }
+  _fieldWidgetOptions(page, options, width, height = 50) {
+    if (!(page instanceof PDFPage) || page.doc !== this) throw new TypeError('Widget page belongs to another document');
+    supported(options, ['x', 'y', 'width', 'height', 'textColor', 'backgroundColor', 'borderColor', 'borderWidth', 'rotate', 'hidden', 'font']);
+    if (options.font !== undefined && !(options.font instanceof PDFFont)) throw new TypeError('Expected a font');
+    if (options.hidden !== undefined && typeof options.hidden !== 'boolean') throw new TypeError('Expected hidden boolean');
+    let rotate = 0;
+    if (options.rotate !== undefined) {
+      toRadians(options.rotate);
+      rotate = options.rotate.type === 'degrees' ? options.rotate.angle : options.rotate.angle * 180 / Math.PI;
+    }
+    const color = (key, fallback) => key in options ? colorOptions(options[key]) ?? null : colorOptions(fallback);
+    return { pageId: pageIds.get(page), options: {
+      x: options.x ?? 0, y: options.y ?? 0, width: options.width ?? width, height: options.height ?? height,
+      borderWidth: 'borderWidth' in options ? options.borderWidth ?? 0 : 1, hidden: options.hidden ?? false, rotate,
+      textColor: color('textColor', rgb(0, 0, 0)), backgroundColor: color('backgroundColor', rgb(1, 1, 1)), borderColor: color('borderColor', rgb(0, 0, 0)),
+    } };
+  }
+  getPageIndices() { return Array.from({ length: this.getPageCount() }, (_, index) => index); }
+  getPages() { return this._native.getPageIds().map(id => this.#pages.get(id)); }
+  findPageForAnnotationRef(reference) {
+    const representable = reference instanceof operators.PDFRef && Number.isInteger(reference.objectNumber) && reference.objectNumber >= 0 && reference.objectNumber <= 0xffffffff && Number.isInteger(reference.generationNumber) && reference.generationNumber >= 0 && reference.generationNumber <= 0xffff;
+    const id = this._native.findAnnotationPage(representable ? { id: reference.objectNumber, generation: reference.generationNumber } : null);
+    return id == null ? undefined : this.#pages.get(id);
+  }
+  getPage(index) {
+    this.#checkIndex(index, false);
+    return this.getPages()[index];
+  }
+  #checkIndex(index, insertion) {
+    if (!Number.isInteger(index) || index < 0 || index >= this.getPageCount() + Number(insertion)) {
+      throw new RangeError('Page index out of range');
+    }
+  }
+  addPage(size = PageSizes.A4) { return this.insertPage(this.getPageCount(), size); }
+  insertPage(index, size = PageSizes.A4) {
+    this.#checkIndex(index, true);
+    if (size instanceof PDFPage) {
+      if (size.doc !== this) throw new Error('Page belongs to another document; use copyPages first');
+      this._native.insertExistingPage(index, pageIds.get(size));
+      return size;
+    }
+    if (!Array.isArray(size) || size.length !== 2) throw new TypeError('Expected [width, height]');
+    const id = this._native.insertPage(index, size[0], size[1]);
+    const page = new PDFPage(this, id);
+    this.#pages.set(id, page);
+    return page;
+  }
+  removePage(index) {
+    this.#checkIndex(index, false);
+    this._native.removePage(index);
+  }
+  async copyPages(source, indices) {
+    if (!(source instanceof PDFDocument)) throw new TypeError('Expected a source PDFDocument');
+    if (!Array.isArray(indices) || indices.some(index => !Number.isInteger(index) || index < 0 || index >= source.getPageCount())) {
+      throw new RangeError('Expected valid source page indices');
+    }
+    await source.flush();
+    source.context._flushToNative();
+    const ids = this._native.copyPages(source._native, indices);
+    return ids.map(id => {
+      const page = new PDFPage(this, id);
+      this.#pages.set(id, page);
+      return page;
+    });
+  }
+  async copy() {
+    const document = await PDFDocument.create();
+    const pages = await document.copyPages(this, this.getPageIndices());
+    for (const page of pages) document.addPage(page);
+    for (const field of ['Author', 'CreationDate', 'Creator', 'ModificationDate', 'Producer', 'Subject', 'Title']) {
+      const value = this[`get${field}`]();
+      if (value !== undefined) document[`set${field}`](value);
+    }
+    document.defaultWordBreaks = this.defaultWordBreaks;
+    return document;
+  }
+  async embedFont(name, options = {}) {
+    supported(options, ['subset', 'customName', 'features']);
+    if (options.subset !== undefined && typeof options.subset !== 'boolean') throw new TypeError('Expected subset boolean');
+    if (options.customName !== undefined && typeof options.customName !== 'string') throw new TypeError('Expected custom font name');
+    const id = fontNames.indexOf(name);
+    if (id >= 0) {
+      return this.embedStandardFont(name, options.customName);
+    }
+    if (!this.#fontkit) throw new Error('No fontkit instance registered; call registerFontkit first');
+    const state = await CustomFont.create(this, this.#fontkit, imageBytes(name), options);
+    const font = new PDFFont(this, state.font.postscriptName || 'Font', state.id);
+    customFontStates.set(font, state);
+    this._customFonts.push(state);
+    return font;
+  }
+  registerFontkit(fontkit) {
+    if (!fontkit || typeof fontkit.create !== 'function') throw new TypeError('Expected a fontkit instance');
+    this.#fontkit = fontkit;
+  }
+  async _flushFonts() { for (const font of this._customFonts) await font.embed(); }
+  async embedPng(input) { return new PDFImage(this, this._native.embedImage(imageBytes(input), false)); }
+  async embedJpg(input) { return new PDFImage(this, this._native.embedImage(imageBytes(input), true)); }
+  async embedPdf(input, indices = [0]) {
+    const source = input instanceof PDFDocument ? input : await PDFDocument.load(input);
+    if (!Array.isArray(indices) || indices.some(index => !Number.isInteger(index) || index < 0 || index >= source.getPageCount())) throw new RangeError('Expected valid source page indices');
+    return this.embedPages(indices.map(index => source.getPage(index)));
+  }
+  async embedPage(page, boundingBox, transformationMatrix) { return (await this.embedPages([page], [boundingBox], [transformationMatrix]))[0]; }
+  async embedPages(pages, boundingBoxes = [], transformationMatrices = []) {
+    if (!Array.isArray(pages) || pages.some(page => !(page instanceof PDFPage))) throw new TypeError('Expected PDFPage[]');
+    if (!Array.isArray(boundingBoxes) || !Array.isArray(transformationMatrices)) throw new TypeError('Expected bounding box and matrix arrays');
+    if (pages.length === 0) return [];
+    const source = pages[0].doc;
+    if (pages.some(page => page.doc !== source)) throw new Error('Page embedding requires a single source document');
+    const options = pages.map((page, index) => {
+      const boundingBox = boundingBoxes[index];
+      if (boundingBox !== undefined) {
+        for (const name of ['left', 'bottom', 'right', 'top']) finite(boundingBox?.[name], name);
+      }
+      const transformationMatrix = transformationMatrices[index];
+      if (transformationMatrix !== undefined) {
+        if (!Array.isArray(transformationMatrix) || transformationMatrix.length !== 6) throw new TypeError('Expected a six-number transformation matrix');
+        transformationMatrix.forEach(value => finite(value, 'Matrix element'));
+      }
+      return { page: pageIds.get(page), boundingBox, transformationMatrix };
+    });
+    if (source !== this) await source._flushFonts();
+    source.context._flushToNative();
+    return this._native.embedPages(source._native, options).map(info => new PDFEmbeddedPage(this, info));
+  }
+  async attach(input, name, options = {}) {
+    if (typeof name !== 'string') throw new TypeError('Expected attachment name');
+    for (const key of ['mimeType', 'description']) {
+      const value = options[key];
+      if (value !== undefined && typeof value !== 'string') throw new TypeError(`Expected ${key} string`);
+    }
+    for (const key of ['creationDate', 'modificationDate']) {
+      const value = options[key];
+      if (value !== undefined && !(value instanceof Date)) throw new TypeError(`Expected ${key} Date`);
+    }
+    if (options.afRelationship !== undefined && !Object.values(AFRelationship).includes(options.afRelationship)) throw new TypeError('Invalid AFRelationship');
+    let bytes = input;
+    if (typeof bytes === 'string') {
+      const text = bytes.trim();
+      const prefix = text.substring(0, 100).match(/^(data)?:?([\w/+]+)?;?(charset=[\w-]+|base64)?.*,/i);
+      bytes = Buffer.from(prefix ? text.substring(prefix[0].length) : text, 'base64');
+    } else if (bytes instanceof ArrayBuffer) bytes = new Uint8Array(bytes);
+    if (!(bytes instanceof Uint8Array)) throw new TypeError('Expected attachment bytes, ArrayBuffer or base64');
+    this.#attachments.push({ bytes, name, options, embedded: false });
+  }
+  addJavaScript(name, script) {
+    if (typeof name !== 'string' || typeof script !== 'string') throw new TypeError('Expected JavaScript name and source strings');
+    this.#scripts.push({ name, script, embedded: false });
+  }
+  _flushAssets() {
+    for (let index = 0, count = this.#attachments.length; index < count; index++) {
+      const file = this.#attachments[index];
+      if (file.embedded) continue;
+      const { mimeType, description, creationDate, modificationDate, afRelationship } = file.options;
+      this._native.attachFile(file.bytes, file.name, Buffer.from(operators.PDFString.of(file.name).asBytes()), {
+        mimeType: mimeType == null ? null : Buffer.from(operators.PDFName.of(mimeType).asBytes()), description,
+        creationDate: creationDate ? operators.PDFString.fromDate(creationDate).asString() : null,
+        modificationDate: modificationDate ? operators.PDFString.fromDate(modificationDate).asString() : null,
+        afRelationship,
+      });
+      file.embedded = true;
+    }
+    for (let index = 0, count = this.#scripts.length; index < count; index++) {
+      const script = this.#scripts[index];
+      if (script.embedded) continue;
+      this._native.addDocumentJavaScript(script.name, script.script);
+      script.embedded = true;
+    }
+  }
+  async flush() { await this._flushFonts(); this._native.flush(); this._flushAssets(); }
+  embedStandardFont(name, customName) {
+    if (customName !== undefined && typeof customName !== 'string') throw new TypeError('Expected custom font name');
+    const id = fontNames.indexOf(name);
+    if (id < 0) throw new Error(`Unknown standard font: ${name}`);
+    return new PDFFont(this, name, this._native.embedStandardFont(id, customName || name), id);
+  }
+  setTitle(value, options = {}) {
+    options ??= {};
+    supported(options, ['showInWindowTitleBar']);
+    this._native.setMetadata(0, value);
+    if (options.showInWindowTitleBar) this._native.displayDocumentTitle();
+  }
+  getTitle() { return this._native.getMetadata(0) ?? undefined; }
+  setAuthor(value) { this._native.setMetadata(1, value); }
+  getAuthor() { return this._native.getMetadata(1) ?? undefined; }
+  setSubject(value) { this._native.setMetadata(2, value); }
+  getSubject() { return this._native.getMetadata(2) ?? undefined; }
+  setKeywords(value) {
+    if (!Array.isArray(value) || value.some(item => typeof item !== 'string')) throw new TypeError('Expected string[]');
+    this._native.setMetadata(3, value.join(' '));
+  }
+  getKeywords() { return this._native.getMetadata(3) ?? undefined; }
+  setCreator(value) { this._native.setMetadata(4, value); }
+  getCreator() { return this._native.getMetadata(4) ?? undefined; }
+  setProducer(value) { this._native.setMetadata(5, value); }
+  getProducer() { return this._native.getMetadata(5) ?? undefined; }
+  setCreationDate(date) { this._native.setMetadata(6, operators.PDFString.fromDate(date).asString()); }
+  getCreationDate() {
+    const value = this._native.getMetadata(6);
+    return value == null ? undefined : operators.PDFHexString.fromText(value).decodeDate();
+  }
+  setModificationDate(date) { this._native.setMetadata(7, operators.PDFString.fromDate(date).asString()); }
+  getModificationDate() {
+    const value = this._native.getMetadata(7);
+    return value == null ? undefined : operators.PDFHexString.fromText(value).decodeDate();
+  }
+  setLanguage(value) {
+    if (typeof value !== 'string') throw new TypeError('Expected language string');
+    this._native.setLanguage(Buffer.from(operators.PDFString.of(value).asBytes()));
+  }
+  async save(options = {}) {
+    supported(options, ['useObjectStreams', 'addDefaultPage', 'updateFieldAppearances']);
+    if (options.updateFieldAppearances !== undefined && typeof options.updateFieldAppearances !== 'boolean') throw new TypeError('Expected updateFieldAppearances boolean');
+    if (options.useObjectStreams === true) throw new Error('Object streams are not implemented yet');
+    if (this.getPageCount() === 0 && options.addDefaultPage !== false) this.addPage();
+    if (options.updateFieldAppearances !== false) this.#form?.updateFieldAppearances();
+    await this.flush();
+    this.context._flushToNative();
+    return this._native.save();
+  }
+  async saveAsBase64(options = {}) {
+    const { dataUri = false, ...saveOptions } = options;
+    const base64 = Buffer.from(await this.save(saveOptions)).toString('base64');
+    return dataUri ? `data:application/pdf;base64,${base64}` : base64;
+  }
+}
+
+function setFillingColor(color) {
+  const components = colorToComponents(color);
+  return color.type === 'Grayscale' ? operators.setFillingGrayscaleColor(...components) : color.type === 'CMYK' ? operators.setFillingCmykColor(...components) : operators.setFillingRgbColor(...components);
+}
+function setStrokingColor(color) {
+  const components = colorToComponents(color);
+  return color.type === 'Grayscale' ? operators.setStrokingGrayscaleColor(...components) : color.type === 'CMYK' ? operators.setStrokingCmykColor(...components) : operators.setStrokingRgbColor(...components);
+}
+
+module.exports = { ...operators, ...collections, ...streamObjects, ...documentStructures, ...writerStreams, ...cacheObjects, ...contextObjects, ...streamDecoders, ...forms, ...viewerPreferences, ...textUtils, layoutSinglelineText, layoutMultilineText, layoutCombedText, CombedTextLayoutError, PDFDocument, PDFPage, PDFFont, PDFImage, PDFEmbeddedPage, StandardFonts, AFRelationship, PageSizes, rgb, grayscale, cmyk, ColorTypes, BlendMode, LineCapStyle, colorToComponents, componentsToColor, setFillingColor, setStrokingColor, degrees, radians };

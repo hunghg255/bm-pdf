@@ -1,0 +1,19 @@
+{
+  "name": "bm-pdf",
+  "version": "0.1.0",
+  "description": "pdf-lib rewrite in Zig using napi-zig (in development)",
+  "main": "index.js",
+  "scripts": {
+    "build": "zig build",
+    "api:inventory": "node scripts/api-inventory.cjs",
+    "api:check": "node scripts/api-inventory.cjs --check",
+    "test": "zig build test && zig build && node --test test/*.test.cjs"
+  },
+  "engines": {
+    "node": ">=18.17"
+  },
+  "private": true,
+  "devDependencies": {
+    "pdf-lib": "1.17.1"
+  }
+}

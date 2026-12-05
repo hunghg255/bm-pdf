@@ -1,0 +1,3193 @@
+const std = @import("std");
+const Allocator = std.mem.Allocator;
+const Writer = std.Io.Writer;
+const parser = @import("parser.zig");
+const Copier = @import("copier.zig").Copier;
+const graphics = @import("graphics.zig");
+const svg = @import("svg.zig");
+const annotations = @import("annotations.zig");
+const standard_fonts = @import("standard_fonts.zig");
+const image_codec = @import("images.zig");
+pub const custom_fonts = @import("custom_fonts.zig");
+pub const forms = @import("forms.zig");
+pub const checkbox_appearance = @import("checkbox_appearance.zig");
+pub const text_appearance = @import("text_appearance.zig");
+const image_appearance = @import("image_appearance.zig");
+const metadata = @import("metadata.zig");
+pub const viewer_preferences = @import("viewer_preferences.zig");
+pub const object_bridge = @import("object_bridge.zig");
+pub const document_assets = @import("document_assets.zig");
+pub const embedded_pages = @import("embedded_pages.zig");
+
+test {
+    _ = @import("objects.zig");
+    _ = @import("parser.zig");
+    _ = @import("filters.zig");
+    _ = @import("svg.zig");
+    _ = @import("standard_fonts.zig");
+    _ = @import("text_utils.zig");
+    _ = @import("container_format.zig");
+    _ = @import("reader_blocks.zig");
+    _ = @import("lzw_reader.zig");
+    _ = @import("flate_reader.zig");
+    _ = @import("document_format.zig");
+    _ = @import("xref_stream.zig");
+}
+
+pub const fonts = standard_fonts.names;
+pub const ContextScalarKind = enum { Missing, Unsupported, Boolean, Number, Name, Literal, Hex, Reference, Null, Array, Dictionary, Stream };
+pub const ContextScalar = struct { kind: ContextScalarKind = .Missing, flag: bool = false, number: f64 = 0, reference: parser.Ref = .{ .id = 0 }, data: []const u8 = "" };
+pub const ContextNode = struct { value: ContextScalar, count: usize = 0 };
+
+pub fn freeContextNodes(allocator: Allocator, nodes: []ContextNode) void {
+    for (nodes) |node| allocator.free(node.value.data);
+    allocator.free(nodes);
+}
+const alias_start: u32 = 0x80000000;
+const FontAlias = struct { standard: u32, name: []u8, reference: parser.Ref };
+const WidgetAppearance = union(enum) { checkbox, radio: []const u8, text: text_appearance.Layout, push: text_appearance.ButtonLayout };
+
+pub const Size = struct { width: f64, height: f64 };
+pub const Box = struct { x: f64, y: f64, width: f64, height: f64 };
+pub const Color = graphics.Color;
+pub const TextOptions = struct {
+    x: f64 = 0,
+    y: f64 = 0,
+    size: f64 = 24,
+    font: u32 = 4,
+    color: Color = .{},
+    line_height: f64 = 24,
+    rotate: f64 = 0,
+    x_skew: f64 = 0,
+    y_skew: f64 = 0,
+    opacity: ?f64 = null,
+    blend_mode: ?graphics.Blend = null,
+    max_width: ?f64 = null,
+    word_breaks: []const []const u8 = &.{" "},
+};
+pub const RectangleOptions = struct {
+    x: f64 = 0,
+    y: f64 = 0,
+    width: f64 = 150,
+    height: f64 = 100,
+    color: ?Color = null,
+    border_color: ?Color = null,
+    border_width: f64 = 0,
+    rotate: f64 = 0,
+    x_skew: f64 = 0,
+    y_skew: f64 = 0,
+    opacity: ?f64 = null,
+    border_opacity: ?f64 = null,
+    blend_mode: ?graphics.Blend = null,
+    border_dash_array: []const f64 = &.{},
+    border_dash_phase: f64 = 0,
+    border_line_cap: ?u32 = null,
+};
+pub const LineOptions = struct {
+    start: struct { x: f64, y: f64 },
+    end: struct { x: f64, y: f64 },
+    thickness: f64 = 1,
+    color: Color = .{},
+    opacity: ?f64 = null,
+    blend_mode: ?graphics.Blend = null,
+    dash_array: []const f64 = &.{},
+    dash_phase: f64 = 0,
+    line_cap: ?u32 = null,
+};
+
+pub const ImageInfo = struct { id: u32, width: u32, height: u32 };
+pub const ImageOptions = struct {
+    x: f64 = 0,
+    y: f64 = 0,
+    width: ?f64 = null,
+    height: ?f64 = null,
+    rotate: f64 = 0,
+    x_skew: f64 = 0,
+    y_skew: f64 = 0,
+    opacity: ?f64 = null,
+    blend_mode: ?graphics.Blend = null,
+};
+
+const Page = struct {
+    id: u32,
+    size: Size,
+    rotation: i32 = 0,
+    contents: std.ArrayList(u8) = .empty,
+    original: ?parser.Object = null,
+    form_annots: ?parser.Object = null,
+    form_xobjects: ?parser.Object = null,
+    reference: ?parser.Ref = null,
+    origin: [2]f64 = .{ 0, 0 },
+    font_prefix: []const u8 = "F",
+    state_prefix: []const u8 = "GS",
+    states: std.ArrayList(graphics.State) = .empty,
+    boxes: [4]?Box = @splat(null),
+    boundaries: std.ArrayList(usize) = .empty,
+    transforms: std.ArrayList(ContentTransform) = .empty,
+    image_prefix: []const u8 = "Im",
+    image_ids: std.ArrayList(u32) = .empty,
+    embedded_ids: std.ArrayList(u32) = .empty,
+};
+
+const ContentTransform = struct { segment: usize, matrix: [6]f64 };
+const AnnotationTransform = struct { page: u32, horizontal: f64, vertical: f64 };
+const box_keys = [_][]const u8{ "CropBox", "BleedBox", "TrimBox", "ArtBox" };
+
+const ImportBatch = struct {
+    arena: std.heap.ArenaAllocator,
+    graph: parser.Snapshot,
+    removed: std.AutoHashMapUnmanaged(u32, void) = .empty,
+};
+
+pub const Document = struct {
+    allocator: Allocator,
+    pages: std.ArrayList(*Page) = .empty,
+    registry: std.ArrayList(*Page) = .empty,
+    imports: std.ArrayList(*ImportBatch) = .empty,
+    next_id: u32 = 0,
+    source: ?*parser.Source = null,
+    annotation_transforms: std.ArrayList(AnnotationTransform) = .empty,
+    images: std.ArrayList(*image_codec.Image) = .empty,
+    custom: std.ArrayList(*custom_fonts.Font) = .empty,
+    aliases: std.ArrayList(FontAlias) = .empty,
+    standard_references: [fonts.len]?parser.Ref = @splat(null),
+    context_max_id: u32 = 0,
+    embedded: std.ArrayList(embedded_pages.Embedded) = .empty,
+
+    pub fn init(allocator: Allocator) Document {
+        return .{ .allocator = allocator };
+    }
+
+    pub fn deinit(self: *Document) void {
+        for (self.registry.items) |page| {
+            page.contents.deinit(self.allocator);
+            page.states.deinit(self.allocator);
+            page.boundaries.deinit(self.allocator);
+            page.transforms.deinit(self.allocator);
+            page.image_ids.deinit(self.allocator);
+            page.embedded_ids.deinit(self.allocator);
+            self.allocator.destroy(page);
+        }
+        self.registry.deinit(self.allocator);
+        self.pages.deinit(self.allocator);
+        for (self.imports.items) |batch| {
+            batch.arena.deinit();
+            self.allocator.destroy(batch);
+        }
+        self.imports.deinit(self.allocator);
+        self.annotation_transforms.deinit(self.allocator);
+        for (self.images.items) |image| image.deinit(self.allocator);
+        self.images.deinit(self.allocator);
+        for (self.custom.items) |font| font.deinit(self.allocator);
+        self.custom.deinit(self.allocator);
+        for (self.aliases.items) |alias| self.allocator.free(alias.name);
+        self.aliases.deinit(self.allocator);
+        self.embedded.deinit(self.allocator);
+        if (self.source) |source| source.deinit(self.allocator);
+    }
+
+    pub fn load(allocator: Allocator, input: []const u8) !Document {
+        var document = Document.init(allocator);
+        errdefer document.deinit();
+        const source = try parser.Source.load(allocator, input);
+        document.source = source;
+        const catalog = try source.dereference(source.trailer.get("Root").?);
+        const root = catalog.get("Pages") orelse return error.MissingPageTree;
+        var seen: std.AutoHashMapUnmanaged(u32, void) = .empty;
+        try document.loadPages(root, @splat(null), &seen, 0);
+        return document;
+    }
+
+    fn loadPages(self: *Document, raw: parser.Object, inherited: [4]?parser.Object, seen: *std.AutoHashMapUnmanaged(u32, void), depth: usize) anyerror!void {
+        if (depth >= 128) return error.PageTreeTooDeep;
+        const source = self.source.?;
+        const allocator = source.arena.allocator();
+        if (raw == .reference) {
+            if (seen.contains(raw.reference.id)) return error.CyclicPageTree;
+            try seen.put(allocator, raw.reference.id, {});
+        }
+        defer if (raw == .reference) {
+            _ = seen.remove(raw.reference.id);
+        };
+        var node = try source.dereference(raw);
+        if (node != .dictionary) return error.InvalidPageTree;
+        var attributes = inherited;
+        const keys = [_][]const u8{ "MediaBox", "Resources", "Rotate", "CropBox" };
+        for (keys, 0..) |key, index| if (node.get(key)) |attribute| {
+            attributes[index] = attribute;
+        };
+        const kind = try source.dereference(node.get("Type") orelse return error.InvalidPageTree);
+        if (kind != .name) return error.InvalidPageTree;
+        if (std.mem.eql(u8, kind.name, "Pages")) {
+            const kids = try source.dereference(node.get("Kids") orelse return error.InvalidPageTree);
+            if (kids != .array) return error.InvalidPageTree;
+            for (kids.array) |child| try self.loadPages(child, attributes, seen, depth + 1);
+            return;
+        }
+        if (!std.mem.eql(u8, kind.name, "Page")) return error.InvalidPageTree;
+        if (raw == .reference) {
+            for (self.registry.items) |page| {
+                if (page.reference) |reference| {
+                    if (std.meta.eql(reference, raw.reference)) {
+                        try self.pages.append(self.allocator, page);
+                        return;
+                    }
+                }
+            }
+        }
+        for (keys, attributes) |key, attribute| if (attribute) |value| {
+            node = try parser.put(allocator, node, key, value);
+        };
+        const box = try source.dereference(attributes[0] orelse return error.MissingMediaBox);
+        if (box != .array or box.array.len != 4) return error.InvalidMediaBox;
+        var coordinates: [4]f64 = undefined;
+        for (box.array, &coordinates) |coordinate, *destination| destination.* = try (try source.dereference(coordinate)).number();
+        const id = try self.insertPage(@intCast(self.pages.items.len), coordinates[2] - coordinates[0], coordinates[3] - coordinates[1]);
+        const page = try self.findPage(id);
+        page.original = node;
+        page.reference = if (raw == .reference) raw.reference else null;
+        page.origin = .{ coordinates[0], coordinates[1] };
+        for (box_keys, 0..) |key, index| {
+            if (node.get(key)) |raw_box| {
+                const rectangle = try source.dereference(raw_box);
+                if (rectangle == .null) continue;
+                if (rectangle != .array or rectangle.array.len != 4) return error.InvalidPageBox;
+                var values: [4]f64 = undefined;
+                for (rectangle.array, &values) |coordinate, *value| value.* = try (try source.dereference(coordinate)).number();
+                const parsed_box = Box{ .x = values[0], .y = values[1], .width = values[2] - values[0], .height = values[3] - values[1] };
+                try validBox(parsed_box);
+                page.boxes[index] = parsed_box;
+            }
+        }
+        if (attributes[2]) |rotation| {
+            const angle = try (try source.dereference(rotation)).number();
+            if (!std.math.isFinite(angle) or angle < std.math.minInt(i32) or angle > std.math.maxInt(i32) or @mod(angle, 90) != 0) return error.InvalidRotation;
+            page.rotation = @intFromFloat(angle);
+        }
+        var font_dictionary: parser.Object = .null;
+        if (node.get("Resources")) |resources| {
+            const dictionary = try source.dereference(resources);
+            if (dictionary.get("Font")) |font| font_dictionary = try source.dereference(font);
+        }
+        var prefix: []const u8 = "BMF";
+        while (true) {
+            var collision = false;
+            for (0..fonts.len) |font| {
+                const name = try std.fmt.allocPrint(allocator, "{s}{d}", .{ prefix, font });
+                if (font_dictionary.get(name) != null) collision = true;
+            }
+            if (!collision) break;
+            prefix = try std.fmt.allocPrint(allocator, "_{s}", .{prefix});
+        }
+        page.font_prefix = prefix;
+        var state_dictionary: parser.Object = .null;
+        if (node.get("Resources")) |resource_value| {
+            const resources = try source.dereference(resource_value);
+            if (resources.get("ExtGState")) |states| state_dictionary = try source.dereference(states);
+        }
+        var state_prefix: []const u8 = "GS";
+        while (state_dictionary == .dictionary) {
+            var collision = false;
+            for (state_dictionary.dictionary) |entry| if (std.mem.startsWith(u8, entry.key, state_prefix)) {
+                collision = true;
+                break;
+            };
+            if (!collision) break;
+            state_prefix = try std.fmt.allocPrint(allocator, "_{s}", .{state_prefix});
+        }
+        page.state_prefix = state_prefix;
+        var xobjects: parser.Object = .null;
+        if (node.get("Resources")) |resource_value| {
+            const resources = try source.dereference(resource_value);
+            if (resources.get("XObject")) |value| xobjects = try source.dereference(value);
+        }
+        var image_prefix: []const u8 = "Im";
+        while (xobjects == .dictionary) {
+            var collision = false;
+            for (xobjects.dictionary) |entry| if (std.mem.startsWith(u8, entry.key, image_prefix)) {
+                collision = true;
+                break;
+            };
+            if (!collision) break;
+            image_prefix = try std.fmt.allocPrint(allocator, "_{s}", .{image_prefix});
+        }
+        page.image_prefix = image_prefix;
+    }
+
+    pub fn insertPage(self: *Document, index: u32, width: f64, height: f64) !u32 {
+        if (index > self.pages.items.len) return error.InvalidPageIndex;
+        try validSize(width, height);
+        if (self.next_id == std.math.maxInt(u32)) return error.TooManyPages;
+        const id = self.next_id;
+        const page = try self.allocator.create(Page);
+        errdefer self.allocator.destroy(page);
+        try self.registry.ensureUnusedCapacity(self.allocator, 1);
+        try self.pages.ensureUnusedCapacity(self.allocator, 1);
+        page.* = .{ .id = id, .size = .{ .width = width, .height = height } };
+        self.registry.appendAssumeCapacity(page);
+        self.pages.insertAssumeCapacity(index, page);
+        self.next_id += 1;
+        return id;
+    }
+
+    pub fn removePage(self: *Document, index: u32) !void {
+        if (index >= self.pages.items.len) return error.InvalidPageIndex;
+        _ = self.pages.orderedRemove(index);
+    }
+
+    pub fn insertExistingPage(self: *Document, index: u32, id: u32) !void {
+        if (index > self.pages.items.len) return error.InvalidPageIndex;
+        const page = try self.findPage(id);
+        try self.pages.insert(self.allocator, index, page);
+    }
+
+    fn findPage(self: *Document, id: u32) !*Page {
+        for (self.registry.items) |page| if (page.id == id) return page;
+        return error.InvalidPageHandle;
+    }
+
+    fn reserveReference(self: *Document) !parser.Ref {
+        const batch = try self.newImportBatch();
+        errdefer {
+            batch.arena.deinit();
+            self.allocator.destroy(batch);
+        }
+        const reference = (try batch.graph.add(.null)).reference;
+        try self.imports.append(self.allocator, batch);
+        return reference;
+    }
+
+    pub fn pageReference(self: *Document, id: u32) !parser.Ref {
+        const page = try self.findPage(id);
+        if (page.reference) |reference| return reference;
+        const reference = try self.reserveReference();
+        page.reference = reference;
+        return reference;
+    }
+
+    pub fn fontReference(self: *Document, id: u32) !parser.Ref {
+        if (id < fonts.len) {
+            if (self.standard_references[id]) |reference| return reference;
+            const reference = try self.reserveReference();
+            self.standard_references[id] = reference;
+            return reference;
+        }
+        if (id >= alias_start) {
+            if (id - alias_start >= self.aliases.items.len) return error.InvalidFont;
+            return self.aliases.items[id - alias_start].reference;
+        }
+        return (try self.customFont(id)).reference orelse error.InvalidCustomFont;
+    }
+
+    pub fn imageReference(self: *Document, id: u32) !parser.Ref {
+        if (id >= self.images.items.len) return error.InvalidImage;
+        return self.images.items[id].reference orelse error.InvalidImage;
+    }
+
+    pub fn embeddedPageReference(self: *Document, id: u32) !parser.Ref {
+        if (id >= self.embedded.items.len) return error.InvalidEmbeddedPage;
+        return self.embedded.items[id].reference;
+    }
+
+    pub fn copyPages(self: *Document, donor: *const Document, indices: []const u32, result_allocator: Allocator) ![]u32 {
+        for (indices) |index| if (index >= donor.pages.items.len) return error.InvalidPageIndex;
+        if (indices.len > std.math.maxInt(u32) - self.next_id) return error.TooManyPages;
+        const ids = try result_allocator.alloc(u32, indices.len);
+        errdefer result_allocator.free(ids);
+        if (indices.len == 0) return ids;
+        var temporary = std.heap.ArenaAllocator.init(self.allocator);
+        defer temporary.deinit();
+        const bytes = try donor.save(temporary.allocator());
+        var parsed = try Document.load(temporary.allocator(), bytes);
+        defer parsed.deinit();
+        const batch = try self.newImportBatch();
+        errdefer {
+            batch.arena.deinit();
+            self.allocator.destroy(batch);
+        }
+        const owned = batch.arena.allocator();
+        var copier = Copier{ .source = parsed.source.?, .destination = &batch.graph };
+        const targets = try owned.alloc(parser.Object, indices.len);
+        for (indices, targets) |index, *target| {
+            target.* = try batch.graph.add(.null);
+            const reference = parsed.pages.items[index].reference.?;
+            if (!copier.references.contains(reference)) try copier.references.put(owned, reference, target.reference);
+        }
+        var staged: std.ArrayList(*Page) = .empty;
+        errdefer for (staged.items) |page| self.allocator.destroy(page);
+        try staged.ensureTotalCapacity(owned, indices.len);
+        for (indices, targets, ids, 0..) |index, target, *id, offset| {
+            const original = parsed.pages.items[index];
+            const dictionary = try copier.copy(original.original.?, 0);
+            try batch.graph.replace(target.reference, dictionary);
+            const prefix = try owned.dupe(u8, original.font_prefix);
+            const state_prefix = try owned.dupe(u8, original.state_prefix);
+            const image_prefix = try owned.dupe(u8, original.image_prefix);
+            const page = try self.allocator.create(Page);
+            page.* = .{
+                .id = self.next_id + @as(u32, @intCast(offset)),
+                .size = original.size,
+                .rotation = original.rotation,
+                .origin = original.origin,
+                .original = dictionary,
+                .reference = target.reference,
+                .font_prefix = prefix,
+                .state_prefix = state_prefix,
+                .boxes = original.boxes,
+                .image_prefix = image_prefix,
+            };
+            id.* = page.id;
+            staged.appendAssumeCapacity(page);
+        }
+        try self.registry.ensureUnusedCapacity(self.allocator, indices.len);
+        try self.imports.ensureUnusedCapacity(self.allocator, 1);
+        self.registry.appendSliceAssumeCapacity(staged.items);
+        self.imports.appendAssumeCapacity(batch);
+        self.next_id += @intCast(indices.len);
+        return ids;
+    }
+
+    pub fn getSize(self: *Document, id: u32) !Size {
+        return (try self.findPage(id)).size;
+    }
+
+    pub fn embedPages(self: *Document, donor: *Document, options: []const embedded_pages.Options, result_allocator: Allocator) ![]embedded_pages.Info {
+        if (options.len > std.math.maxInt(u32) - self.embedded.items.len) return error.TooManyEmbeddedPages;
+        const results = try result_allocator.alloc(embedded_pages.Info, options.len);
+        errdefer result_allocator.free(results);
+        if (options.len == 0) return results;
+        var temporary = std.heap.ArenaAllocator.init(self.allocator);
+        defer temporary.deinit();
+        const scratch = temporary.allocator();
+        const definitions = try scratch.alloc(embedded_pages.Embedded, options.len);
+        for (options, definitions, results, 0..) |option, *definition, *result, index| {
+            const page = try donor.findPage(option.page);
+            const box = option.bounding_box orelse embedded_pages.BoundingBox{ .left = 0, .bottom = 0, .right = page.size.width, .top = page.size.height };
+            const matrix = option.transformation_matrix orelse [6]f64{ 1, 0, 0, 1, -box.left, -box.bottom };
+            try validNumbers(&.{ box.left, box.bottom, box.right, box.top, box.right - box.left, box.top - box.bottom });
+            try validNumbers(&matrix);
+            definition.* = .{ .source = if (self == donor) page.id else null, .box = box, .matrix = matrix };
+            result.* = .{ .id = @intCast(self.embedded.items.len + index), .width = box.right - box.left, .height = box.top - box.bottom };
+        }
+        try self.embedded.ensureUnusedCapacity(self.allocator, options.len);
+        const batch = try self.newImportBatch();
+        errdefer {
+            batch.arena.deinit();
+            self.allocator.destroy(batch);
+        }
+        for (definitions) |*definition| definition.reference = (try batch.graph.add(.null)).reference;
+        if (self != donor) {
+            var source_snapshot = try donor.buildSnapshot(scratch);
+            const bytes = try source_snapshot.graph.save(scratch);
+            const source = try parser.Source.load(scratch, bytes);
+            defer source.deinit(scratch);
+            var copier = Copier{ .source = source, .destination = &batch.graph };
+            for (options, definitions) |option, *definition| {
+                const reference = source_snapshot.pages.get(option.page).?;
+                definition.original = try copier.copy(try source.dereference(reference), 0);
+            }
+        }
+        try self.imports.append(self.allocator, batch);
+        self.embedded.appendSliceAssumeCapacity(definitions);
+        return results;
+    }
+
+    fn newImportBatch(self: *Document) !*ImportBatch {
+        const batch = try self.allocator.create(ImportBatch);
+        batch.* = .{ .arena = .init(self.allocator), .graph = undefined };
+        errdefer {
+            batch.arena.deinit();
+            self.allocator.destroy(batch);
+        }
+        const allocator = batch.arena.allocator();
+        const max_id = self.contextObjectLimit();
+        batch.graph = .{ .allocator = allocator, .trailer = .{ .dictionary = &.{} }, .max_id = max_id };
+        return batch;
+    }
+
+    pub fn contextObjectLimit(self: *const Document) u32 {
+        var max_id = self.context_max_id;
+        if (self.source) |source| {
+            var iterator = source.entries.keyIterator();
+            while (iterator.next()) |id| max_id = @max(max_id, id.*);
+        }
+        for (self.imports.items) |previous| max_id = @max(max_id, previous.graph.max_id);
+        return max_id;
+    }
+
+    pub fn nextContextReference(self: *Document) !parser.Ref {
+        const current = self.contextObjectLimit();
+        if (current == std.math.maxInt(u32)) return error.TooManyObjects;
+        self.context_max_id = current + 1;
+        return .{ .id = self.context_max_id };
+    }
+
+    pub fn claimContextReference(self: *Document, reference: parser.Ref) void {
+        self.context_max_id = @max(self.context_max_id, reference.id);
+    }
+
+    const ContextEntry = struct { generation: u16, stream: bool, value: parser.Object };
+
+    fn contextEntry(self: *const Document, id: u32) ?ContextEntry {
+        var result: ?ContextEntry = null;
+        if (self.source) |source| if (source.entries.get(id)) |entry| {
+            if (entry.active) result = .{ .generation = entry.generation, .stream = if (entry.value) |value| value == .stream else false, .value = entry.value orelse .null };
+        };
+        for (self.imports.items) |batch| {
+            if (batch.graph.entries.get(id)) |entry| result = .{ .generation = entry.generation, .stream = entry.value == .stream, .value = entry.value };
+            if (batch.removed.contains(id)) result = null;
+        }
+        return result;
+    }
+
+    pub fn contextObjectState(self: *const Document, reference: parser.Ref) !u32 {
+        const entry = self.contextEntry(reference.id) orelse return 0;
+        return if (entry.generation == reference.generation) 2 else 1;
+    }
+
+    pub fn contextObjectIsStream(self: *const Document, reference: parser.Ref) bool {
+        const entry = self.contextEntry(reference.id) orelse return false;
+        return entry.generation == reference.generation and entry.stream;
+    }
+
+    fn managedReference(self: *const Document, reference: parser.Ref) bool {
+        for (self.registry.items) |page| if (page.reference) |current| if (std.meta.eql(current, reference)) return true;
+        for (self.standard_references) |optional| if (optional) |current| if (std.meta.eql(current, reference)) return true;
+        for (self.aliases.items) |alias| if (std.meta.eql(alias.reference, reference)) return true;
+        for (self.custom.items) |font| if (font.reference) |current| if (std.meta.eql(current, reference)) return true;
+        for (self.images.items) |image| if (image.reference) |current| if (std.meta.eql(current, reference)) return true;
+        for (self.embedded.items) |page| if (std.meta.eql(page.reference, reference)) return true;
+        return false;
+    }
+
+    pub fn readContextScalar(self: *const Document, allocator: Allocator, reference: parser.Ref) !ContextScalar {
+        const entry = self.contextEntry(reference.id) orelse return .{};
+        if (entry.generation != reference.generation) return .{};
+        if (entry.value == .null and self.managedReference(reference)) return .{ .kind = .Unsupported };
+        return self.contextScalar(allocator, entry.value);
+    }
+
+    fn contextScalar(self: *const Document, allocator: Allocator, value: parser.Object) !ContextScalar {
+        return switch (value) {
+            .null => .{ .kind = .Null },
+            .boolean => |flag| .{ .kind = .Boolean, .flag = flag },
+            .integer => |number| .{ .kind = .Number, .number = @floatFromInt(number) },
+            .real => |number| .{ .kind = .Number, .number = number },
+            .reference => |target| .{ .kind = .Reference, .reference = target },
+            .name => |name| .{ .kind = .Name, .data = try allocator.dupe(u8, name) },
+            .string => |data| blk: {
+                if (stringFormat(self, @intFromPtr(data.ptr))) |format| break :blk .{ .kind = if (format.literal) .Literal else .Hex, .data = try allocator.dupe(u8, format.raw) };
+                var output: Writer.Allocating = .init(allocator);
+                defer output.deinit();
+                for (data) |byte| try output.writer.print("{X:0>2}", .{byte});
+                break :blk .{ .kind = .Hex, .data = try output.toOwnedSlice() };
+            },
+            else => .{ .kind = .Unsupported },
+        };
+    }
+
+    pub fn readContextObject(self: *const Document, allocator: Allocator, reference: parser.Ref) ![]ContextNode {
+        const entry = self.contextEntry(reference.id);
+        var nodes: std.ArrayList(ContextNode) = .empty;
+        errdefer {
+            for (nodes.items) |node| allocator.free(node.value.data);
+            nodes.deinit(allocator);
+        }
+        if (entry == null or entry.?.generation != reference.generation) {
+            try nodes.append(allocator, .{ .value = .{} });
+        } else if (self.managedReference(reference) or structureDictionary(entry.?.value)) {
+            try nodes.append(allocator, .{ .value = .{ .kind = .Unsupported } });
+        } else try self.contextNodes(allocator, &nodes, entry.?.value, 0);
+        return nodes.toOwnedSlice(allocator);
+    }
+
+    fn structureDictionary(value: parser.Object) bool {
+        if (value != .dictionary) return false;
+        const kind = value.get("Type") orelse return false;
+        if (kind != .name) return false;
+        return std.mem.eql(u8, kind.name, "Page") or std.mem.eql(u8, kind.name, "Pages") or std.mem.eql(u8, kind.name, "Catalog");
+    }
+
+    fn contextNodes(self: *const Document, allocator: Allocator, nodes: *std.ArrayList(ContextNode), value: parser.Object, depth: usize) anyerror!void {
+        if (depth >= 128) return error.ObjectNestingTooDeep;
+        switch (value) {
+            .stream => |stream| {
+                const data = try allocator.dupe(u8, stream.data);
+                nodes.append(allocator, .{ .value = .{ .kind = .Stream, .data = data } }) catch |failure| {
+                    allocator.free(data);
+                    return failure;
+                };
+                try self.contextNodes(allocator, nodes, .{ .dictionary = stream.dictionary }, depth + 1);
+            },
+            .array => |values| {
+                try nodes.append(allocator, .{ .value = .{ .kind = .Array }, .count = values.len });
+                for (values) |child| try self.contextNodes(allocator, nodes, child, depth + 1);
+            },
+            .dictionary => |entries| {
+                if (structureDictionary(value)) {
+                    try nodes.append(allocator, .{ .value = .{ .kind = .Unsupported } });
+                    return;
+                }
+                try nodes.append(allocator, .{ .value = .{ .kind = .Dictionary }, .count = entries.len });
+                for (entries) |child| {
+                    try self.appendContextScalar(allocator, nodes, .{ .name = child.key });
+                    try self.contextNodes(allocator, nodes, child.value, depth + 1);
+                }
+            },
+            else => try self.appendContextScalar(allocator, nodes, value),
+        }
+    }
+
+    fn appendContextScalar(self: *const Document, allocator: Allocator, nodes: *std.ArrayList(ContextNode), value: parser.Object) !void {
+        const scalar = try self.contextScalar(allocator, value);
+        errdefer allocator.free(scalar.data);
+        try nodes.append(allocator, .{ .value = scalar });
+    }
+
+    pub fn syncContextObjects(self: *Document, edits: []const object_bridge.Edit) !void {
+        if (edits.len == 0) return;
+        const batch = try self.newFormBatch();
+        errdefer {
+            batch.arena.deinit();
+            self.allocator.destroy(batch);
+        }
+        try object_bridge.apply(&batch.graph, &batch.removed, edits);
+        try self.imports.append(self.allocator, batch);
+    }
+
+    pub fn freezeEmbedded(self: *Document, selected: ?u32) !void {
+        if (selected) |id| if (id >= self.embedded.items.len) {
+            return error.InvalidEmbeddedPage;
+        };
+        var pending = false;
+        for (self.embedded.items, 0..) |definition, index| {
+            if (definition.frozen == null and (selected == null or selected.? == index)) pending = true;
+        }
+        if (!pending) return;
+        var arena = std.heap.ArenaAllocator.init(self.allocator);
+        defer arena.deinit();
+        const temporary = arena.allocator();
+        var snapshot = try self.buildSnapshotSelected(temporary, selected);
+        const bytes = try snapshot.graph.save(temporary);
+        const source = try parser.Source.load(temporary, bytes);
+        defer source.deinit(temporary);
+        const batch = try self.newImportBatch();
+        errdefer {
+            batch.arena.deinit();
+            self.allocator.destroy(batch);
+        }
+        var copier = Copier{ .source = source, .destination = &batch.graph };
+        for (self.embedded.items) |definition| try copier.references.put(batch.arena.allocator(), definition.reference, definition.reference);
+        const frozen = try temporary.alloc(?parser.Object, self.embedded.items.len);
+        @memset(frozen, null);
+        for (self.embedded.items, 0..) |definition, index| {
+            if (definition.frozen == null and (selected == null or selected.? == index)) frozen[index] = try copier.copy(try source.dereference(snapshot.forms[index]), 0);
+        }
+        try self.imports.append(self.allocator, batch);
+        for (self.embedded.items, frozen) |*definition, value| if (value) |object| {
+            definition.frozen = object;
+        };
+    }
+
+    pub fn setSize(self: *Document, id: u32, width: f64, height: f64) !void {
+        const page = try self.findPage(id);
+        try validBox(.{ .x = page.origin[0], .y = page.origin[1], .width = width, .height = height });
+        resizePage(page, width, height);
+    }
+
+    fn resizePage(page: *Page, width: f64, height: f64) void {
+        const previous = mediaBox(page);
+        for (&page.boxes) |*optional| {
+            if (optional.*) |box| if (std.meta.eql(box, previous)) {
+                optional.* = .{ .x = box.x, .y = box.y, .width = width, .height = height };
+            };
+        }
+        page.size = .{ .width = width, .height = height };
+    }
+
+    fn mediaBox(page: *const Page) Box {
+        return .{ .x = page.origin[0], .y = page.origin[1], .width = page.size.width, .height = page.size.height };
+    }
+
+    pub fn getBox(self: *Document, id: u32, kind: u32) !Box {
+        const page = try self.findPage(id);
+        if (kind > 4) return error.InvalidBoxType;
+        if (kind == 0) return mediaBox(page);
+        return page.boxes[kind - 1] orelse page.boxes[0] orelse mediaBox(page);
+    }
+
+    pub fn setBox(self: *Document, id: u32, kind: u32, box: Box) !void {
+        if (kind > 4) return error.InvalidBoxType;
+        try validBox(box);
+        const page = try self.findPage(id);
+        if (kind == 0) {
+            page.origin = .{ box.x, box.y };
+            page.size = .{ .width = box.width, .height = box.height };
+        } else page.boxes[kind - 1] = box;
+    }
+
+    pub fn resetPosition(self: *Document, id: u32) !void {
+        const page = try self.findPage(id);
+        try page.boundaries.append(self.allocator, page.contents.items.len);
+    }
+
+    pub fn transformContent(self: *Document, id: u32, horizontal: f64, vertical: f64, translate: bool) !void {
+        try validNumbers(&.{ horizontal, vertical });
+        const page = try self.findPage(id);
+        try page.transforms.append(self.allocator, .{
+            .segment = page.boundaries.items.len,
+            .matrix = if (translate) .{ 1, 0, 0, 1, horizontal, vertical } else .{ horizontal, 0, 0, vertical, 0, 0 },
+        });
+    }
+
+    fn baseSnapshot(self: *const Document, allocator: Allocator) !parser.Snapshot {
+        var snapshot = if (self.source) |source| try source.snapshot(allocator) else parser.Snapshot{ .allocator = allocator, .trailer = .{ .dictionary = &.{} } };
+        for (self.imports.items) |batch| {
+            var iterator = batch.graph.entries.iterator();
+            while (iterator.next()) |entry| try snapshot.entries.put(allocator, entry.key_ptr.*, entry.value_ptr.*);
+            var removed = batch.removed.keyIterator();
+            while (removed.next()) |id| _ = snapshot.entries.remove(id.*);
+            snapshot.max_id = @max(snapshot.max_id, batch.graph.max_id);
+            if (batch.graph.trailer.get("Root")) |root| snapshot.trailer = try parser.put(allocator, snapshot.trailer, "Root", root);
+            if (batch.graph.trailer.get("Info")) |info| snapshot.trailer = try parser.put(allocator, snapshot.trailer, "Info", info);
+        }
+        snapshot.max_id = @max(snapshot.max_id, self.context_max_id);
+        snapshot.string_formats.context = self;
+        snapshot.string_formats.lookup = stringFormat;
+        return snapshot;
+    }
+
+    fn stringFormat(context: *const anyopaque, key: usize) ?parser.objects.StringFormat {
+        const self: *const Document = @ptrCast(@alignCast(context));
+        var index = self.imports.items.len;
+        while (index > 0) {
+            index -= 1;
+            if (self.imports.items[index].graph.string_formats.own.get(key)) |format| return format;
+        }
+        if (self.source) |source| return source.string_formats.own.get(key);
+        return null;
+    }
+
+    pub fn findPageForAnnotationReference(self: *const Document, reference: ?parser.Ref) !?u32 {
+        if (self.pages.items.len == 0) return null;
+        var arena = std.heap.ArenaAllocator.init(self.allocator);
+        defer arena.deinit();
+        var snapshot = try self.baseSnapshot(arena.allocator());
+        for (self.pages.items) |page| {
+            const raw = page.form_annots orelse if (page.original) |original| original.get("Annots") orelse continue else continue;
+            const annotation_list = snapshot.dereference(raw) catch |failure| {
+                if (failure == error.MissingPdfObject) continue;
+                return failure;
+            };
+            if (annotation_list == .null) continue;
+            if (annotation_list != .array) return error.InvalidPageAnnotations;
+            if (reference) |selected| for (annotation_list.array) |annotation| {
+                if (annotation == .reference and std.meta.eql(annotation.reference, selected)) return page.id;
+            };
+        }
+        return null;
+    }
+
+    pub fn formFields(self: *const Document, allocator: Allocator) ![]forms.Field {
+        var arena = std.heap.ArenaAllocator.init(self.allocator);
+        defer arena.deinit();
+        var snapshot = try self.baseSnapshot(arena.allocator());
+        return forms.list(&snapshot, allocator, decodeText);
+    }
+
+    pub fn formHasXFA(self: *const Document) !bool {
+        var arena = std.heap.ArenaAllocator.init(self.allocator);
+        defer arena.deinit();
+        var snapshot = try self.baseSnapshot(arena.allocator());
+        return (try forms.acroForm(&snapshot)).get("XFA") != null;
+    }
+
+    pub fn editForm(self: *Document, edit: forms.Edit) !void {
+        const batch = try self.newFormBatch();
+        errdefer {
+            batch.arena.deinit();
+            self.allocator.destroy(batch);
+        }
+        try forms.apply(&batch.graph, edit, decodeText);
+        try self.imports.append(self.allocator, batch);
+    }
+
+    fn newFormBatch(self: *Document) !*ImportBatch {
+        const batch = try self.newImportBatch();
+        errdefer {
+            batch.arena.deinit();
+            self.allocator.destroy(batch);
+        }
+        batch.graph = try self.baseSnapshot(batch.arena.allocator());
+        batch.graph.string_formats.context = null;
+        batch.graph.string_formats.lookup = null;
+        return batch;
+    }
+
+    pub fn createFormField(self: *Document, kind: forms.Kind, name: []const u8) !parser.Ref {
+        const batch = try self.newFormBatch();
+        errdefer {
+            batch.arena.deinit();
+            self.allocator.destroy(batch);
+        }
+        const reference = try forms.create(&batch.graph, kind, name, decodeText);
+        try self.imports.append(self.allocator, batch);
+        return reference;
+    }
+
+    pub fn removeFormField(self: *Document, field_ref: parser.Ref) !void {
+        try self.changeFormLifecycle(field_ref);
+    }
+
+    pub fn flattenForm(self: *Document) !void {
+        try self.changeFormLifecycle(null);
+    }
+
+    fn widgetPage(self: *Document, snapshot: *parser.Snapshot, overrides: *const std.AutoHashMapUnmanaged(u32, parser.Object), raw: parser.Object) !*Page {
+        const widget = try snapshot.dereference(raw);
+        const owner = widget.get("P") orelse parser.Object.null;
+        if (owner == .reference) for (self.pages.items) |page| {
+            if (page.reference) |reference| if (std.meta.eql(reference, owner.reference)) return page;
+        };
+        if (raw != .reference) return error.InvalidWidgetReference;
+        for (self.pages.items) |page| {
+            const annots = overrides.get(page.id) orelse page.form_annots orelse if (page.original) |original| original.get("Annots") orelse continue else continue;
+            const values = try snapshot.dereference(annots);
+            if (values != .array) return error.InvalidPageAnnotations;
+            for (values.array) |value| if (value == .reference and std.meta.eql(value.reference, raw.reference)) return page;
+        }
+        return error.WidgetPageNotFound;
+    }
+
+    fn changeFormLifecycle(self: *Document, selected: ?parser.Ref) !void {
+        const batch = try self.newFormBatch();
+        errdefer {
+            batch.arena.deinit();
+            self.allocator.destroy(batch);
+        }
+        const snapshot = &batch.graph;
+        const allocator = snapshot.allocator;
+        const fields = try forms.list(snapshot, allocator, decodeText);
+        if (selected) |reference| {
+            var found = false;
+            for (fields) |field| if (std.meta.eql(field.reference, reference)) {
+                found = true;
+                break;
+            };
+            if (!found) return error.UnknownFormField;
+        }
+        var overrides = try self.stageWidgetAnnotations(snapshot);
+        const Plan = struct { page: *Page, xobjects: parser.Object, contents: std.ArrayList(u8) = .empty, next: usize = 0 };
+        var plans: std.AutoHashMapUnmanaged(u32, Plan) = .empty;
+        var removed: std.AutoHashMapUnmanaged(parser.Ref, void) = .empty;
+        for (fields) |field| {
+            if (selected) |reference| if (!std.meta.eql(field.reference, reference)) {
+                continue;
+            };
+            const children = try forms.widgets(snapshot, .{ .reference = field.reference });
+            for (children) |widget| {
+                const appearance = try forms.appearanceReference(snapshot, field.reference, widget);
+                const page = try self.widgetPage(snapshot, &overrides, widget);
+                if (selected == null) {
+                    const entry = try plans.getOrPut(allocator, page.id);
+                    if (!entry.found_existing) {
+                        var xobjects = page.form_xobjects orelse blk: {
+                            const original = page.original orelse parser.Object.null;
+                            const resources = try forms.resolveKey(snapshot, original, "Resources");
+                            break :blk try forms.resolveKey(snapshot, resources, "XObject");
+                        };
+                        if (xobjects == .null) xobjects = .{ .dictionary = &.{} };
+                        if (xobjects != .dictionary) return error.InvalidPageResources;
+                        entry.value_ptr.* = .{ .page = page, .xobjects = xobjects };
+                    }
+                    const plan = entry.value_ptr;
+                    var name: []const u8 = undefined;
+                    while (true) {
+                        name = try std.fmt.allocPrint(allocator, "FlatWidget{d}", .{plan.next});
+                        plan.next += 1;
+                        if (plan.xobjects.get(name) == null) break;
+                    }
+                    plan.xobjects = try parser.put(allocator, plan.xobjects, name, appearance);
+                    const dictionary = try snapshot.dereference(widget);
+                    const rect = try forms.resolveKey(snapshot, dictionary, "Rect");
+                    if (rect != .array or rect.array.len != 4) return error.InvalidWidgetRectangle;
+                    var coordinates: [4]f64 = undefined;
+                    for (rect.array, &coordinates) |value, *number| number.* = try (try snapshot.dereference(value)).number();
+                    try graphics.finite(&coordinates);
+                    const fragment = try std.fmt.allocPrint(allocator, "\nq\n1 0 0 1 {d} {d} cm\n/FlatWidget{d} Do\nQ\n", .{ coordinates[0], coordinates[1], plan.next - 1 });
+                    try plan.contents.appendSlice(allocator, fragment);
+                }
+                if (widget == .reference) try removed.put(allocator, widget.reference, {});
+            }
+            try forms.removeFromTree(snapshot, field.reference);
+            try removed.put(allocator, field.reference, {});
+        }
+        for (self.registry.items) |page| {
+            const raw = overrides.get(page.id) orelse page.form_annots orelse if (page.original) |original| original.get("Annots") orelse continue else continue;
+            const annots = try snapshot.dereference(raw);
+            if (annots != .array) return error.InvalidPageAnnotations;
+            var kept: std.ArrayList(parser.Object) = .empty;
+            for (annots.array) |value| {
+                if (value == .reference and removed.contains(value.reference)) continue;
+                try kept.append(allocator, value);
+            }
+            if (kept.items.len == annots.array.len) continue;
+            const changed = parser.Object{ .array = try kept.toOwnedSlice(allocator) };
+            if (raw == .reference) {
+                try snapshot.replace(raw.reference, changed);
+                try overrides.put(allocator, page.id, raw);
+            } else try overrides.put(allocator, page.id, changed);
+        }
+        var deleted = removed.keyIterator();
+        while (deleted.next()) |reference| {
+            try batch.removed.put(allocator, reference.id, {});
+            _ = snapshot.entries.remove(reference.id);
+        }
+        var iterator = plans.valueIterator();
+        while (iterator.next()) |plan| try plan.page.contents.ensureUnusedCapacity(self.allocator, plan.contents.items.len);
+        try self.commitWidgetBatch(batch, &overrides);
+        iterator = plans.valueIterator();
+        while (iterator.next()) |plan| {
+            plan.page.contents.appendSliceAssumeCapacity(plan.contents.items);
+            plan.page.form_xobjects = plan.xobjects;
+        }
+    }
+
+    fn stageWidgetAnnotations(self: *Document, snapshot: *parser.Snapshot) !std.AutoHashMapUnmanaged(u32, parser.Object) {
+        var overrides: std.AutoHashMapUnmanaged(u32, parser.Object) = .empty;
+        for (self.annotation_transforms.items) |event| try self.applyAnnotationTransform(snapshot, &overrides, event);
+        return overrides;
+    }
+
+    fn commitWidgetBatch(self: *Document, batch: *ImportBatch, overrides: *const std.AutoHashMapUnmanaged(u32, parser.Object)) !void {
+        try self.imports.append(self.allocator, batch);
+        for (self.registry.items) |page| if (overrides.get(page.id)) |annots| {
+            page.form_annots = annots;
+        };
+        self.annotation_transforms.clearRetainingCapacity();
+    }
+
+    pub fn addCheckBoxWidget(self: *Document, field_ref: parser.Ref, page_id: u32, options: checkbox_appearance.Options) !void {
+        try self.addFieldWidget(field_ref, page_id, options, .checkbox);
+    }
+
+    pub fn addRadioWidget(self: *Document, field_ref: parser.Ref, page_id: u32, options: checkbox_appearance.Options, option: []const u8) !void {
+        try self.addFieldWidget(field_ref, page_id, options, .{ .radio = option });
+    }
+
+    pub fn addPushButtonWidget(self: *Document, field_ref: parser.Ref, page_id: u32, options: checkbox_appearance.Options, layouts: text_appearance.ButtonLayout) !void {
+        try self.addFieldWidget(field_ref, page_id, options, .{ .push = layouts });
+    }
+
+    pub fn buttonCaptions(self: *Document, field_ref: parser.Ref, allocator: Allocator) ![]text_appearance.Captions {
+        var arena = std.heap.ArenaAllocator.init(self.allocator);
+        defer arena.deinit();
+        var snapshot = try self.baseSnapshot(arena.allocator());
+        if (try forms.kindOf(&snapshot, field_ref) != .Button) return error.UnexpectedFieldType;
+        const children = try forms.widgets(&snapshot, .{ .reference = field_ref });
+        const output = try allocator.alloc(text_appearance.Captions, children.len);
+        for (children, output) |raw, *target| {
+            const dictionary = try snapshot.dereference(raw);
+            const characteristics = try forms.resolveKey(&snapshot, dictionary, "MK");
+            const normal = try forms.resolveKey(&snapshot, characteristics, "CA");
+            const down = try forms.resolveKey(&snapshot, characteristics, "AC");
+            if ((normal != .null and normal != .string) or (down != .null and down != .string)) return error.InvalidButtonCaption;
+            target.normal = if (normal == .string) try decodeText(allocator, normal.string) else "";
+            target.down = if (down == .string) try decodeText(allocator, down.string) else target.normal;
+        }
+        return output;
+    }
+
+    fn textFontReference(self: *Document, snapshot: *parser.Snapshot, id: u32) !parser.Object {
+        if (id < fonts.len) {
+            if (self.standard_references[id]) |reference| return .{ .reference = reference };
+            return snapshot.add(try standardFontObject(snapshot.allocator, id, fonts[id]));
+        }
+        if (id >= alias_start) {
+            if (id - alias_start >= self.aliases.items.len) return error.InvalidFont;
+            const alias = self.aliases.items[id - alias_start];
+            return .{ .reference = alias.reference };
+        }
+        return .{ .reference = (try self.customFont(id)).reference orelse return error.InvalidCustomFont };
+    }
+
+    pub fn newTextWidgetInfo(self: *Document, field_ref: parser.Ref, options: checkbox_appearance.Options) !text_appearance.Info {
+        var arena = std.heap.ArenaAllocator.init(self.allocator);
+        defer arena.deinit();
+        var snapshot = try self.baseSnapshot(arena.allocator());
+        if (!forms.isTextual(try forms.kindOf(&snapshot, field_ref))) return error.UnexpectedFieldType;
+        const widget = try checkbox_appearance.create(&snapshot, field_ref, .{ .id = 0 }, options, decodeText);
+        return text_appearance.info(&snapshot, field_ref, widget, decodeText);
+    }
+
+    pub fn textWidgetInfos(self: *Document, field_ref: parser.Ref, allocator: Allocator) ![]text_appearance.Info {
+        var arena = std.heap.ArenaAllocator.init(self.allocator);
+        defer arena.deinit();
+        var snapshot = try self.baseSnapshot(arena.allocator());
+        if (!forms.isTextual(try forms.kindOf(&snapshot, field_ref))) return error.UnexpectedFieldType;
+        _ = try self.stageWidgetAnnotations(&snapshot);
+        const children = try forms.widgets(&snapshot, .{ .reference = field_ref });
+        const output = try allocator.alloc(text_appearance.Info, children.len);
+        errdefer allocator.free(output);
+        for (children, output) |raw, *target| target.* = try text_appearance.info(&snapshot, field_ref, raw, decodeText);
+        return output;
+    }
+
+    pub fn addTextWidget(self: *Document, field_ref: parser.Ref, page_id: u32, options: checkbox_appearance.Options, layout: text_appearance.Layout) !void {
+        try self.addFieldWidget(field_ref, page_id, options, .{ .text = layout });
+    }
+
+    fn addFieldWidget(self: *Document, field_ref: parser.Ref, page_id: u32, options: checkbox_appearance.Options, appearance: WidgetAppearance) !void {
+        const page = try self.findPage(page_id);
+        const batch = try self.newFormBatch();
+        errdefer {
+            batch.arena.deinit();
+            self.allocator.destroy(batch);
+        }
+        const snapshot = &batch.graph;
+        const allocator = batch.arena.allocator();
+        const kind = try forms.kindOf(snapshot, field_ref);
+        const valid = switch (appearance) {
+            .checkbox => kind == .CheckBox,
+            .radio => kind == .RadioGroup,
+            .text => forms.isTextual(kind) and kind != .Button,
+            .push => kind == .Button,
+        };
+        if (!valid) return error.UnexpectedFieldType;
+        var overrides = try self.stageWidgetAnnotations(snapshot);
+        const page_ref = page.reference orelse (try snapshot.add(.{ .dictionary = &.{} })).reference;
+        const radio_on = if (appearance == .radio) try forms.addRadioOption(snapshot, field_ref, appearance.radio, decodeText) else null;
+        var widget = try checkbox_appearance.create(snapshot, field_ref, page_ref, options, decodeText);
+        if (appearance == .text or appearance == .push) widget = try parser.omit(allocator, widget, &.{"AS"});
+        const widget_ref = try snapshot.add(widget);
+        const changed_widget = switch (appearance) {
+            .text => |text| blk: {
+                const dimensions = try text_appearance.info(snapshot, field_ref, widget_ref, decodeText);
+                break :blk try text_appearance.update(snapshot, self.allocator, field_ref, widget_ref, text, try self.textFontReference(snapshot, text.font), dimensions.padding, decodeText);
+            },
+            .push => |layouts| try text_appearance.updatePushButton(snapshot, self.allocator, field_ref, widget_ref, layouts, try self.textFontReference(snapshot, layouts.normal.font), decodeText),
+            .radio => try checkbox_appearance.updateRadio(snapshot, self.allocator, field_ref, widget_ref, radio_on.?, decodeText),
+            .checkbox => try checkbox_appearance.update(snapshot, self.allocator, field_ref, widget_ref, "Yes", decodeText),
+        };
+        try snapshot.replace(widget_ref.reference, changed_widget);
+        var field = try snapshot.dereference(.{ .reference = field_ref });
+        const old_children = try forms.resolveKey(snapshot, field, "Kids");
+        if (old_children != .null and old_children != .array) return error.InvalidFieldKids;
+        var children: []const parser.Object = if (old_children == .array) old_children.array else &.{};
+        if (old_children == .null) {
+            var separated = try parser.omit(allocator, field, &.{ "FT", "Ff", "T", "TU", "TM", "V", "DV", "Kids", "MaxLen", "Q", "DA", "Opt", "I", "TI" });
+            separated = try parser.put(allocator, separated, "Parent", .{ .reference = field_ref });
+            const separated_ref = try snapshot.add(separated);
+            children = try allocator.dupe(parser.Object, &.{separated_ref});
+            field = try parser.omit(allocator, field, &.{ "Type", "Subtype", "Rect", "AP", "AS", "MK", "BS", "F", "P", "Border" });
+            for (self.registry.items) |owner| {
+                const old_annots = overrides.get(owner.id) orelse owner.form_annots orelse if (owner.original) |original| original.get("Annots") orelse continue else continue;
+                const values = try snapshot.dereference(old_annots);
+                if (values != .array) return error.InvalidPageAnnotations;
+                const copied = try allocator.dupe(parser.Object, values.array);
+                var changed = false;
+                for (copied) |*value| {
+                    if (value.* == .reference and std.meta.eql(value.reference, field_ref)) {
+                        value.* = separated_ref;
+                        changed = true;
+                    }
+                }
+                if (changed) try overrides.put(allocator, owner.id, .{ .array = copied });
+            }
+        }
+        const new_children = try allocator.alloc(parser.Object, children.len + 1);
+        @memcpy(new_children[0..children.len], children);
+        new_children[children.len] = widget_ref;
+        field = try parser.put(allocator, field, "Kids", .{ .array = new_children });
+        try snapshot.replace(field_ref, field);
+        const current = overrides.get(page.id) orelse page.form_annots orelse if (page.original) |original| original.get("Annots") orelse .null else .null;
+        const resolved = try snapshot.dereference(current);
+        if (resolved != .null and resolved != .array) return error.InvalidPageAnnotations;
+        const annots: []const parser.Object = if (resolved == .array) resolved.array else &.{};
+        const updated = try allocator.alloc(parser.Object, annots.len + 1);
+        @memcpy(updated[0..annots.len], annots);
+        updated[annots.len] = widget_ref;
+        try overrides.put(allocator, page.id, .{ .array = updated });
+        try self.commitWidgetBatch(batch, &overrides);
+        page.reference = page_ref;
+    }
+
+    pub fn updateCheckBoxAppearances(self: *Document, field_ref: parser.Ref) !void {
+        try self.updateButtonAppearances(field_ref, false);
+    }
+
+    pub fn updateRadioAppearances(self: *Document, field_ref: parser.Ref) !void {
+        try self.updateButtonAppearances(field_ref, true);
+    }
+
+    fn updateButtonAppearances(self: *Document, field_ref: parser.Ref, radio: bool) !void {
+        const batch = try self.newFormBatch();
+        errdefer {
+            batch.arena.deinit();
+            self.allocator.destroy(batch);
+        }
+        const snapshot = &batch.graph;
+        if (try forms.kindOf(snapshot, field_ref) != (if (radio) forms.Kind.RadioGroup else forms.Kind.CheckBox)) return error.UnexpectedFieldType;
+        var overrides = try self.stageWidgetAnnotations(snapshot);
+        const children = try forms.widgets(snapshot, .{ .reference = field_ref });
+        const updated = try snapshot.allocator.dupe(parser.Object, children);
+        for (children, updated) |raw, *target| {
+            const on = (try forms.onValue(snapshot, raw)) orelse if (radio) continue else "Yes";
+            const widget = if (radio) try checkbox_appearance.updateRadio(snapshot, self.allocator, field_ref, raw, on, decodeText) else try checkbox_appearance.update(snapshot, self.allocator, field_ref, raw, on, decodeText);
+            if (raw == .reference) try snapshot.replace(raw.reference, widget) else target.* = widget;
+        }
+        var field = try snapshot.dereference(.{ .reference = field_ref });
+        if (field.get("Kids") != null) {
+            field = try parser.put(snapshot.allocator, field, "Kids", .{ .array = updated });
+            try snapshot.replace(field_ref, field);
+        }
+        try self.commitWidgetBatch(batch, &overrides);
+    }
+
+    pub fn updateTextAppearances(self: *Document, field_ref: parser.Ref, layouts: []const text_appearance.Layout) !void {
+        try self.updateTextualAppearances(field_ref, false, layouts);
+    }
+
+    pub fn setFieldImage(self: *Document, field_ref: parser.Ref, image_id: u32, alignment: i32) !void {
+        if (image_id >= self.images.items.len) return error.InvalidImage;
+        const batch = try self.newFormBatch();
+        errdefer {
+            batch.arena.deinit();
+            self.allocator.destroy(batch);
+        }
+        const snapshot = &batch.graph;
+        const kind = try forms.kindOf(snapshot, field_ref);
+        if (kind != .Button and kind != .Text) return error.UnexpectedFieldType;
+        var overrides = try self.stageWidgetAnnotations(snapshot);
+        const children = try forms.widgets(snapshot, .{ .reference = field_ref });
+        const updated = try snapshot.allocator.dupe(parser.Object, children);
+        for (children, updated) |raw, *target| {
+            const widget = try image_appearance.update(snapshot, self.allocator, raw, self.images.items[image_id], alignment);
+            if (raw == .reference) try snapshot.replace(raw.reference, widget) else target.* = widget;
+        }
+        var field = try snapshot.dereference(.{ .reference = field_ref });
+        if (field.get("Kids") != null) {
+            field = try parser.put(snapshot.allocator, field, "Kids", .{ .array = updated });
+            try snapshot.replace(field_ref, field);
+        }
+        try self.commitWidgetBatch(batch, &overrides);
+    }
+
+    pub fn updatePushButtonAppearances(self: *Document, field_ref: parser.Ref, layouts: []const text_appearance.ButtonLayout) !void {
+        try self.updateTextualAppearances(field_ref, true, layouts);
+    }
+
+    fn updateTextualAppearances(self: *Document, field_ref: parser.Ref, comptime button: bool, layouts: if (button) []const text_appearance.ButtonLayout else []const text_appearance.Layout) !void {
+        const batch = try self.newFormBatch();
+        errdefer {
+            batch.arena.deinit();
+            self.allocator.destroy(batch);
+        }
+        const snapshot = &batch.graph;
+        const kind = try forms.kindOf(snapshot, field_ref);
+        if (if (button) kind != .Button else !forms.isTextual(kind) or kind == .Button) return error.UnexpectedFieldType;
+        var overrides = try self.stageWidgetAnnotations(snapshot);
+        const children = try forms.widgets(snapshot, .{ .reference = field_ref });
+        if (children.len != layouts.len) return error.InvalidTextAppearance;
+        const updated = try snapshot.allocator.dupe(parser.Object, children);
+        for (children, updated, layouts) |raw, *target, layout| {
+            const dimensions = try text_appearance.info(snapshot, field_ref, raw, decodeText);
+            const widget = if (button) try text_appearance.updatePushButton(snapshot, self.allocator, field_ref, raw, layout, try self.textFontReference(snapshot, layout.normal.font), decodeText) else try text_appearance.update(snapshot, self.allocator, field_ref, raw, layout, try self.textFontReference(snapshot, layout.font), dimensions.padding, decodeText);
+            if (raw == .reference) try snapshot.replace(raw.reference, widget) else target.* = widget;
+        }
+        var field = try snapshot.dereference(.{ .reference = field_ref });
+        if (field.get("Kids") != null) {
+            field = try parser.put(snapshot.allocator, field, "Kids", .{ .array = updated });
+            try snapshot.replace(field_ref, field);
+        }
+        try self.commitWidgetBatch(batch, &overrides);
+    }
+
+    fn applyAnnotationTransform(self: *const Document, snapshot: *parser.Snapshot, overrides: *std.AutoHashMapUnmanaged(u32, parser.Object), event: AnnotationTransform) !void {
+        var page: ?*Page = null;
+        for (self.registry.items) |candidate| if (candidate.id == event.page) {
+            page = candidate;
+            break;
+        };
+        const selected = page orelse return error.InvalidPageHandle;
+        const raw = overrides.get(event.page) orelse selected.form_annots orelse if (selected.original) |original| original.get("Annots") orelse return else return;
+        const transformed = try annotations.scale(snapshot, raw, event.horizontal, event.vertical);
+        try overrides.put(snapshot.allocator, event.page, transformed);
+    }
+
+    fn validateAnnotationTransform(self: *const Document, event: AnnotationTransform) !void {
+        var arena = std.heap.ArenaAllocator.init(self.allocator);
+        defer arena.deinit();
+        var snapshot = try self.baseSnapshot(arena.allocator());
+        var overrides: std.AutoHashMapUnmanaged(u32, parser.Object) = .empty;
+        for (self.annotation_transforms.items) |previous| try self.applyAnnotationTransform(&snapshot, &overrides, previous);
+        try self.applyAnnotationTransform(&snapshot, &overrides, event);
+    }
+
+    pub fn scaleAnnotations(self: *Document, id: u32, horizontal: f64, vertical: f64) !void {
+        _ = try self.findPage(id);
+        try validNumbers(&.{ horizontal, vertical });
+        const event = AnnotationTransform{ .page = id, .horizontal = horizontal, .vertical = vertical };
+        try self.validateAnnotationTransform(event);
+        try self.annotation_transforms.append(self.allocator, event);
+    }
+
+    pub fn scalePage(self: *Document, id: u32, horizontal: f64, vertical: f64) !void {
+        const page = try self.findPage(id);
+        try validNumbers(&.{ horizontal, vertical });
+        const width = page.size.width * horizontal;
+        const height = page.size.height * vertical;
+        try validBox(.{ .x = page.origin[0], .y = page.origin[1], .width = width, .height = height });
+        const event = AnnotationTransform{ .page = id, .horizontal = horizontal, .vertical = vertical };
+        try self.validateAnnotationTransform(event);
+        try self.annotation_transforms.ensureUnusedCapacity(self.allocator, 1);
+        try page.transforms.ensureUnusedCapacity(self.allocator, 1);
+        resizePage(page, width, height);
+        page.transforms.appendAssumeCapacity(.{ .segment = page.boundaries.items.len, .matrix = .{ horizontal, 0, 0, vertical, 0, 0 } });
+        self.annotation_transforms.appendAssumeCapacity(event);
+    }
+
+    pub fn setRotation(self: *Document, id: u32, angle: i32) !void {
+        if (@mod(angle, 90) != 0) return error.InvalidRotation;
+        (try self.findPage(id)).rotation = angle;
+    }
+
+    pub fn getRotation(self: *Document, id: u32) !i32 {
+        return (try self.findPage(id)).rotation;
+    }
+
+    pub fn setMetadata(self: *Document, field: u32, value: []const u8) !void {
+        const batch = try self.newFormBatch();
+        errdefer {
+            batch.arena.deinit();
+            self.allocator.destroy(batch);
+        }
+        metadata.set(&batch.graph, field, value) catch |failure| return if (failure == error.WriteFailed) error.OutOfMemory else failure;
+        try self.imports.append(self.allocator, batch);
+    }
+
+    pub fn getMetadata(self: *Document, field: u32, allocator: Allocator) !?[]const u8 {
+        if (field >= metadata.keys.len) return error.InvalidMetadataField;
+        var arena = std.heap.ArenaAllocator.init(self.allocator);
+        defer arena.deinit();
+        var snapshot = try self.baseSnapshot(arena.allocator());
+        if ((try metadata.info(&snapshot)) == .dictionary) return metadata.read(&snapshot, allocator, field, decodeText);
+        const batch = try self.newFormBatch();
+        errdefer {
+            batch.arena.deinit();
+            self.allocator.destroy(batch);
+        }
+        _ = try metadata.ensureInfo(&batch.graph);
+        try self.imports.append(self.allocator, batch);
+        return null;
+    }
+
+    pub fn hasViewerPreferences(self: *Document) !bool {
+        var arena = std.heap.ArenaAllocator.init(self.allocator);
+        defer arena.deinit();
+        var snapshot = try self.baseSnapshot(arena.allocator());
+        return try viewer_preferences.lookup(&snapshot) != .null;
+    }
+
+    pub fn ensureViewerPreferences(self: *Document) !void {
+        if (try self.hasViewerPreferences()) return;
+        const batch = try self.newFormBatch();
+        errdefer {
+            batch.arena.deinit();
+            self.allocator.destroy(batch);
+        }
+        try viewer_preferences.ensure(&batch.graph);
+        try self.imports.append(self.allocator, batch);
+    }
+
+    pub fn getViewerPreference(self: *Document, allocator: Allocator, field: u32) !viewer_preferences.Value {
+        var arena = std.heap.ArenaAllocator.init(self.allocator);
+        defer arena.deinit();
+        var snapshot = try self.baseSnapshot(arena.allocator());
+        return viewer_preferences.read(&snapshot, allocator, field);
+    }
+
+    pub fn setViewerPreference(self: *Document, field: u32, value: viewer_preferences.Value) !void {
+        const batch = try self.newFormBatch();
+        errdefer {
+            batch.arena.deinit();
+            self.allocator.destroy(batch);
+        }
+        try viewer_preferences.set(&batch.graph, field, value);
+        try self.imports.append(self.allocator, batch);
+    }
+
+    pub fn setLanguage(self: *Document, value: []const u8) !void {
+        const batch = try self.newFormBatch();
+        errdefer {
+            batch.arena.deinit();
+            self.allocator.destroy(batch);
+        }
+        try metadata.language(&batch.graph, value);
+        try self.imports.append(self.allocator, batch);
+    }
+
+    pub fn displayDocumentTitle(self: *Document) !void {
+        const batch = try self.newFormBatch();
+        errdefer {
+            batch.arena.deinit();
+            self.allocator.destroy(batch);
+        }
+        try metadata.displayTitle(&batch.graph);
+        try self.imports.append(self.allocator, batch);
+    }
+
+    pub fn attachFile(self: *Document, bytes: []const u8, name: []const u8, legacy: []const u8, options: document_assets.FileOptions) !void {
+        const batch = try self.newFormBatch();
+        errdefer {
+            batch.arena.deinit();
+            self.allocator.destroy(batch);
+        }
+        try document_assets.file(&batch.graph, self.allocator, bytes, name, legacy, options);
+        try self.imports.append(self.allocator, batch);
+    }
+
+    pub fn addDocumentJavaScript(self: *Document, name: []const u8, script: []const u8) !void {
+        const batch = try self.newFormBatch();
+        errdefer {
+            batch.arena.deinit();
+            self.allocator.destroy(batch);
+        }
+        try document_assets.javaScript(&batch.graph, name, script);
+        try self.imports.append(self.allocator, batch);
+    }
+
+    pub fn drawText(self: *Document, id: u32, text: []const u8, options: TextOptions) !void {
+        const page = try self.findPage(id);
+        try validNumbers(&.{ options.x, options.y, options.size, options.line_height });
+        const standard = if (options.font < fonts.len) options.font else if (options.font >= alias_start and options.font - alias_start < self.aliases.items.len) self.aliases.items[options.font - alias_start].standard else return error.InvalidTextOptions;
+        try graphics.validateColor(options.color);
+        const state = graphics.State{ .fill = options.opacity, .blend = options.blend_mode };
+        try state.validate();
+        const layout = try standard_fonts.layout(self.allocator, standard, text, options.size, options.max_width, options.word_breaks);
+        defer layout.deinit(self.allocator);
+        var output: Writer.Allocating = .init(self.allocator);
+        defer output.deinit();
+        const writer = &output.writer;
+        try beginDrawing(writer, page, state);
+        try graphics.writeColor(options.color, writer, false);
+        try writer.print("BT\n/{s}{d} {d} Tf\n{d} TL\n", .{ page.font_prefix, options.font, options.size, options.line_height });
+        try graphics.matrix(writer, options.x, options.y, options.rotate, options.x_skew, options.y_skew, true);
+        var first = true;
+        for (layout.lines) |line| {
+            if (!first) try writer.writeAll("T*\n");
+            first = false;
+            try standard_fonts.writeEncoded(writer, standard, line);
+            try writer.writeAll(" Tj\n");
+        }
+        try writer.writeAll("ET\nQ\n");
+        try self.commitDrawing(page, state, output.written());
+    }
+
+    pub fn embedCustomFont(self: *Document, data: []const u8, info: custom_fonts.Info, glyphs: []const custom_fonts.Glyph) !u32 {
+        if (self.custom.items.len >= alias_start - fonts.len) return error.TooManyFonts;
+        const font = try custom_fonts.Font.create(self.allocator, data, info, glyphs);
+        errdefer font.deinit(self.allocator);
+        const batch = try self.newImportBatch();
+        errdefer {
+            batch.arena.deinit();
+            self.allocator.destroy(batch);
+        }
+        font.reference = (try batch.graph.add(.null)).reference;
+        try self.custom.ensureUnusedCapacity(self.allocator, 1);
+        try self.imports.ensureUnusedCapacity(self.allocator, 1);
+        self.imports.appendAssumeCapacity(batch);
+        self.custom.appendAssumeCapacity(font);
+        return @intCast(fonts.len + self.custom.items.len - 1);
+    }
+
+    pub fn embedStandardFont(self: *Document, standard: u32, name: []const u8) !u32 {
+        if (standard >= fonts.len or name.len == 0 or name.len > 1024) return error.InvalidStandardFont;
+        if (self.aliases.items.len >= std.math.maxInt(u32) - alias_start) return error.TooManyFonts;
+        const owned = try self.allocator.dupe(u8, name);
+        errdefer self.allocator.free(owned);
+        try self.aliases.ensureUnusedCapacity(self.allocator, 1);
+        const reference = try self.reserveReference();
+        self.aliases.appendAssumeCapacity(.{ .standard = standard, .name = owned, .reference = reference });
+        return alias_start + @as(u32, @intCast(self.aliases.items.len - 1));
+    }
+
+    pub fn customFont(self: *Document, id: u32) !*custom_fonts.Font {
+        if (id < fonts.len or id - fonts.len >= self.custom.items.len) return error.InvalidCustomFont;
+        return self.custom.items[id - fonts.len];
+    }
+
+    pub fn updateCustomFont(self: *Document, id: u32, data: []const u8, glyphs: []const custom_fonts.Glyph) !void {
+        const previous = try self.customFont(id);
+        const replacement = try custom_fonts.Font.create(self.allocator, data, previous.info, glyphs);
+        replacement.reference = previous.reference;
+        self.custom.items[id - fonts.len] = replacement;
+        previous.deinit(self.allocator);
+    }
+
+    pub fn drawGlyphLines(self: *Document, id: u32, lines: []const []const u32, options: TextOptions) !void {
+        _ = try self.customFont(options.font);
+        const page = try self.findPage(id);
+        try self.validateTextOptions(id, options);
+        const state = graphics.State{ .fill = options.opacity, .blend = options.blend_mode };
+        var output: Writer.Allocating = .init(self.allocator);
+        defer output.deinit();
+        const writer = &output.writer;
+        try beginDrawing(writer, page, state);
+        try graphics.writeColor(options.color, writer, false);
+        try writer.print("BT\n/{s}{d} {d} Tf\n{d} TL\n", .{ page.font_prefix, options.font, options.size, options.line_height });
+        try graphics.matrix(writer, options.x, options.y, options.rotate, options.x_skew, options.y_skew, true);
+        for (lines, 0..) |line, index| {
+            if (index != 0) try writer.writeAll("T*\n");
+            try writer.writeByte('<');
+            for (line) |glyph| {
+                if (glyph > 65535) return error.InvalidCustomGlyph;
+                try writer.print("{X:0>4}", .{glyph});
+            }
+            try writer.writeAll("> Tj\n");
+        }
+        try writer.writeAll("ET\nQ\n");
+        try self.commitDrawing(page, state, output.written());
+    }
+
+    pub fn validateTextOptions(self: *Document, id: u32, options: TextOptions) !void {
+        _ = try self.findPage(id);
+        try validNumbers(&.{ options.x, options.y, options.size, options.line_height, options.rotate, options.x_skew, options.y_skew });
+        try graphics.validateColor(options.color);
+        try (graphics.State{ .fill = options.opacity, .blend = options.blend_mode }).validate();
+    }
+
+    pub fn drawRectangle(self: *Document, id: u32, options: RectangleOptions) !void {
+        try self.drawShape(id, options, false);
+    }
+
+    pub fn drawEllipse(self: *Document, id: u32, options: RectangleOptions) !void {
+        try self.drawShape(id, options, true);
+    }
+
+    pub fn drawSvgPath(self: *Document, id: u32, path: []const u8, options: RectangleOptions, scale: f64) !void {
+        const page = try self.findPage(id);
+        try validNumbers(&.{ options.border_width, scale });
+        if (options.border_width < 0) return error.InvalidBorderWidth;
+        const state = graphics.State{ .fill = options.opacity, .stroke = options.border_opacity, .blend = options.blend_mode };
+        var output: Writer.Allocating = .init(self.allocator);
+        defer output.deinit();
+        const writer = &output.writer;
+        try beginDrawing(writer, page, state);
+        try graphics.matrix(writer, options.x, options.y, options.rotate, 0, 0, false);
+        const actual_scale: f64 = if (scale == 0) 1 else scale;
+        try writer.print("{d} 0 0 {d} 0 0 cm\n", .{ actual_scale, -actual_scale });
+        if (options.color) |color| try graphics.writeColor(color, writer, false);
+        const stroke = options.border_color != null or (options.color != null and options.border_width > 0);
+        if (stroke) try graphics.writeColor(options.border_color orelse Color{}, writer, true);
+        if (options.border_width != 0) try writer.print("{d} w\n", .{options.border_width});
+        try graphics.dash(writer, options.border_dash_array, options.border_dash_phase, options.border_line_cap);
+        try svg.write(writer, path);
+        try writer.print("{s}\nQ\n", .{if (options.color != null and stroke) "B" else if (options.color != null) "f" else if (stroke) "S" else "n"});
+        try self.commitDrawing(page, state, output.written());
+    }
+
+    fn drawShape(self: *Document, id: u32, options: RectangleOptions, ellipse: bool) !void {
+        const page = try self.findPage(id);
+        try validNumbers(&.{ options.x, options.y, options.width, options.height, options.border_width });
+        if (options.border_width < 0) return error.InvalidBorderWidth;
+        var output: Writer.Allocating = .init(self.allocator);
+        defer output.deinit();
+        const writer = &output.writer;
+        const state = graphics.State{ .fill = options.opacity, .stroke = options.border_opacity, .blend = options.blend_mode };
+        try beginDrawing(writer, page, state);
+        const fill = options.color orelse if (options.border_color == null) Color{} else null;
+        if (fill) |color| {
+            try graphics.writeColor(color, writer, false);
+        }
+        const stroke = options.border_color != null or (fill != null and options.border_width > 0);
+        if (stroke) try graphics.writeColor(options.border_color orelse Color{}, writer, true);
+        try writer.print("{d} w\n", .{options.border_width});
+        try graphics.dash(writer, options.border_dash_array, options.border_dash_phase, options.border_line_cap);
+        try graphics.matrix(writer, options.x, options.y, options.rotate, options.x_skew, options.y_skew, false);
+        if (ellipse) {
+            const horizontal = options.width;
+            const vertical = options.height;
+            const factor = 4 * ((@sqrt(@as(f64, 2)) - 1) / 3);
+            const control_x = horizontal * factor;
+            const control_y = vertical * factor;
+            try validNumbers(&.{ control_x, control_y });
+            try writer.print("{d} 0 m\n{d} {d} {d} {d} 0 {d} c\n{d} {d} {d} {d} {d} 0 c\n{d} {d} {d} {d} 0 {d} c\n{d} {d} {d} {d} {d} 0 c\nh\n", .{
+                -horizontal, -horizontal, -control_y,  -control_x, -vertical,  -vertical,
+                control_x,   -vertical,   horizontal,  -control_y, horizontal, horizontal,
+                control_y,   control_x,   vertical,    vertical,   -control_x, vertical,
+                -horizontal, control_y,   -horizontal,
+            });
+        } else {
+            try writer.print("0 0 m\n0 {d} l\n{d} {d} l\n{d} 0 l\nh\n", .{ options.height, options.width, options.height, options.width });
+        }
+        try writer.print("{s}\nQ\n", .{
+            if (fill != null and stroke) "B" else if (stroke) "S" else if (fill != null) "f" else "n",
+        });
+        try self.commitDrawing(page, state, output.written());
+    }
+
+    pub fn drawLine(self: *Document, id: u32, options: LineOptions) !void {
+        const page = try self.findPage(id);
+        try validNumbers(&.{ options.start.x, options.start.y, options.end.x, options.end.y, options.thickness });
+        if (options.thickness < 0) return error.InvalidLineWidth;
+        try graphics.validateColor(options.color);
+        var output: Writer.Allocating = .init(self.allocator);
+        defer output.deinit();
+        const state = graphics.State{ .stroke = options.opacity, .blend = options.blend_mode };
+        try beginDrawing(&output.writer, page, state);
+        try graphics.writeColor(options.color, &output.writer, true);
+        try graphics.dash(&output.writer, options.dash_array, options.dash_phase, options.line_cap);
+        try output.writer.print("{d} w\n{d} {d} m\n{d} {d} l\nS\nQ\n", .{
+            options.thickness,
+            options.start.x,
+            options.start.y,
+            options.end.x,
+            options.end.y,
+        });
+        try self.commitDrawing(page, state, output.written());
+    }
+
+    pub fn pushOperators(self: *Document, id: u32, bytes: []const u8) !void {
+        const page = try self.findPage(id);
+        try page.contents.appendSlice(self.allocator, bytes);
+    }
+
+    pub fn embedImage(self: *Document, input: []const u8, as_jpeg: bool) !ImageInfo {
+        if (self.images.items.len == std.math.maxInt(u32)) return error.TooManyImages;
+        const image = if (as_jpeg) try image_codec.jpeg(self.allocator, input) else try image_codec.png(self.allocator, input);
+        errdefer image.deinit(self.allocator);
+        const id: u32 = @intCast(self.images.items.len);
+        const batch = try self.newImportBatch();
+        errdefer {
+            batch.arena.deinit();
+            self.allocator.destroy(batch);
+        }
+        image.reference = (try batch.graph.add(.null)).reference;
+        try self.images.ensureUnusedCapacity(self.allocator, 1);
+        try self.imports.ensureUnusedCapacity(self.allocator, 1);
+        self.imports.appendAssumeCapacity(batch);
+        self.images.appendAssumeCapacity(image);
+        return .{ .id = id, .width = image.width, .height = image.height };
+    }
+
+    pub fn drawImage(self: *Document, id: u32, image_id: u32, options: ImageOptions) !void {
+        const page = try self.findPage(id);
+        if (image_id >= self.images.items.len) return error.InvalidImage;
+        const image = self.images.items[image_id];
+        const width = options.width orelse @as(f64, @floatFromInt(image.width));
+        const height = options.height orelse @as(f64, @floatFromInt(image.height));
+        try validNumbers(&.{ width, height, options.x_skew, options.y_skew });
+        const state = graphics.State{ .fill = options.opacity, .blend = options.blend_mode };
+        const existing = std.mem.indexOfScalar(u32, page.image_ids.items, image_id);
+        const slot = existing orelse page.image_ids.items.len;
+        if (existing == null) try page.image_ids.ensureUnusedCapacity(self.allocator, 1);
+        try self.drawXObject(page, slot, false, width, height, state, options);
+        if (existing == null) page.image_ids.appendAssumeCapacity(image_id);
+    }
+
+    pub fn drawPage(self: *Document, id: u32, embedded_id: u32, options: ImageOptions) !void {
+        const page = try self.findPage(id);
+        if (embedded_id >= self.embedded.items.len) return error.InvalidEmbeddedPage;
+        const existing = std.mem.indexOfScalar(u32, page.embedded_ids.items, embedded_id);
+        const slot = existing orelse page.embedded_ids.items.len;
+        if (existing == null) try page.embedded_ids.ensureUnusedCapacity(self.allocator, 1);
+        try self.drawXObject(page, slot, true, options.width orelse 1, options.height orelse 1, .{ .fill = options.opacity, .blend = options.blend_mode }, options);
+        if (existing == null) page.embedded_ids.appendAssumeCapacity(embedded_id);
+    }
+
+    fn drawXObject(self: *Document, page: *Page, slot: usize, form: bool, width: f64, height: f64, state: graphics.State, options: ImageOptions) !void {
+        try validNumbers(&.{ width, height, options.x_skew, options.y_skew });
+        var output: Writer.Allocating = .init(self.allocator);
+        defer output.deinit();
+        const writer = &output.writer;
+        try beginDrawing(writer, page, state);
+        try graphics.matrix(writer, options.x, options.y, options.rotate, 0, 0, false);
+        try writer.print("{d} 0 0 {d} 0 0 cm\n", .{ width, height });
+        const horizontal_skew = @tan(options.x_skew);
+        const vertical_skew = @tan(options.y_skew);
+        try validNumbers(&.{ horizontal_skew, vertical_skew });
+        try writer.print("1 {d} {d} 1 0 0 cm\n/{s}{s}{d} Do\nQ\n", .{ horizontal_skew, vertical_skew, page.image_prefix, if (form) "P" else "", slot });
+        try self.commitDrawing(page, state, output.written());
+    }
+
+    fn imageObject(allocator: Allocator, image: *const image_codec.Image, mask: bool) !parser.Object {
+        const space = if (mask or image.space == .gray) "DeviceGray" else if (image.space == .cmyk) "DeviceCMYK" else "DeviceRGB";
+        return makeDictionary(allocator, &.{
+            .{ .key = "Type", .value = .{ .name = "XObject" } },
+            .{ .key = "Subtype", .value = .{ .name = "Image" } },
+            .{ .key = "Width", .value = .{ .integer = image.width } },
+            .{ .key = "Height", .value = .{ .integer = image.height } },
+            .{ .key = "BitsPerComponent", .value = .{ .integer = if (mask) 8 else image.bits } },
+            .{ .key = "ColorSpace", .value = .{ .name = space } },
+            .{ .key = "Filter", .value = .{ .name = if (image.jpeg and !mask) "DCTDecode" else "FlateDecode" } },
+        });
+    }
+
+    fn stateIndex(page: *const Page, state: graphics.State) usize {
+        for (page.states.items, 0..) |existing, index| if (std.meta.eql(existing, state)) return index;
+        return page.states.items.len;
+    }
+
+    fn beginDrawing(writer: *Writer, page: *const Page, state: graphics.State) !void {
+        try state.validate();
+        try writer.writeAll("q\n");
+        if (!state.empty()) try writer.print("/{s}{d} gs\n", .{ page.state_prefix, stateIndex(page, state) });
+    }
+
+    fn commitDrawing(self: *Document, page: *Page, state: graphics.State, bytes: []const u8) !void {
+        const add_state = !state.empty() and stateIndex(page, state) == page.states.items.len;
+        if (add_state) try page.states.ensureUnusedCapacity(self.allocator, 1);
+        try page.contents.ensureUnusedCapacity(self.allocator, bytes.len);
+        if (add_state) page.states.appendAssumeCapacity(state);
+        page.contents.appendSliceAssumeCapacity(bytes);
+    }
+
+    pub fn save(self: *const Document, allocator: Allocator) ![]u8 {
+        var arena = std.heap.ArenaAllocator.init(allocator);
+        defer arena.deinit();
+        var result = try self.buildSnapshot(arena.allocator());
+        return result.graph.save(allocator);
+    }
+
+    const BuiltSnapshot = struct { graph: parser.Snapshot, pages: std.AutoHashMapUnmanaged(u32, parser.Object), forms: []parser.Object };
+
+    fn buildSnapshot(self: *const Document, temporary: Allocator) !BuiltSnapshot {
+        return self.buildSnapshotSelected(temporary, null);
+    }
+
+    fn buildSnapshotSelected(self: *const Document, temporary: Allocator, selected: ?u32) !BuiltSnapshot {
+        const empty = parser.Object{ .dictionary = &.{} };
+        var snapshot = try self.baseSnapshot(temporary);
+        const form_references = try temporary.alloc(parser.Object, self.embedded.items.len);
+        for (self.embedded.items, form_references) |definition, *reference| reference.* = .{ .reference = definition.reference };
+        var annotation_overrides: std.AutoHashMapUnmanaged(u32, parser.Object) = .empty;
+        for (self.annotation_transforms.items) |event| try self.applyAnnotationTransform(&snapshot, &annotation_overrides, event);
+        const page_tree = try snapshot.add(empty);
+        const font_references = try temporary.alloc(parser.Object, fonts.len + self.custom.items.len);
+        for (fonts, font_references[0..fonts.len], 0..) |font, *reference, index| {
+            const object = try standardFontObject(temporary, @intCast(index), font);
+            if (self.standard_references[index]) |reserved| {
+                try snapshot.replace(reserved, object);
+                reference.* = .{ .reference = reserved };
+            } else reference.* = try snapshot.add(object);
+        }
+        for (self.custom.items, font_references[fonts.len..]) |font, *reference| reference.* = try font.embed(&snapshot, self.allocator);
+        const alias_references = try temporary.alloc(parser.Object, self.aliases.items.len);
+        for (self.aliases.items, alias_references) |alias, *reference| {
+            try snapshot.replace(alias.reference, try standardFontObject(temporary, alias.standard, alias.name));
+            reference.* = .{ .reference = alias.reference };
+        }
+        const image_references = try temporary.alloc(parser.Object, self.images.items.len);
+        for (self.images.items, image_references) |image, *reference| {
+            var dictionary = try imageObject(temporary, image, false);
+            if (image.alpha) |alpha| {
+                var mask = try imageObject(temporary, image, true);
+                const decode = [_]parser.Object{ .{ .integer = 0 }, .{ .integer = 1 } };
+                mask = try parser.put(temporary, mask, "Decode", .{ .array = try temporary.dupe(parser.Object, &decode) });
+                const mask_reference = try snapshot.add(.{ .stream = .{ .dictionary = mask.dictionary, .data = alpha } });
+                dictionary = try parser.put(temporary, dictionary, "SMask", mask_reference);
+            }
+            if (image.space == .cmyk) {
+                const decode = [_]parser.Object{ .{ .integer = 1 }, .{ .integer = 0 }, .{ .integer = 1 }, .{ .integer = 0 }, .{ .integer = 1 }, .{ .integer = 0 }, .{ .integer = 1 }, .{ .integer = 0 } };
+                dictionary = try parser.put(temporary, dictionary, "Decode", .{ .array = try temporary.dupe(parser.Object, &decode) });
+            }
+            const object = parser.Object{ .stream = .{ .dictionary = dictionary.dictionary, .data = image.data } };
+            if (image.reference) |reserved| {
+                try snapshot.replace(reserved, object);
+                reference.* = .{ .reference = reserved };
+            } else reference.* = try snapshot.add(object);
+        }
+        var kids: std.ArrayList(parser.Object) = .empty;
+        var emitted: std.AutoHashMapUnmanaged(u32, parser.Object) = .empty;
+        for (self.registry.items) |page| {
+            var dictionary = page.original orelse empty;
+            if (page.form_annots) |annots| dictionary = try parser.put(temporary, dictionary, "Annots", annots);
+            if (annotation_overrides.get(page.id)) |value| dictionary = try parser.put(temporary, dictionary, "Annots", value);
+            dictionary = try parser.put(temporary, dictionary, "Type", .{ .name = "Page" });
+            dictionary = try parser.put(temporary, dictionary, "Parent", page_tree);
+            const coordinates = [_]parser.Object{
+                .{ .real = page.origin[0] },                   .{ .real = page.origin[1] },
+                .{ .real = page.origin[0] + page.size.width }, .{ .real = page.origin[1] + page.size.height },
+            };
+            dictionary = try parser.put(temporary, dictionary, "MediaBox", .{ .array = try temporary.dupe(parser.Object, &coordinates) });
+            for (box_keys, page.boxes) |key, optional| {
+                if (optional) |box| {
+                    const values = [_]parser.Object{ .{ .real = box.x }, .{ .real = box.y }, .{ .real = box.x + box.width }, .{ .real = box.y + box.height } };
+                    dictionary = try parser.put(temporary, dictionary, key, .{ .array = try temporary.dupe(parser.Object, &values) });
+                }
+            }
+            dictionary = try parser.put(temporary, dictionary, "Rotate", .{ .integer = page.rotation });
+            var resources = if (dictionary.get("Resources")) |raw| try snapshot.dereference(raw) else empty;
+            if (resources == .null) resources = empty;
+            if (page.form_xobjects) |xobjects| resources = try parser.put(temporary, resources, "XObject", xobjects);
+            var font_dictionary = if (resources.get("Font")) |raw| try snapshot.dereference(raw) else empty;
+            if (font_dictionary == .null) font_dictionary = empty;
+            for (font_references, 0..) |reference, index| {
+                const name = try std.fmt.allocPrint(temporary, "{s}{d}", .{ page.font_prefix, index });
+                font_dictionary = try parser.put(temporary, font_dictionary, name, reference);
+            }
+            for (alias_references, 0..) |reference, index| {
+                const name = try std.fmt.allocPrint(temporary, "{s}{d}", .{ page.font_prefix, alias_start + index });
+                font_dictionary = try parser.put(temporary, font_dictionary, name, reference);
+            }
+            resources = try parser.put(temporary, resources, "Font", font_dictionary);
+            if (page.image_ids.items.len > 0 or page.embedded_ids.items.len > 0) {
+                var xobjects = if (resources.get("XObject")) |raw| try snapshot.dereference(raw) else empty;
+                if (xobjects == .null) xobjects = empty;
+                for (page.image_ids.items, 0..) |id, index| {
+                    const name = try std.fmt.allocPrint(temporary, "{s}{d}", .{ page.image_prefix, index });
+                    xobjects = try parser.put(temporary, xobjects, name, image_references[id]);
+                }
+                for (page.embedded_ids.items, 0..) |id, index| {
+                    const name = try std.fmt.allocPrint(temporary, "{s}P{d}", .{ page.image_prefix, index });
+                    xobjects = try parser.put(temporary, xobjects, name, form_references[id]);
+                }
+                resources = try parser.put(temporary, resources, "XObject", xobjects);
+            }
+            if (page.states.items.len > 0) {
+                var states = if (resources.get("ExtGState")) |raw| try snapshot.dereference(raw) else empty;
+                if (states == .null) states = empty;
+                for (page.states.items, 0..) |state, index| {
+                    var dictionary_state = try parser.put(temporary, empty, "Type", .{ .name = "ExtGState" });
+                    if (state.fill) |opacity| dictionary_state = try parser.put(temporary, dictionary_state, "ca", .{ .real = opacity });
+                    if (state.stroke) |opacity| dictionary_state = try parser.put(temporary, dictionary_state, "CA", .{ .real = opacity });
+                    if (state.blend) |blend| dictionary_state = try parser.put(temporary, dictionary_state, "BM", .{ .name = @tagName(blend) });
+                    const name = try std.fmt.allocPrint(temporary, "{s}{d}", .{ page.state_prefix, index });
+                    states = try parser.put(temporary, states, name, try snapshot.add(dictionary_state));
+                }
+                resources = try parser.put(temporary, resources, "ExtGState", states);
+            }
+            dictionary = try parser.put(temporary, dictionary, "Resources", resources);
+            if (page.contents.items.len != 0 or page.boundaries.items.len != 0 or page.transforms.items.len != 0) {
+                var contents: std.ArrayList(parser.Object) = .empty;
+                var reverse = page.transforms.items.len;
+                while (reverse > 0) {
+                    reverse -= 1;
+                    const matrix = page.transforms.items[reverse].matrix;
+                    const prefix = try std.fmt.allocPrint(temporary, "q\n{d} {d} {d} {d} {d} {d} cm\n", .{ matrix[0], matrix[1], matrix[2], matrix[3], matrix[4], matrix[5] });
+                    try contents.append(temporary, try snapshot.add(.{ .stream = .{ .dictionary = &.{}, .data = prefix } }));
+                }
+                if (dictionary.get("Contents")) |original| {
+                    const resolved = try snapshot.dereference(original);
+                    if (resolved != .null) {
+                        try contents.append(temporary, try snapshot.add(.{ .stream = .{ .dictionary = &.{}, .data = "q\n" } }));
+                        if (resolved == .array) try contents.appendSlice(temporary, resolved.array) else if (resolved == .stream) try contents.append(temporary, original) else return error.InvalidPageContents;
+                        try contents.append(temporary, try snapshot.add(.{ .stream = .{ .dictionary = &.{}, .data = "\nQ\n" } }));
+                    }
+                }
+                var start: usize = 0;
+                for (0..page.boundaries.items.len + 1) |segment| {
+                    const end = if (segment < page.boundaries.items.len) page.boundaries.items[segment] else page.contents.items.len;
+                    try contents.append(temporary, try snapshot.add(.{ .stream = .{ .dictionary = &.{}, .data = page.contents.items[start..end] } }));
+                    for (page.transforms.items) |event| {
+                        if (event.segment == segment) try contents.append(temporary, try snapshot.add(.{ .stream = .{ .dictionary = &.{}, .data = "\nQ\n" } }));
+                    }
+                    start = end;
+                }
+                dictionary = try parser.put(temporary, dictionary, "Contents", .{ .array = try contents.toOwnedSlice(temporary) });
+            }
+            const reference = if (page.reference) |reference| blk: {
+                try snapshot.replace(reference, dictionary);
+                break :blk parser.Object{ .reference = reference };
+            } else try snapshot.add(dictionary);
+            try emitted.put(temporary, page.id, reference);
+        }
+        for (self.pages.items) |page| try kids.append(temporary, emitted.get(page.id).?);
+        for (self.embedded.items, form_references, 0..) |definition, reference, index| {
+            if (definition.frozen == null and selected != null and selected.? != index) continue;
+            const form = definition.frozen orelse try embedded_pages.form(&snapshot, if (definition.source) |id| try snapshot.dereference(emitted.get(id).?) else definition.original.?, definition, self.allocator);
+            try snapshot.replace(reference.reference, form);
+        }
+        const tree = try makeDictionary(temporary, &.{
+            .{ .key = "Type", .value = .{ .name = "Pages" } },
+            .{ .key = "Count", .value = .{ .integer = @intCast(self.pages.items.len) } },
+            .{ .key = "Kids", .value = .{ .array = try kids.toOwnedSlice(temporary) } },
+        });
+        try snapshot.replace(page_tree.reference, tree);
+        const root = snapshot.trailer.get("Root");
+        var catalog = if (root) |value| try snapshot.dereference(value) else try parser.put(temporary, empty, "Type", .{ .name = "Catalog" });
+        catalog = try parser.put(temporary, catalog, "Pages", page_tree);
+        if (root != null and root.? == .reference) try snapshot.replace(root.?.reference, catalog) else snapshot.trailer = try parser.put(temporary, snapshot.trailer, "Root", try snapshot.add(catalog));
+        return .{ .graph = snapshot, .pages = emitted, .forms = form_references };
+    }
+};
+
+fn makeDictionary(allocator: Allocator, entries: []const parser.objects.Entry) !parser.Object {
+    return .{ .dictionary = try allocator.dupe(parser.objects.Entry, entries) };
+}
+
+fn standardFontObject(allocator: Allocator, standard: u32, name: []const u8) !parser.Object {
+    var dictionary = try makeDictionary(allocator, &.{
+        .{ .key = "Type", .value = .{ .name = "Font" } },
+        .{ .key = "Subtype", .value = .{ .name = "Type1" } },
+        .{ .key = "BaseFont", .value = .{ .name = name } },
+    });
+    if (standard < 12) dictionary = try parser.put(allocator, dictionary, "Encoding", .{ .name = "WinAnsiEncoding" });
+    return dictionary;
+}
+
+pub fn decodeText(allocator: Allocator, bytes: []const u8) ![]u8 {
+    var output: Writer.Allocating = .init(allocator);
+    errdefer output.deinit();
+    if (std.mem.startsWith(u8, bytes, "\xfe\xff") or std.mem.startsWith(u8, bytes, "\xff\xfe")) {
+        if (bytes.len % 2 != 0) return error.InvalidMetadataEncoding;
+        const endian: std.builtin.Endian = if (bytes[0] == 0xfe) .big else .little;
+        var position: usize = 2;
+        while (position < bytes.len) {
+            const first = std.mem.readInt(u16, bytes[position..][0..2], endian);
+            position += 2;
+            var codepoint: u21 = first;
+            if (first >= 0xd800 and first <= 0xdbff) {
+                if (position == bytes.len) return error.InvalidMetadataEncoding;
+                const second = std.mem.readInt(u16, bytes[position..][0..2], endian);
+                position += 2;
+                if (second < 0xdc00 or second > 0xdfff) return error.InvalidMetadataEncoding;
+                codepoint = 0x10000 + ((@as(u21, first) - 0xd800) << 10) + second - 0xdc00;
+            } else if (first >= 0xdc00 and first <= 0xdfff) return error.InvalidMetadataEncoding;
+            var buffer: [4]u8 = undefined;
+            const length = try std.unicode.utf8Encode(codepoint, &buffer);
+            try output.writer.writeAll(buffer[0..length]);
+        }
+    } else {
+        const accents = [_]u21{ 0x2d8, 0x2c7, 0x2c6, 0x2d9, 0x2dd, 0x2db, 0x2da, 0x2dc };
+        const symbols = [_]u21{ 0x2022, 0x2020, 0x2021, 0x2026, 0x2014, 0x2013, 0x192, 0x2044, 0x2039, 0x203a, 0x2212, 0x2030, 0x201e, 0x201c, 0x201d, 0x2018, 0x2019, 0x201a, 0x2122, 0xfb01, 0xfb02, 0x141, 0x152, 0x160, 0x178, 0x17d, 0x131, 0x142, 0x153, 0x161, 0x17e };
+        for (bytes) |byte| {
+            const codepoint: u21 = if (byte >= 0x18 and byte <= 0x1f) accents[byte - 0x18] else if (byte >= 0x80 and byte <= 0x9e) symbols[byte - 0x80] else if (byte == 0xa0) 0x20ac else if (byte == 0x7f or byte == 0x9f or byte == 0xad) 0xfffd else byte;
+            var buffer: [4]u8 = undefined;
+            const length = try std.unicode.utf8Encode(codepoint, &buffer);
+            try output.writer.writeAll(buffer[0..length]);
+        }
+    }
+    return output.toOwnedSlice();
+}
+
+fn validNumbers(values: []const f64) !void {
+    for (values) |value| if (!std.math.isFinite(value)) return error.NonFiniteNumber;
+}
+
+fn validSize(width: f64, height: f64) !void {
+    try validNumbers(&.{ width, height });
+}
+
+fn validBox(box: Box) !void {
+    try validNumbers(&.{ box.x, box.y, box.width, box.height, box.x + box.width, box.y + box.height });
+}
+
+pub fn textToHex(allocator: Allocator, text: []const u8) ![]u8 {
+    var output: Writer.Allocating = .init(allocator);
+    defer output.deinit();
+    try writeUnicode(&output.writer, text);
+    const bytes = output.written();
+    return allocator.dupe(u8, bytes[1 .. bytes.len - 1]);
+}
+
+fn writeUnicode(writer: *Writer, text: []const u8) !void {
+    var iterator = (try std.unicode.Utf8View.init(text)).iterator();
+    try writer.writeAll("<FEFF");
+    while (iterator.nextCodepoint()) |codepoint| {
+        if (codepoint <= 0xffff) {
+            try writer.print("{X:0>4}", .{@as(u16, @intCast(codepoint))});
+        } else {
+            const value = codepoint - 0x10000;
+            try writer.print("{X:0>4}{X:0>4}", .{ @as(u16, @intCast(0xd800 + (value >> 10))), @as(u16, @intCast(0xdc00 + (value & 0x3ff))) });
+        }
+    }
+    try writer.writeByte('>');
+}
+
+test "page handles survive insertion, removal and reattachment" {
+    var document = Document.init(std.testing.allocator);
+    defer document.deinit();
+    const original = try document.insertPage(0, 200, 300);
+    _ = try document.insertPage(0, 400, 500);
+    try std.testing.expectEqual(@as(f64, 200), (try document.getSize(original)).width);
+    try document.removePage(1);
+    try std.testing.expectEqual(@as(f64, 200), (try document.getSize(original)).width);
+    try document.insertExistingPage(0, original);
+    try std.testing.expectEqual(original, document.pages.items[0].id);
+}
+
+test "failed text drawing does not mutate the stream" {
+    var document = Document.init(std.testing.allocator);
+    defer document.deinit();
+    const page = try document.insertPage(0, 200, 300);
+    try document.drawText(page, "Hello (PDF) \\", .{});
+    const length = document.pages.items[0].contents.items.len;
+    try std.testing.expectError(error.CharacterNotInWinAnsi, document.drawText(page, "hello \xe4\xb8\xad", .{}));
+    try std.testing.expectEqual(length, document.pages.items[0].contents.items.len);
+}
+
+test "all document allocations are released including failed allocations" {
+    try checkAllocationFailures(exerciseDocument, .{});
+}
+
+test "load and edit release every allocation when allocation fails" {
+    var original = Document.init(std.testing.allocator);
+    defer original.deinit();
+    const page = try original.insertPage(0, 200, 300);
+    try original.setMetadata(0, "Ti\xe1\xba\xbfng Vi\xe1\xbb\x87t \xf0\x9f\x93\x84");
+    try original.drawText(page, "Original text", .{});
+    const bytes = try original.save(std.testing.allocator);
+    defer std.testing.allocator.free(bytes);
+    try checkAllocationFailures(exerciseLoad, .{bytes});
+}
+
+fn checkAllocationFailures(comptime function: anytype, arguments: anytype) !void {
+    var backing = std.testing.FailingAllocator.init(std.testing.allocator, .{ .resize_fail_index = 0 });
+    try std.testing.checkAllAllocationFailures(backing.allocator(), function, arguments);
+}
+
+test "page imports are atomic and release every allocation on failure" {
+    var donor = Document.init(std.testing.allocator);
+    defer donor.deinit();
+    const first = try donor.insertPage(0, 200, 300);
+    _ = try donor.insertPage(1, 400, 500);
+    try donor.drawText(first, "Copied text", .{});
+    try checkAllocationFailures(exerciseCopy, .{&donor});
+}
+
+fn exerciseCopy(allocator: Allocator, donor: *const Document) !void {
+    var target = Document.init(allocator);
+    defer target.deinit();
+    _ = try target.insertPage(0, 100, 100);
+    const ids = target.copyPages(donor, &.{ 1, 0 }, allocator) catch |failure| {
+        try std.testing.expectEqual(@as(usize, 1), target.pages.items.len);
+        try std.testing.expectEqual(@as(usize, 1), target.registry.items.len);
+        try std.testing.expectEqual(@as(usize, 0), target.imports.items.len);
+        try std.testing.expectEqual(@as(u32, 1), target.next_id);
+        return if (failure == error.WriteFailed) error.OutOfMemory else failure;
+    };
+    defer allocator.free(ids);
+    try target.insertExistingPage(1, ids[0]);
+    try target.insertExistingPage(0, ids[1]);
+    const output = target.save(allocator) catch |failure| return if (failure == error.WriteFailed) error.OutOfMemory else failure;
+    defer allocator.free(output);
+    var reopened = Document.load(allocator, output) catch |failure| return if (failure == error.WriteFailed) error.OutOfMemory else failure;
+    defer reopened.deinit();
+    try std.testing.expectEqual(@as(usize, 3), reopened.pages.items.len);
+    try std.testing.expectEqual(@as(f64, 200), reopened.pages.items[0].size.width);
+    try std.testing.expectEqual(@as(f64, 400), reopened.pages.items[2].size.width);
+}
+
+test "imported graph remains valid after donor destruction" {
+    var target = Document.init(std.testing.allocator);
+    defer target.deinit();
+    {
+        var donor = Document.init(std.testing.allocator);
+        defer donor.deinit();
+        const page = try donor.insertPage(0, 200, 300);
+        try donor.drawText(page, "Copied text", .{});
+        const ids = try target.copyPages(&donor, &.{0}, std.testing.allocator);
+        defer std.testing.allocator.free(ids);
+        try target.insertExistingPage(0, ids[0]);
+    }
+    const bytes = try target.save(std.testing.allocator);
+    defer std.testing.allocator.free(bytes);
+    try std.testing.expect(std.mem.indexOf(u8, bytes, "436F706965642074657874") != null);
+}
+
+test "drawing with graphics resources is transactional under allocation failure" {
+    try checkAllocationFailures(exerciseGraphics, .{});
+}
+
+test "SVG drawing is atomic and releases every allocation on failure" {
+    try checkAllocationFailures(exerciseSvg, .{});
+}
+
+test "wrapped drawing leaves no partial stream or graphics state on allocation failure" {
+    try checkAllocationFailures(exerciseWrappedText, .{});
+}
+
+fn exerciseWrappedText(allocator: Allocator) !void {
+    var document = Document.init(allocator);
+    defer document.deinit();
+    const id = try document.insertPage(0, 300, 400);
+    document.drawText(id, "AVATAR To Wa - hello native world", .{ .font = 4, .size = 18, .max_width = 80, .word_breaks = &.{ " ", "-" }, .opacity = 0.5 }) catch |failure| {
+        try std.testing.expectEqual(@as(usize, 0), document.pages.items[0].contents.items.len);
+        try std.testing.expectEqual(@as(usize, 0), document.pages.items[0].states.items.len);
+        return if (failure == error.WriteFailed) error.OutOfMemory else failure;
+    };
+    const bytes = document.save(allocator) catch |failure| return if (failure == error.WriteFailed) error.OutOfMemory else failure;
+    defer allocator.free(bytes);
+    var loaded = Document.load(allocator, bytes) catch |failure| return if (failure == error.WriteFailed) error.OutOfMemory else failure;
+    defer loaded.deinit();
+    try std.testing.expectEqual(@as(usize, 1), loaded.pages.items.len);
+}
+
+test "raw operator append is atomic under allocation failure" {
+    try checkAllocationFailures(exerciseOperators, .{});
+}
+
+test "content transforms and stream reset release every failed allocation" {
+    try checkAllocationFailures(exerciseContentTransforms, .{});
+}
+
+test "image embedding drawing and save release every failed allocation" {
+    try checkAllocationFailures(exerciseImages, .{});
+}
+
+const test_custom_info = custom_fonts.Info{ .name = "NativeCustomFont", .units_per_em = 1000, .ascent = 800, .descent = -200, .cap_height = 700, .x_height = 500, .italic_angle = 0, .bbox = .{ -10, -200, 900, 800 }, .flags = 4 };
+const test_custom_glyphs = [_]custom_fonts.Glyph{
+    .{ .id = 1, .width = 600, .code_points = &.{0x41} },
+    .{ .id = 3, .width = 900, .code_points = &.{ 0x66, 0x66, 0x69 } },
+    .{ .id = 4, .width = 1000, .code_points = &.{0x1f600} },
+};
+
+test "custom fonts own data and serialize ligature and supplementary Unicode maps" {
+    var document = Document.init(std.testing.allocator);
+    defer document.deinit();
+    const page = try document.insertPage(0, 300, 400);
+    var bytes = [_]u8{ 1, 2, 3 };
+    const id = try document.embedCustomFont(&bytes, test_custom_info, &test_custom_glyphs);
+    @memset(&bytes, 0);
+    try std.testing.expectEqualSlices(u8, &.{ 1, 2, 3 }, (try document.customFont(id)).data);
+    try document.drawGlyphLines(page, &.{&.{ 1, 3, 4 }}, .{ .font = id });
+    const saved = try document.save(std.testing.allocator);
+    defer std.testing.allocator.free(saved);
+    var parsed = try Document.load(std.testing.allocator, saved);
+    defer parsed.deinit();
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    var found = false;
+    var iterator = parsed.source.?.entries.valueIterator();
+    while (iterator.next()) |entry| {
+        const value = entry.value orelse continue;
+        const mapping = value.get("ToUnicode") orelse continue;
+        const bytes_decoded = try @import("filters.zig").decode(arena.allocator(), try parsed.source.?.dereference(mapping));
+        try std.testing.expect(std.mem.indexOf(u8, bytes_decoded, "<0003> <006600660069>") != null);
+        try std.testing.expect(std.mem.indexOf(u8, bytes_decoded, "<0004> <D83DDE00>") != null);
+        found = true;
+    }
+    try std.testing.expect(found);
+    try std.testing.expectError(error.InvalidCustomGlyph, document.updateCustomFont(id, "new", &.{ test_custom_glyphs[1], test_custom_glyphs[0] }));
+    try std.testing.expectEqualSlices(u8, &.{ 1, 2, 3 }, (try document.customFont(id)).data);
+}
+
+test "custom font registration replacement drawing and save release every failed allocation" {
+    try checkAllocationFailures(exerciseCustomFonts, .{});
+}
+
+test "standard font aliases own names and release every failed allocation" {
+    try checkAllocationFailures(exerciseFontAliases, .{});
+}
+
+test "public page and font reference reservation is stable and allocation atomic" {
+    try checkAllocationFailures(exerciseResourceReferences, .{});
+}
+
+test "annotation page search releases temporary allocations and follows live page membership" {
+    try checkAllocationFailures(exerciseAnnotationSearch, .{});
+}
+
+test "context object batches own stream data and commit atomically across failed allocations" {
+    try checkAllocationFailures(exerciseContextBridge, .{});
+}
+
+test "context collection descriptors release partially constructed nodes on allocation failure" {
+    var document = Document.init(std.testing.allocator);
+    defer document.deinit();
+    try document.syncContextObjects(&.{.{ .reference = .{ .id = 10 }, .data = "<< /Nested [(literal) <ABC> /Name 12 true null 10 0 R << /Empty [] >>] >>" }});
+    try document.syncContextObjects(&.{.{ .reference = .{ .id = 11 }, .data = "<< /Length 4 /Tag (raw) >>\nstream\n\x00\xff\r\n\nendstream" }});
+    try checkAllocationFailures(exerciseContextDescriptors, .{&document});
+}
+
+fn exerciseContextDescriptors(allocator: Allocator, document: *const Document) !void {
+    const nodes = document.readContextObject(allocator, .{ .id = 10 }) catch |failure| return if (failure == error.WriteFailed) error.OutOfMemory else failure;
+    defer freeContextNodes(allocator, nodes);
+    try std.testing.expectEqual(ContextScalarKind.Dictionary, nodes[0].value.kind);
+    try std.testing.expectEqualStrings("Nested", nodes[1].value.data);
+    try std.testing.expectEqual(@as(usize, 8), nodes[2].count);
+    const stream = document.readContextObject(allocator, .{ .id = 11 }) catch |failure| return if (failure == error.WriteFailed) error.OutOfMemory else failure;
+    defer freeContextNodes(allocator, stream);
+    try std.testing.expectEqual(ContextScalarKind.Stream, stream[0].value.kind);
+    try std.testing.expectEqualStrings("\x00\xff\r\n", stream[0].value.data);
+    try std.testing.expectEqual(ContextScalarKind.Dictionary, stream[1].value.kind);
+}
+
+fn exerciseContextBridge(allocator: Allocator) !void {
+    exerciseContextBridgeDocument(allocator) catch |failure| return if (failure == error.WriteFailed) error.OutOfMemory else failure;
+}
+
+fn exerciseContextBridgeDocument(allocator: Allocator) !void {
+    var document = Document.init(allocator);
+    defer document.deinit();
+    const page = try document.insertPage(0, 300, 400);
+    const page_ref = try document.pageReference(page);
+    const reference = try document.nextContextReference();
+    const unused = try document.nextContextReference();
+    try std.testing.expect(page_ref.id != reference.id and reference.id != unused.id);
+    try std.testing.expectEqual(@as(u32, 0), try document.contextObjectState(unused));
+    const stream_ref = parser.Ref{ .id = 100, .generation = 2 };
+    const length_ref = parser.Ref{ .id = 101, .generation = 3 };
+    document.claimContextReference(length_ref);
+    var body = "<< /Length 101 3 R >>\r\nstream\r\n\x00endstream\xff\r\nendstream".*;
+    const before = document.imports.items.len;
+    document.syncContextObjects(&.{
+        .{ .reference = reference, .data = "[1 true null]" },
+        .{ .reference = stream_ref, .data = &body },
+        .{ .reference = length_ref, .data = "11" },
+        .{ .reference = .{ .id = 102 }, .data = "(line\\n\\050a\\051)" },
+        .{ .reference = .{ .id = 103 }, .data = "<aB C>" },
+        .{ .reference = .{ .id = 104 }, .data = "102 0 R" },
+        .{ .reference = .{ .id = 105 }, .data = "null" },
+        .{ .reference = .{ .id = 106 }, .data = "<< /List [1 true null (text\\n) <aB C> 102 0 R << /Child /A#2341 >>] /Empty [] >>" },
+        .{ .reference = .{ .id = 100, .generation = 1 } },
+    }) catch |failure| {
+        try std.testing.expectEqual(before, document.imports.items.len);
+        try std.testing.expectEqual(@as(u32, 0), try document.contextObjectState(reference));
+        return failure;
+    };
+    @memset(&body, 'X');
+    try std.testing.expectEqual(@as(u32, 2), try document.contextObjectState(stream_ref));
+    try std.testing.expect(document.contextObjectIsStream(stream_ref));
+    try std.testing.expect(!document.contextObjectIsStream(length_ref));
+    try std.testing.expectEqual(@as(u32, 1), try document.contextObjectState(.{ .id = 100, .generation = 1 }));
+    try document.syncContextObjects(&.{ .{ .reference = reference }, .{ .reference = reference, .data = "<< /Value 23 >>" } });
+    var arena = std.heap.ArenaAllocator.init(allocator);
+    defer arena.deinit();
+    var snapshot = try document.baseSnapshot(arena.allocator());
+    const literal = try document.readContextScalar(arena.allocator(), .{ .id = 102 });
+    try std.testing.expectEqual(ContextScalarKind.Literal, literal.kind);
+    try std.testing.expectEqualStrings("line\\n\\050a\\051", literal.data);
+    const hex = try document.readContextScalar(arena.allocator(), .{ .id = 103 });
+    try std.testing.expectEqual(ContextScalarKind.Hex, hex.kind);
+    try std.testing.expectEqualStrings("aB C", hex.data);
+    try std.testing.expectEqual(@as(u32, 102), (try document.readContextScalar(arena.allocator(), .{ .id = 104 })).reference.id);
+    try std.testing.expectEqual(ContextScalarKind.Null, (try document.readContextScalar(arena.allocator(), .{ .id = 105 })).kind);
+    try std.testing.expectEqual(ContextScalarKind.Unsupported, (try document.readContextScalar(arena.allocator(), page_ref)).kind);
+    try std.testing.expectEqual(ContextScalarKind.Missing, (try document.readContextScalar(arena.allocator(), .{ .id = 9999 })).kind);
+    const nodes = try document.readContextObject(arena.allocator(), .{ .id = 106 });
+    try std.testing.expectEqual(@as(usize, 14), nodes.len);
+    try std.testing.expectEqual(ContextScalarKind.Dictionary, nodes[0].value.kind);
+    try std.testing.expectEqual(@as(usize, 2), nodes[0].count);
+    try std.testing.expectEqualStrings("List", nodes[1].value.data);
+    try std.testing.expectEqual(ContextScalarKind.Array, nodes[2].value.kind);
+    try std.testing.expectEqual(@as(usize, 7), nodes[2].count);
+    try std.testing.expectEqual(@as(f64, 1), nodes[3].value.number);
+    try std.testing.expect(nodes[4].value.flag);
+    try std.testing.expectEqual(ContextScalarKind.Null, nodes[5].value.kind);
+    try std.testing.expectEqualStrings("text\\n", nodes[6].value.data);
+    try std.testing.expectEqualStrings("aB C", nodes[7].value.data);
+    try std.testing.expectEqual(@as(u32, 102), nodes[8].value.reference.id);
+    try std.testing.expectEqualStrings("A#41", nodes[11].value.data);
+    try std.testing.expectEqual(@as(usize, 0), nodes[13].count);
+    try std.testing.expectEqual(ContextScalarKind.Unsupported, (try document.readContextObject(arena.allocator(), page_ref))[0].value.kind);
+    try std.testing.expectEqual(ContextScalarKind.Missing, (try document.readContextObject(arena.allocator(), .{ .id = 106, .generation = 1 }))[0].value.kind);
+    try std.testing.expectEqual(@as(i64, 23), (try snapshot.dereference(.{ .reference = reference })).get("Value").?.integer);
+    try std.testing.expectEqualStrings("\x00endstream\xff", (try snapshot.dereference(.{ .reference = stream_ref })).stream.data);
+    const alias = try document.embedStandardFont(4, "Bridge");
+    try std.testing.expect((try document.fontReference(alias)).id > length_ref.id);
+    try document.syncContextObjects(&.{.{ .reference = reference }});
+    try std.testing.expectEqual(@as(u32, 0), try document.contextObjectState(reference));
+    const bytes = try document.save(allocator);
+    defer allocator.free(bytes);
+    var restored = try Document.load(allocator, bytes);
+    defer restored.deinit();
+    var graph = try restored.baseSnapshot(arena.allocator());
+    try std.testing.expectEqualStrings("line\\n\\050a\\051", (try restored.readContextScalar(arena.allocator(), .{ .id = 102 })).data);
+    try std.testing.expectEqualStrings("\x00endstream\xff", (try graph.dereference(.{ .reference = stream_ref })).stream.data);
+    try std.testing.expectEqual(@as(u32, 0), try restored.contextObjectState(reference));
+    const restored_batches = restored.imports.items.len;
+    restored.syncContextObjects(&.{
+        .{ .reference = .{ .id = 102 }, .data = "(replaced\\tvalue)" },
+        .{ .reference = .{ .id = 103 } },
+    }) catch |failure| {
+        try std.testing.expectEqual(restored_batches, restored.imports.items.len);
+        try std.testing.expectEqual(@as(u32, 2), try restored.contextObjectState(.{ .id = 103 }));
+        return failure;
+    };
+    try std.testing.expectEqualStrings("replaced\\tvalue", (try restored.readContextScalar(arena.allocator(), .{ .id = 102 })).data);
+    try std.testing.expectEqual(ContextScalarKind.Missing, (try restored.readContextScalar(arena.allocator(), .{ .id = 103 })).kind);
+    const edited_bytes = try restored.save(allocator);
+    defer allocator.free(edited_bytes);
+    var edited = try Document.load(allocator, edited_bytes);
+    defer edited.deinit();
+    try std.testing.expectEqualStrings("replaced\\tvalue", (try edited.readContextScalar(arena.allocator(), .{ .id = 102 })).data);
+    try std.testing.expectEqual(@as(u32, 0), try edited.contextObjectState(.{ .id = 103 }));
+}
+
+fn exerciseAnnotationSearch(allocator: Allocator) !void {
+    exerciseAnnotationSearchDocument(allocator) catch |failure| return if (failure == error.WriteFailed) error.OutOfMemory else failure;
+}
+
+fn exerciseAnnotationSearchDocument(allocator: Allocator) !void {
+    var document = Document.init(allocator);
+    defer document.deinit();
+    try std.testing.expectEqual(null, try document.findPageForAnnotationReference(null));
+    _ = try document.insertPage(0, 300, 400);
+    const page = try document.insertPage(1, 300, 400);
+    const field = try document.createFormField(.CheckBox, "box");
+    try document.addCheckBoxWidget(field, page, .{});
+    const reference = document.pages.items[1].form_annots.?.array[0].reference;
+    const before = document.imports.items.len;
+    const result = document.findPageForAnnotationReference(reference) catch |failure| {
+        try std.testing.expectEqual(before, document.imports.items.len);
+        return failure;
+    };
+    try std.testing.expectEqual(page, result.?);
+    try std.testing.expectEqual(null, try document.findPageForAnnotationReference(null));
+    try document.removePage(1);
+    try std.testing.expectEqual(null, try document.findPageForAnnotationReference(reference));
+    try document.insertExistingPage(0, page);
+    try std.testing.expectEqual(page, (try document.findPageForAnnotationReference(reference)).?);
+    const bytes = try document.save(allocator);
+    defer allocator.free(bytes);
+    var loaded = try Document.load(allocator, bytes);
+    defer loaded.deinit();
+    try std.testing.expectEqual(loaded.pages.items[0].id, (try loaded.findPageForAnnotationReference(reference)).?);
+}
+
+fn exerciseResourceReferences(allocator: Allocator) !void {
+    exerciseResourceReferencesDocument(allocator) catch |failure| return if (failure == error.WriteFailed) error.OutOfMemory else failure;
+}
+
+fn exerciseResourceReferencesDocument(allocator: Allocator) !void {
+    var document = Document.init(allocator);
+    defer document.deinit();
+    const page = try document.insertPage(0, 300, 400);
+    const before_page = document.imports.items.len;
+    const page_ref = document.pageReference(page) catch |failure| {
+        try std.testing.expectEqual(before_page, document.imports.items.len);
+        try std.testing.expect(document.pages.items[0].reference == null);
+        return failure;
+    };
+    try std.testing.expectEqualDeep(page_ref, try document.pageReference(page));
+    try std.testing.expectEqual(before_page + 1, document.imports.items.len);
+    const before_font = document.imports.items.len;
+    const font_ref = document.fontReference(4) catch |failure| {
+        try std.testing.expectEqual(before_font, document.imports.items.len);
+        try std.testing.expect(document.standard_references[4] == null);
+        return failure;
+    };
+    try std.testing.expectEqualDeep(font_ref, try document.fontReference(4));
+    try std.testing.expectEqual(before_font + 1, document.imports.items.len);
+    const alias = try document.embedStandardFont(4, "Helvetica");
+    const second = try document.embedStandardFont(4, "Helvetica");
+    const alias_ref = try document.fontReference(alias);
+    const second_ref = try document.fontReference(second);
+    try std.testing.expect(page_ref.id != font_ref.id and font_ref.id != alias_ref.id and alias_ref.id != second_ref.id);
+    try document.drawText(page, "Stable refs", .{ .font = alias });
+    var arena = std.heap.ArenaAllocator.init(allocator);
+    defer arena.deinit();
+    const built = try document.buildSnapshot(arena.allocator());
+    var graph = built.graph;
+    try std.testing.expectEqualStrings("Page", (try graph.dereference(.{ .reference = page_ref })).get("Type").?.name);
+    for ([_]parser.Ref{ font_ref, alias_ref, second_ref }) |reference| {
+        try std.testing.expectEqualStrings("Font", (try graph.dereference(.{ .reference = reference })).get("Type").?.name);
+    }
+    const bytes = try document.save(allocator);
+    defer allocator.free(bytes);
+    var loaded = try Document.load(allocator, bytes);
+    defer loaded.deinit();
+    try std.testing.expectEqualDeep(page_ref, try loaded.pageReference(loaded.pages.items[0].id));
+    try std.testing.expectError(error.InvalidPageHandle, document.pageReference(9999));
+    try std.testing.expectError(error.InvalidFont, document.fontReference(alias_start + 9999));
+    try std.testing.expectError(error.InvalidImage, document.imageReference(9999));
+    try std.testing.expectError(error.InvalidEmbeddedPage, document.embeddedPageReference(9999));
+}
+
+test "AcroForm edits are atomic and release every failed allocation" {
+    var original = Document.init(std.testing.allocator);
+    defer original.deinit();
+    _ = try original.insertPage(0, 300, 400);
+    const initial = try original.save(std.testing.allocator);
+    defer std.testing.allocator.free(initial);
+    var loaded = try Document.load(std.testing.allocator, initial);
+    defer loaded.deinit();
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const temporary = arena.allocator();
+    var graph = try loaded.baseSnapshot(temporary);
+    const parent = try graph.add(.null);
+    const text = try graph.add(try makeDictionary(temporary, &.{
+        .{ .key = "T", .value = .{ .string = "name" } },
+        .{ .key = "Parent", .value = parent },
+        .{ .key = "V", .value = .{ .string = "Alice" } },
+        .{ .key = "Kids", .value = .{ .array = &.{} } },
+    }));
+    try graph.replace(parent.reference, try makeDictionary(temporary, &.{
+        .{ .key = "T", .value = .{ .string = "person" } },
+        .{ .key = "FT", .value = .{ .name = "Tx" } },
+        .{ .key = "Ff", .value = .{ .integer = 3 } },
+        .{ .key = "Kids", .value = .{ .array = try temporary.dupe(parser.Object, &.{text}) } },
+    }));
+    const appearance = try graph.add(.{ .stream = .{ .dictionary = &.{}, .data = "q Q" } });
+    const states = try makeDictionary(temporary, &.{ .{ .key = "Off", .value = appearance }, .{ .key = "Approved", .value = appearance } });
+    const checkbox = try graph.add(try makeDictionary(temporary, &.{
+        .{ .key = "T", .value = .{ .string = "approval" } },
+        .{ .key = "FT", .value = .{ .name = "Btn" } },
+        .{ .key = "V", .value = .{ .name = "Off" } },
+        .{ .key = "AS", .value = .{ .name = "Off" } },
+        .{ .key = "AP", .value = try makeDictionary(temporary, &.{.{ .key = "N", .value = states }}) },
+    }));
+    const form = try graph.add(try makeDictionary(temporary, &.{.{ .key = "Fields", .value = .{ .array = try temporary.dupe(parser.Object, &.{ parent, checkbox }) } }}));
+    const root = graph.trailer.get("Root").?;
+    try graph.replace(root.reference, try parser.put(temporary, try graph.dereference(root), "AcroForm", form));
+    const fixture = try graph.save(std.testing.allocator);
+    defer std.testing.allocator.free(fixture);
+    try checkAllocationFailures(exerciseForms, .{fixture});
+}
+
+test "field creation widget insertion and checkbox appearances release every failed allocation" {
+    try checkAllocationFailures(exerciseCheckBoxCreation, .{});
+}
+
+test "text widget preflight insertion regeneration and font size edits release failed allocations" {
+    try checkAllocationFailures(exerciseTextWidgets, .{});
+}
+
+test "choice option selection and highlighted appearances release failed allocations" {
+    try checkAllocationFailures(exerciseChoiceFields, .{});
+}
+
+test "radio export normalization selection and appearances release failed allocations" {
+    try checkAllocationFailures(exerciseRadioFields, .{});
+}
+
+test "push button captions normal down and image appearances release failed allocations" {
+    try checkAllocationFailures(exercisePushButtons, .{});
+}
+
+test "field removal pruning and multi page flattening release failed allocations" {
+    try checkAllocationFailures(exerciseFormLifecycle, .{});
+}
+
+test "metadata reads dates language and title preferences release failed allocations" {
+    try checkAllocationFailures(exerciseMetadata, .{});
+}
+
+test "file attachments and named JavaScript release failed allocations and own their data" {
+    try checkAllocationFailures(exerciseDocumentAssets, .{});
+}
+
+test "viewer preferences stage native graph changes and release failed allocations" {
+    try checkAllocationFailures(exerciseViewerPreferences, .{});
+}
+
+fn exerciseViewerPreferences(allocator: Allocator) !void {
+    exerciseViewerPreferencesDocument(allocator) catch |failure| return if (failure == error.WriteFailed) error.OutOfMemory else failure;
+}
+
+fn exerciseViewerPreferencesDocument(allocator: Allocator) !void {
+    var document = Document.init(allocator);
+    defer document.deinit();
+    _ = try document.insertPage(0, 300, 400);
+    try std.testing.expect(!try document.hasViewerPreferences());
+    try document.ensureViewerPreferences();
+    const existing = document.imports.items.len;
+    try document.ensureViewerPreferences();
+    try std.testing.expectEqual(existing, document.imports.items.len);
+    try std.testing.expect(try document.hasViewerPreferences());
+    var direction = [_]u8{ 'R', '2', 'L' };
+    var ranges = [_]f64{ 0, 3, -1.5, 4.25 };
+    try document.setViewerPreference(8, .{ .name = &direction });
+    try document.setViewerPreference(12, .{ .ranges = &ranges });
+    @memset(&direction, 'X');
+    @memset(&ranges, 999);
+    try document.setViewerPreference(11, .{ .number = 9 });
+    const before = document.imports.items.len;
+    document.setViewerPreference(0, .{ .flag = true }) catch |failure| {
+        try std.testing.expectEqual(before, document.imports.items.len);
+        return failure;
+    };
+    var arena = std.heap.ArenaAllocator.init(allocator);
+    defer arena.deinit();
+    try std.testing.expect((try document.getViewerPreference(arena.allocator(), 0)).flag.?);
+    const bytes = try document.save(allocator);
+    defer allocator.free(bytes);
+    var restored = try Document.load(allocator, bytes);
+    defer restored.deinit();
+    try std.testing.expectEqualStrings("R2L", (try restored.getViewerPreference(arena.allocator(), 8)).name.?);
+    try std.testing.expectEqual(@as(f64, 9), (try restored.getViewerPreference(arena.allocator(), 11)).number.?);
+    try std.testing.expectEqualSlices(f64, &.{ 0, 3, -1.5, 4.25 }, (try restored.getViewerPreference(arena.allocator(), 12)).ranges.?);
+}
+
+fn exerciseDocumentAssets(allocator: Allocator) !void {
+    exerciseDocumentAssetsDocument(allocator) catch |failure| return if (failure == error.WriteFailed) error.OutOfMemory else failure;
+}
+
+fn exerciseDocumentAssetsDocument(allocator: Allocator) !void {
+    var document = Document.init(allocator);
+    defer document.deinit();
+    _ = try document.insertPage(0, 300, 400);
+    try document.setMetadata(0, "Assets");
+    const before_script = document.imports.items.len;
+    document.addDocumentJavaScript("start", "console.println('Hello');") catch |failure| {
+        try std.testing.expectEqual(before_script, document.imports.items.len);
+        return failure;
+    };
+    var input = [_]u8{ 0, 1, 2, 255 };
+    var legacy = [_]u8{ 'f', 'i', 'l', 'e', '.', 'b', 'i', 'n' };
+    var mime = [_]u8{ 't', 'e', 'x', 't', '/', 'p', 'l', 'a', 'i', 'n' };
+    const before_file = document.imports.items.len;
+    document.attachFile(&input, "file-\xce\xa9\xf0\x9f\x93\x84", &legacy, .{
+        .mime_type = &mime,
+        .description = "Description \xce\xa9",
+        .creation_date = "D:20010203040506Z",
+        .modification_date = "D:20240229102030Z",
+        .af_relationship = "Data",
+    }) catch |failure| {
+        try std.testing.expectEqual(before_file, document.imports.items.len);
+        return failure;
+    };
+    @memset(&input, 0);
+    @memset(&legacy, 0);
+    @memset(&mime, 0);
+    try document.attachFile(&.{}, "empty.bin", "empty.bin", .{});
+    try document.addDocumentJavaScript("start", "console.println('Second');");
+    _ = try document.createFormField(.Text, "preserved");
+    const bytes = try document.save(allocator);
+    defer allocator.free(bytes);
+    var restored = try Document.load(allocator, bytes);
+    defer restored.deinit();
+    var arena = std.heap.ArenaAllocator.init(allocator);
+    defer arena.deinit();
+    var snapshot = try restored.baseSnapshot(arena.allocator());
+    const catalog = try snapshot.dereference(snapshot.trailer.get("Root").?);
+    const names = try forms.resolveKey(&snapshot, catalog, "Names");
+    const files = try forms.resolveKey(&snapshot, try forms.resolveKey(&snapshot, names, "EmbeddedFiles"), "Names");
+    try std.testing.expectEqual(@as(usize, 4), files.array.len);
+    const spec = try snapshot.dereference(files.array[1]);
+    try std.testing.expectEqualStrings("file.bin", (try forms.resolveKey(&snapshot, spec, "F")).string);
+    const stream = try forms.resolveKey(&snapshot, try forms.resolveKey(&snapshot, spec, "EF"), "F");
+    try std.testing.expectEqualStrings("text/plain", stream.get("Subtype").?.name);
+    try std.testing.expectEqualSlices(u8, &.{ 0, 1, 2, 255 }, try @import("filters.zig").decode(arena.allocator(), stream));
+    const params = try forms.resolveKey(&snapshot, stream, "Params");
+    try std.testing.expectEqualStrings("D:20010203040506Z", (try forms.resolveKey(&snapshot, params, "CreationDate")).string);
+    try std.testing.expectEqual(@as(usize, 2), (try forms.resolveKey(&snapshot, catalog, "AF")).array.len);
+    const scripts = try forms.resolveKey(&snapshot, try forms.resolveKey(&snapshot, names, "JavaScript"), "Names");
+    try std.testing.expectEqual(@as(usize, 4), scripts.array.len);
+    const action = try snapshot.dereference(scripts.array[1]);
+    try std.testing.expectEqualStrings("console.println('Hello');", try decodeText(arena.allocator(), (try forms.resolveKey(&snapshot, action, "JS")).string));
+    try std.testing.expectEqual(@as(usize, 1), (try restored.formFields(arena.allocator())).len);
+}
+
+fn exerciseMetadata(allocator: Allocator) !void {
+    exerciseMetadataDocument(allocator) catch |failure| return if (failure == error.WriteFailed) error.OutOfMemory else failure;
+}
+
+fn exerciseMetadataDocument(allocator: Allocator) !void {
+    var document = Document.init(allocator);
+    defer document.deinit();
+    _ = try document.insertPage(0, 300, 400);
+    var arena = std.heap.ArenaAllocator.init(allocator);
+    defer arena.deinit();
+    try std.testing.expect((try document.getMetadata(0, arena.allocator())) == null);
+    var title = [_]u8{ 'T', 'e', 's', 't' };
+    const before_title = document.imports.items.len;
+    document.setMetadata(0, &title) catch |failure| {
+        try std.testing.expectEqual(before_title, document.imports.items.len);
+        return failure;
+    };
+    @memset(&title, 0);
+    try std.testing.expectEqualStrings("Test", (try document.getMetadata(0, arena.allocator())).?);
+    try document.setMetadata(1, "\xce\xa9\xf0\x9f\x93\x84");
+    try document.setMetadata(6, "D:20010203040506Z");
+    try document.setMetadata(7, "D:20240229102030Z");
+    const before_language = document.imports.items.len;
+    document.setLanguage("vi-VN") catch |failure| {
+        try std.testing.expectEqual(before_language, document.imports.items.len);
+        return failure;
+    };
+    const before_title_bar = document.imports.items.len;
+    document.displayDocumentTitle() catch |failure| {
+        try std.testing.expectEqual(before_title_bar, document.imports.items.len);
+        return failure;
+    };
+    _ = try document.createFormField(.Text, "preserved");
+    const bytes = try document.save(allocator);
+    defer allocator.free(bytes);
+    var restored = try Document.load(allocator, bytes);
+    defer restored.deinit();
+    try std.testing.expectEqualStrings("Test", (try restored.getMetadata(0, arena.allocator())).?);
+    try std.testing.expectEqualStrings("\xce\xa9\xf0\x9f\x93\x84", (try restored.getMetadata(1, arena.allocator())).?);
+    try std.testing.expectEqualStrings("D:20010203040506Z", (try restored.getMetadata(6, arena.allocator())).?);
+    var snapshot = try restored.baseSnapshot(arena.allocator());
+    const catalog = try snapshot.dereference(snapshot.trailer.get("Root").?);
+    try std.testing.expectEqualStrings("vi-VN", (try forms.resolveKey(&snapshot, catalog, "Lang")).string);
+    const preferences = try forms.resolveKey(&snapshot, catalog, "ViewerPreferences");
+    try std.testing.expect((try forms.resolveKey(&snapshot, preferences, "DisplayDocTitle")).boolean);
+    try std.testing.expectEqual(@as(usize, 1), (try restored.formFields(arena.allocator())).len);
+}
+
+fn exerciseFormLifecycle(allocator: Allocator) !void {
+    exerciseFormLifecycleDocument(allocator) catch |failure| return if (failure == error.WriteFailed) error.OutOfMemory else failure;
+}
+
+fn exerciseFormLifecycleDocument(allocator: Allocator) !void {
+    var document = Document.init(allocator);
+    defer document.deinit();
+    const first = try document.insertPage(0, 300, 400);
+    const second = try document.insertPage(1, 300, 400);
+    try document.drawText(first, "Existing", .{});
+    const text = try document.createFormField(.Text, "group.text");
+    const layout: text_appearance.Layout = .{ .font = 4, .font_name = "Helvetica", .font_size = 12, .lines = &.{.{ .encoded = "54657874", .x = 2, .y = 10 }} };
+    try document.editForm(.{ .action = .text, .reference = text, .text = "Text" });
+    try document.addTextWidget(text, first, .{}, layout);
+    const checkbox = try document.createFormField(.CheckBox, "group.box");
+    try document.addCheckBoxWidget(checkbox, first, .{});
+    try document.addCheckBoxWidget(checkbox, second, .{});
+    try document.editForm(.{ .action = .checked, .reference = checkbox, .checked = true });
+    const removed = try document.createFormField(.Text, "removed.child");
+    try document.addTextWidget(removed, first, .{}, layout);
+    try document.scaleAnnotations(first, 1.25, 0.75);
+    const before_remove = document.imports.items.len;
+    document.removeFormField(removed) catch |failure| {
+        try std.testing.expectEqual(before_remove, document.imports.items.len);
+        try std.testing.expectEqual(@as(usize, 1), document.annotation_transforms.items.len);
+        return failure;
+    };
+    _ = try document.createFormField(.Text, "removed.child");
+    try document.scaleAnnotations(first, 0.5, 2);
+    try document.scaleAnnotations(second, 2, 0.5);
+    const before_flatten = document.imports.items.len;
+    const previous_length = document.pages.items[0].contents.items.len;
+    document.flattenForm() catch |failure| {
+        try std.testing.expectEqual(before_flatten, document.imports.items.len);
+        try std.testing.expectEqual(previous_length, document.pages.items[0].contents.items.len);
+        try std.testing.expectEqual(@as(usize, 0), document.pages.items[1].contents.items.len);
+        try std.testing.expect(document.pages.items[0].form_xobjects == null);
+        try std.testing.expect(document.pages.items[1].form_xobjects == null);
+        try std.testing.expectEqual(@as(usize, 2), document.annotation_transforms.items.len);
+        return failure;
+    };
+    try std.testing.expectEqual(@as(usize, 2), document.pages.items[0].form_xobjects.?.dictionary.len);
+    try std.testing.expectEqual(@as(usize, 1), document.pages.items[1].form_xobjects.?.dictionary.len);
+    var arena = std.heap.ArenaAllocator.init(allocator);
+    defer arena.deinit();
+    try std.testing.expectEqual(@as(usize, 0), (try document.formFields(arena.allocator())).len);
+    _ = try document.createFormField(.Text, "new");
+    const bytes = try document.save(allocator);
+    defer allocator.free(bytes);
+    var restored = try Document.load(allocator, bytes);
+    defer restored.deinit();
+    const fields = try restored.formFields(arena.allocator());
+    try std.testing.expectEqual(@as(usize, 1), fields.len);
+    try std.testing.expectEqualStrings("new", fields[0].name);
+    try std.testing.expect(restored.source.?.entries.get(text.id) == null);
+    try std.testing.expect(restored.source.?.entries.get(removed.id) == null);
+}
+
+fn exercisePushButtons(allocator: Allocator) !void {
+    exercisePushButtonDocument(allocator) catch |failure| return if (failure == error.WriteFailed) error.OutOfMemory else failure;
+}
+
+fn exercisePushButtonDocument(allocator: Allocator) !void {
+    var document = Document.init(allocator);
+    defer document.deinit();
+    const page = try document.insertPage(0, 300, 400);
+    const field = try document.createFormField(.Button, "button");
+    const options: checkbox_appearance.Options = .{ .width = 100, .height = 50, .border_width = 2, .caption = "Text" };
+    const dimensions = try document.newTextWidgetInfo(field, options);
+    try std.testing.expectEqual(@as(f64, 102), dimensions.width);
+    const normal: text_appearance.Layout = .{ .font = 4, .font_name = "Helvetica", .font_size = 12, .lines = &.{.{ .encoded = "54657874", .x = 2, .y = 10 }} };
+    const down: text_appearance.Layout = .{ .font = 4, .font_name = "Helvetica", .font_size = 9, .lines = normal.lines };
+    const layout: text_appearance.ButtonLayout = .{ .normal = normal, .down = down };
+    try document.scaleAnnotations(page, 2, 2);
+    document.addPushButtonWidget(field, page, options, layout) catch |failure| {
+        try std.testing.expectEqual(@as(usize, 1), document.imports.items.len);
+        try std.testing.expect(document.pages.items[0].reference == null);
+        try std.testing.expect(document.pages.items[0].form_annots == null);
+        try std.testing.expectEqual(@as(usize, 1), document.annotation_transforms.items.len);
+        return failure;
+    };
+    var arena = std.heap.ArenaAllocator.init(allocator);
+    defer arena.deinit();
+    const captions = try document.buttonCaptions(field, arena.allocator());
+    try std.testing.expectEqualStrings("Text", captions[0].normal);
+    try std.testing.expectEqualStrings("Text", captions[0].down);
+    try document.editForm(.{ .action = .font_size, .reference = field, .number = 10 });
+    try document.scaleAnnotations(page, 1.25, 0.75);
+    document.updatePushButtonAppearances(field, &.{layout}) catch |failure| {
+        try std.testing.expectEqual(@as(usize, 3), document.imports.items.len);
+        try std.testing.expectEqual(@as(usize, 1), document.annotation_transforms.items.len);
+        return failure;
+    };
+    const image = try document.embedImage("\x89\x50\x4e\x47\x0d\x0a\x1a\x0a\x00\x00\x00\x0d\x49\x48\x44\x52\x00\x00\x00\x02\x00\x00\x00\x01\x08\x06\x00\x00\x00\xf4\x22\x7f\x8a\x00\x00\x00\x11\x49\x44\x41\x54\x78\x9c\x63\xf8\xcf\xc0\xd0\xc0\xf0\x9f\xe1\x3f\x00\x0e\x7d\x03\x7e\xea\xf6\x93\xc0\x00\x00\x00\x00\x49\x45\x4e\x44\xae\x42\x60\x82", false);
+    try document.scaleAnnotations(page, 0.5, 2);
+    const before = document.imports.items.len;
+    document.setFieldImage(field, image.id, 1) catch |failure| {
+        try std.testing.expectEqual(before, document.imports.items.len);
+        try std.testing.expectEqual(@as(usize, 1), document.annotation_transforms.items.len);
+        return failure;
+    };
+    const text = try document.createFormField(.Text, "text");
+    try document.editForm(.{ .action = .text, .reference = text, .text = "Value" });
+    try document.addTextWidget(text, page, .{}, normal);
+    try document.setFieldImage(text, image.id, 2);
+    const bytes = try document.save(allocator);
+    defer allocator.free(bytes);
+    var restored = try Document.load(allocator, bytes);
+    defer restored.deinit();
+    const fields = try restored.formFields(arena.allocator());
+    try std.testing.expectEqual(forms.Kind.Button, fields[0].kind);
+    try std.testing.expect(!fields[0].needs_appearance);
+    try std.testing.expectEqualStrings("Value", fields[1].text.?);
+    try std.testing.expect(!fields[1].needs_appearance);
+}
+
+fn exerciseRadioFields(allocator: Allocator) !void {
+    exerciseRadioDocument(allocator) catch |failure| return if (failure == error.WriteFailed) error.OutOfMemory else failure;
+}
+
+fn exerciseRadioDocument(allocator: Allocator) !void {
+    var document = Document.init(allocator);
+    defer document.deinit();
+    const page = try document.insertPage(0, 300, 400);
+    const field = try document.createFormField(.RadioGroup, "radio");
+    try document.editForm(.{ .action = .flags, .reference = field, .set = 1 << 25 });
+    for ([_][]const u8{ "same", "same", "\xce\xa9\xf0\x9f\x93\x84" }) |option| {
+        try document.scaleAnnotations(page, 1.25, 0.75);
+        const before = document.imports.items.len;
+        const old_reference = document.pages.items[0].reference;
+        const old_annots = document.pages.items[0].form_annots;
+        document.addRadioWidget(field, page, .{ .width = 30, .height = 40, .rotate = 90 }, option) catch |failure| {
+            try std.testing.expectEqual(before, document.imports.items.len);
+            try std.testing.expectEqual(old_reference, document.pages.items[0].reference);
+            try std.testing.expectEqual(old_annots != null, document.pages.items[0].form_annots != null);
+            try std.testing.expectEqual(@as(usize, 1), document.annotation_transforms.items.len);
+            return failure;
+        };
+    }
+    const edits = [_]forms.Edit{
+        .{ .action = .radio_select, .reference = field, .text = "\xce\xa9\xf0\x9f\x93\x84" },
+        .{ .action = .radio_clear, .reference = field },
+        .{ .action = .radio_select, .reference = field, .text = "same" },
+    };
+    for (edits) |edit| {
+        const before = document.imports.items.len;
+        document.editForm(edit) catch |failure| {
+            try std.testing.expectEqual(before, document.imports.items.len);
+            return failure;
+        };
+    }
+    try document.scaleAnnotations(page, 0.5, 2);
+    const before = document.imports.items.len;
+    document.updateRadioAppearances(field) catch |failure| {
+        try std.testing.expectEqual(before, document.imports.items.len);
+        try std.testing.expectEqual(@as(usize, 1), document.annotation_transforms.items.len);
+        return failure;
+    };
+    const bytes = try document.save(allocator);
+    defer allocator.free(bytes);
+    var restored = try Document.load(allocator, bytes);
+    defer restored.deinit();
+    var arena = std.heap.ArenaAllocator.init(allocator);
+    defer arena.deinit();
+    const fields = try restored.formFields(arena.allocator());
+    try std.testing.expectEqual(@as(usize, 3), fields[0].options.len);
+    try std.testing.expectEqualStrings("\xce\xa9\xf0\x9f\x93\x84", fields[0].options[2]);
+    try std.testing.expectEqualStrings("same", fields[0].selected[0]);
+    try std.testing.expect(!fields[0].needs_appearance);
+}
+
+fn exerciseChoiceFields(allocator: Allocator) !void {
+    exerciseChoiceDocument(allocator) catch |failure| return if (failure == error.WriteFailed) error.OutOfMemory else failure;
+}
+
+fn exerciseChoiceDocument(allocator: Allocator) !void {
+    var document = Document.init(allocator);
+    defer document.deinit();
+    const page = try document.insertPage(0, 300, 400);
+    const field = try document.createFormField(.OptionList, "list");
+    const edits = [_]forms.Edit{
+        .{ .action = .choice_options, .reference = field, .strings = &.{ "one", "two", "\xce\xa9" } },
+        .{ .action = .choice_add, .reference = field, .strings = &.{"extra"} },
+        .{ .action = .choice_select, .reference = field, .strings = &.{ "two", "one" } },
+        .{ .action = .choice_select, .reference = field, .strings = &.{"extra"}, .merge = true },
+        .{ .action = .choice_clear, .reference = field },
+        .{ .action = .choice_select, .reference = field, .strings = &.{ "one", "two" } },
+    };
+    for (edits) |edit| {
+        const before = document.imports.items.len;
+        document.editForm(edit) catch |failure| {
+            try std.testing.expectEqual(before, document.imports.items.len);
+            return failure;
+        };
+    }
+    const layout: text_appearance.Layout = .{
+        .font = 4,
+        .font_name = "Helvetica",
+        .font_size = 12,
+        .line_height = 14,
+        .lines = &.{.{ .encoded = "6F6E65", .x = 2, .y = 30, .height = 12, .selected = true }},
+    };
+    try document.addTextWidget(field, page, .{}, layout);
+    try document.editForm(.{ .action = .font_size, .reference = field, .number = 10 });
+    try document.scaleAnnotations(page, 2, 0.5);
+    const before = document.imports.items.len;
+    document.updateTextAppearances(field, &.{layout}) catch |failure| {
+        try std.testing.expectEqual(before, document.imports.items.len);
+        try std.testing.expectEqual(@as(usize, 1), document.annotation_transforms.items.len);
+        return failure;
+    };
+    const bytes = try document.save(allocator);
+    defer allocator.free(bytes);
+    var restored = try Document.load(allocator, bytes);
+    defer restored.deinit();
+    var arena = std.heap.ArenaAllocator.init(allocator);
+    defer arena.deinit();
+    const fields = try restored.formFields(arena.allocator());
+    try std.testing.expectEqual(@as(usize, 4), fields[0].options.len);
+    try std.testing.expectEqualStrings("\xce\xa9", fields[0].options[2]);
+    try std.testing.expectEqual(@as(usize, 2), fields[0].selected.len);
+    try std.testing.expectEqualStrings("one", fields[0].selected[0]);
+    try std.testing.expectEqualStrings("two", fields[0].selected[1]);
+    try std.testing.expect(!fields[0].needs_appearance);
+}
+
+fn exerciseTextWidgets(allocator: Allocator) !void {
+    exerciseTextWidgetDocument(allocator) catch |failure| return if (failure == error.WriteFailed) error.OutOfMemory else failure;
+}
+
+fn exerciseTextWidgetDocument(allocator: Allocator) !void {
+    var document = Document.init(allocator);
+    defer document.deinit();
+    const page = try document.insertPage(0, 300, 400);
+    const field = try document.createFormField(.Text, "text");
+    try document.editForm(.{ .action = .text, .reference = field, .text = "Text" });
+    const dimensions = try document.newTextWidgetInfo(field, .{});
+    try std.testing.expectEqual(@as(f64, 51), dimensions.width);
+    const layout: text_appearance.Layout = .{ .font = 4, .font_name = "Helvetica", .font_size = 12, .lines = &.{.{ .encoded = "54657874", .x = 2, .y = 5 }} };
+    try document.scaleAnnotations(page, 2, 2);
+    document.addTextWidget(field, page, .{}, layout) catch |failure| {
+        try std.testing.expectEqual(@as(usize, 2), document.imports.items.len);
+        try std.testing.expectEqual(@as(usize, 1), document.annotation_transforms.items.len);
+        try std.testing.expect(document.pages.items[0].reference == null);
+        try std.testing.expect(document.pages.items[0].form_annots == null);
+        return failure;
+    };
+    try document.editForm(.{ .action = .font_size, .reference = field, .number = 10 });
+    try document.scaleAnnotations(page, 1.5, 0.5);
+    const infos = try document.textWidgetInfos(field, allocator);
+    defer allocator.free(infos);
+    try std.testing.expectEqual(@as(f64, 76.5), infos[0].width);
+    document.updateTextAppearances(field, &.{layout}) catch |failure| {
+        try std.testing.expectEqual(@as(usize, 4), document.imports.items.len);
+        try std.testing.expectEqual(@as(usize, 1), document.annotation_transforms.items.len);
+        return failure;
+    };
+    try std.testing.expectEqual(@as(usize, 0), document.annotation_transforms.items.len);
+    const output = try document.save(allocator);
+    defer allocator.free(output);
+    var restored = try Document.load(allocator, output);
+    defer restored.deinit();
+    var arena = std.heap.ArenaAllocator.init(allocator);
+    defer arena.deinit();
+    const fields = try restored.formFields(arena.allocator());
+    try std.testing.expectEqualStrings("Text", fields[0].text.?);
+    try std.testing.expectEqual(@as(u32, 1), fields[0].widget_count);
+    try std.testing.expect(!fields[0].needs_appearance);
+}
+
+test "checkbox insertion does not retain compression workspace buffers" {
+    var tracking = std.testing.FailingAllocator.init(std.testing.allocator, .{ .resize_fail_index = 0 });
+    var document = Document.init(tracking.allocator());
+    defer document.deinit();
+    const page = try document.insertPage(0, 300, 400);
+    const field = try document.createFormField(.CheckBox, "box");
+    const before = tracking.allocated_bytes - tracking.freed_bytes;
+    try document.addCheckBoxWidget(field, page, .{});
+    const retained = tracking.allocated_bytes - tracking.freed_bytes - before;
+    try std.testing.expect(retained < 256 * 1024);
+}
+
+fn exerciseCheckBoxCreation(allocator: Allocator) !void {
+    exerciseCheckBoxDocument(allocator) catch |failure| return if (failure == error.WriteFailed) error.OutOfMemory else failure;
+}
+
+fn exerciseCheckBoxDocument(allocator: Allocator) !void {
+    var document = Document.init(allocator);
+    defer document.deinit();
+    const page_id = try document.insertPage(0, 300, 400);
+    const checkbox = document.createFormField(.CheckBox, "section.approve") catch |failure| {
+        try std.testing.expectEqual(@as(usize, 0), document.imports.items.len);
+        return failure;
+    };
+    const text = try document.createFormField(.Text, "section.name");
+    try document.editForm(.{ .action = .text, .reference = text, .text = "Native" });
+    try document.scaleAnnotations(page_id, 2, 2);
+    document.addCheckBoxWidget(checkbox, page_id, .{ .x = 30, .y = 50, .width = 25, .height = 35, .rotate = 90 }) catch |failure| {
+        try std.testing.expectEqual(@as(usize, 3), document.imports.items.len);
+        try std.testing.expectEqual(@as(usize, 1), document.annotation_transforms.items.len);
+        try std.testing.expect(document.pages.items[0].reference == null);
+        try std.testing.expect(document.pages.items[0].form_annots == null);
+        return failure;
+    };
+    try document.editForm(.{ .action = .checked, .reference = checkbox, .checked = true });
+    try document.scaleAnnotations(page_id, 1.5, 0.5);
+    document.updateCheckBoxAppearances(checkbox) catch |failure| {
+        try std.testing.expectEqual(@as(usize, 5), document.imports.items.len);
+        try std.testing.expectEqual(@as(usize, 1), document.annotation_transforms.items.len);
+        return failure;
+    };
+    try std.testing.expectEqual(@as(usize, 0), document.annotation_transforms.items.len);
+    var arena = std.heap.ArenaAllocator.init(allocator);
+    defer arena.deinit();
+    const fields = try document.formFields(arena.allocator());
+    try std.testing.expect(fields[0].checked);
+    try std.testing.expect(!fields[0].needs_appearance);
+    const bytes = try document.save(allocator);
+    defer allocator.free(bytes);
+    var restored = try Document.load(allocator, bytes);
+    defer restored.deinit();
+    const restored_fields = try restored.formFields(arena.allocator());
+    try std.testing.expectEqual(@as(usize, 2), restored_fields.len);
+    try std.testing.expect(restored_fields[0].checked);
+    try std.testing.expectEqual(@as(u32, 1), restored_fields[0].widget_count);
+}
+
+fn exerciseForms(allocator: Allocator, fixture: []const u8) !void {
+    exerciseFormDocument(allocator, fixture) catch |failure| return if (failure == error.WriteFailed) error.OutOfMemory else failure;
+}
+
+fn exerciseFormDocument(allocator: Allocator, fixture: []const u8) !void {
+    var document = try Document.load(allocator, fixture);
+    defer document.deinit();
+    var arena = std.heap.ArenaAllocator.init(allocator);
+    defer arena.deinit();
+    const fields = try document.formFields(arena.allocator());
+    try std.testing.expectEqual(@as(usize, 2), fields.len);
+    try std.testing.expectEqualStrings("person.name", fields[0].name);
+    try std.testing.expectEqual(@as(u32, 3), fields[0].flags);
+    document.editForm(.{ .action = .text, .reference = fields[0].reference, .text = "\xce\xa9\xf0\x9f\x93\x84" }) catch |failure| {
+        try std.testing.expectEqual(@as(usize, 0), document.imports.items.len);
+        return failure;
+    };
+    document.editForm(.{ .action = .max_length, .reference = fields[0].reference, .number = 3 }) catch |failure| {
+        try std.testing.expectEqual(@as(usize, 1), document.imports.items.len);
+        return failure;
+    };
+    document.editForm(.{ .action = .checked, .reference = fields[1].reference, .checked = true }) catch |failure| {
+        try std.testing.expectEqual(@as(usize, 2), document.imports.items.len);
+        return failure;
+    };
+    const updated = try document.formFields(arena.allocator());
+    try std.testing.expectEqualStrings("\xce\xa9\xf0\x9f\x93\x84", updated[0].text.?);
+    try std.testing.expect(updated[1].checked);
+    const output = try document.save(allocator);
+    defer allocator.free(output);
+    var restored = try Document.load(allocator, output);
+    defer restored.deinit();
+    const values = try restored.formFields(arena.allocator());
+    try std.testing.expectEqualStrings(updated[0].text.?, values[0].text.?);
+    try std.testing.expect(values[1].checked);
+}
+
+fn exerciseFontAliases(allocator: Allocator) !void {
+    exerciseFontAliasDocument(allocator) catch |failure| return if (failure == error.WriteFailed) error.OutOfMemory else failure;
+}
+
+fn exerciseFontAliasDocument(allocator: Allocator) !void {
+    var document = Document.init(allocator);
+    defer document.deinit();
+    const page = try document.insertPage(0, 300, 400);
+    var name = [_]u8{ 'A', 'l', 'i', 'a', 's' };
+    const id = document.embedStandardFont(4, &name) catch |failure| {
+        try std.testing.expectEqual(@as(usize, 0), document.aliases.items.len);
+        return failure;
+    };
+    @memset(&name, 0);
+    try std.testing.expectEqualStrings("Alias", document.aliases.items[0].name);
+    document.drawText(page, "Alias AV", .{ .font = id, .opacity = 0.5 }) catch |failure| {
+        try std.testing.expectEqual(@as(usize, 0), document.pages.items[0].contents.items.len);
+        try std.testing.expectEqual(@as(usize, 0), document.pages.items[0].states.items.len);
+        return failure;
+    };
+    const custom = try document.embedCustomFont("font", test_custom_info, &test_custom_glyphs);
+    try document.drawGlyphLines(page, &.{&.{1}}, .{ .font = custom });
+    const output = try document.save(allocator);
+    defer allocator.free(output);
+    var loaded = try Document.load(allocator, output);
+    defer loaded.deinit();
+    const symbol = try loaded.embedStandardFont(12, "Symbol Alias");
+    try loaded.drawText(0, "\xce\xb1", .{ .font = symbol });
+    const rewritten = try loaded.save(allocator);
+    defer allocator.free(rewritten);
+    try std.testing.expectEqual(@as(usize, 1), loaded.pages.items.len);
+}
+
+fn exerciseCustomFonts(allocator: Allocator) !void {
+    exerciseCustomFontDocument(allocator) catch |failure| return if (failure == error.WriteFailed) error.OutOfMemory else failure;
+}
+
+fn exerciseCustomFontDocument(allocator: Allocator) !void {
+    var document = Document.init(allocator);
+    defer document.deinit();
+    const page = try document.insertPage(0, 300, 400);
+    const id = document.embedCustomFont("font", test_custom_info, &test_custom_glyphs) catch |failure| {
+        try std.testing.expectEqual(@as(usize, 0), document.custom.items.len);
+        return failure;
+    };
+    document.updateCustomFont(id, "replacement", &test_custom_glyphs) catch |failure| {
+        try std.testing.expectEqualStrings("font", (try document.customFont(id)).data);
+        return failure;
+    };
+    document.drawGlyphLines(page, &.{ &.{ 1, 3, 4 }, &.{1} }, .{ .font = id, .opacity = 0.5, .rotate = 0.2 }) catch |failure| {
+        try std.testing.expectEqual(@as(usize, 0), document.pages.items[0].contents.items.len);
+        try std.testing.expectEqual(@as(usize, 0), document.pages.items[0].states.items.len);
+        return failure;
+    };
+    const saved = try document.save(allocator);
+    defer allocator.free(saved);
+    var loaded = try Document.load(allocator, saved);
+    defer loaded.deinit();
+    try std.testing.expectEqual(@as(usize, 1), loaded.pages.items.len);
+}
+
+test "embedded pages stage imports and freezing atomically under allocation failure" {
+    var donor = Document.init(std.testing.allocator);
+    defer donor.deinit();
+    const id = try donor.insertPage(0, 200, 150);
+    try donor.drawText(id, "Embedded allocation test", .{});
+    try checkAllocationFailures(exerciseEmbedding, .{&donor});
+}
+
+fn exerciseEmbedding(allocator: Allocator, donor: *Document) !void {
+    exerciseEmbeddedDocument(allocator, donor) catch |failure| return if (failure == error.WriteFailed) error.OutOfMemory else failure;
+}
+
+fn exerciseEmbeddedDocument(allocator: Allocator, donor: *Document) !void {
+    var document = Document.init(allocator);
+    defer document.deinit();
+    const page = try document.insertPage(0, 300, 400);
+    const embedded = document.embedPages(donor, &.{ .{ .page = 0 }, .{ .page = 0, .bounding_box = .{ .left = 10, .bottom = 20, .right = 100, .top = 120 } } }, allocator) catch |failure| {
+        try std.testing.expectEqual(@as(usize, 0), document.imports.items.len);
+        try std.testing.expectEqual(@as(usize, 0), document.embedded.items.len);
+        return failure;
+    };
+    defer allocator.free(embedded);
+    document.drawPage(page, embedded[0].id, .{ .width = 0.5, .height = 0.5, .opacity = 0.7, .rotate = 0.2 }) catch |failure| {
+        try std.testing.expectEqual(@as(usize, 0), document.pages.items[0].embedded_ids.items.len);
+        try std.testing.expectEqual(@as(usize, 0), document.pages.items[0].states.items.len);
+        try std.testing.expectEqual(@as(usize, 0), document.pages.items[0].contents.items.len);
+        return failure;
+    };
+    const same_document = try document.embedPages(&document, &.{.{ .page = page }}, allocator);
+    defer allocator.free(same_document);
+    document.freezeEmbedded(null) catch |failure| {
+        try std.testing.expectEqual(@as(usize, 2), document.imports.items.len);
+        for (document.embedded.items) |definition| try std.testing.expect(definition.frozen == null);
+        return failure;
+    };
+    try document.drawPage(page, same_document[0].id, .{});
+    const output = try document.save(allocator);
+    defer allocator.free(output);
+    var loaded = try Document.load(allocator, output);
+    defer loaded.deinit();
+    try std.testing.expectEqual(@as(usize, 1), loaded.pages.items.len);
+}
+
+test "embedded imported pages own resources after donor destruction" {
+    var document = Document.init(std.testing.allocator);
+    defer document.deinit();
+    const page = try document.insertPage(0, 300, 400);
+    {
+        var donor = Document.init(std.testing.allocator);
+        defer donor.deinit();
+        const source_page = try donor.insertPage(0, 200, 150);
+        try donor.drawText(source_page, "Owned embedded page", .{});
+        const embedded = try document.embedPages(&donor, &.{.{ .page = source_page }}, std.testing.allocator);
+        defer std.testing.allocator.free(embedded);
+        try document.drawPage(page, embedded[0].id, .{});
+    }
+    try document.freezeEmbedded(null);
+    const bytes = try document.save(std.testing.allocator);
+    defer std.testing.allocator.free(bytes);
+    var loaded = try Document.load(std.testing.allocator, bytes);
+    defer loaded.deinit();
+    try std.testing.expectEqual(@as(usize, 1), loaded.pages.items.len);
+}
+
+fn exerciseImages(allocator: Allocator) !void {
+    const bytes = "\x89\x50\x4e\x47\x0d\x0a\x1a\x0a\x00\x00\x00\x0d\x49\x48\x44\x52\x00\x00\x00\x02\x00\x00\x00\x01\x08\x06\x00\x00\x00\xf4\x22\x7f\x8a\x00\x00\x00\x11\x49\x44\x41\x54\x78\x9c\x63\xf8\xcf\xc0\xd0\xc0\xf0\x9f\xe1\x3f\x00\x0e\x7d\x03\x7e\xea\xf6\x93\xc0\x00\x00\x00\x00\x49\x45\x4e\x44\xae\x42\x60\x82";
+    var document = Document.init(allocator);
+    defer document.deinit();
+    const id = try document.insertPage(0, 300, 400);
+    const image = document.embedImage(bytes, false) catch |failure| {
+        try std.testing.expectEqual(@as(usize, 0), document.images.items.len);
+        return if (failure == error.WriteFailed) error.OutOfMemory else failure;
+    };
+    try std.testing.expectEqual(@as(u32, 2), image.width);
+    try std.testing.expect(document.images.items[0].alpha != null);
+    document.drawImage(id, image.id, .{ .opacity = 0.5, .rotate = 0.2, .width = 100, .height = 50 }) catch |failure| {
+        try std.testing.expectEqual(@as(usize, 0), document.pages.items[0].contents.items.len);
+        try std.testing.expectEqual(@as(usize, 0), document.pages.items[0].states.items.len);
+        try std.testing.expectEqual(@as(usize, 0), document.pages.items[0].image_ids.items.len);
+        return if (failure == error.WriteFailed) error.OutOfMemory else failure;
+    };
+    try std.testing.expectEqual(@as(usize, 1), document.pages.items[0].image_ids.items.len);
+    const output = document.save(allocator) catch |failure| return if (failure == error.WriteFailed) error.OutOfMemory else failure;
+    defer allocator.free(output);
+    var loaded = Document.load(allocator, output) catch |failure| return if (failure == error.WriteFailed) error.OutOfMemory else failure;
+    defer loaded.deinit();
+    try std.testing.expectEqual(@as(usize, 1), loaded.pages.items.len);
+}
+
+fn exerciseContentTransforms(allocator: Allocator) !void {
+    var document = Document.init(allocator);
+    defer document.deinit();
+    const id = try document.insertPage(0, 300, 400);
+    document.transformContent(id, 10, 20, true) catch |failure| {
+        try std.testing.expectEqual(@as(usize, 0), document.pages.items[0].transforms.items.len);
+        return failure;
+    };
+    document.resetPosition(id) catch |failure| {
+        try std.testing.expectEqual(@as(usize, 0), document.pages.items[0].boundaries.items.len);
+        return failure;
+    };
+    document.drawRectangle(id, .{}) catch |failure| return if (failure == error.WriteFailed) error.OutOfMemory else failure;
+    try document.transformContent(id, 2, 3, false);
+    const output = document.save(allocator) catch |failure| return if (failure == error.WriteFailed) error.OutOfMemory else failure;
+    defer allocator.free(output);
+    var loaded = Document.load(allocator, output) catch |failure| return if (failure == error.WriteFailed) error.OutOfMemory else failure;
+    defer loaded.deinit();
+    try std.testing.expectEqual(@as(usize, 1), loaded.pages.items.len);
+}
+
+test "page scaling stages annotation graph changes atomically under allocation failure" {
+    var original = Document.init(std.testing.allocator);
+    defer original.deinit();
+    _ = try original.insertPage(0, 300, 400);
+    const initial = try original.save(std.testing.allocator);
+    defer std.testing.allocator.free(initial);
+    var loaded = try Document.load(std.testing.allocator, initial);
+    defer loaded.deinit();
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const temporary = arena.allocator();
+    var graph = try loaded.baseSnapshot(temporary);
+    const coordinates = [_]parser.Object{ .{ .integer = 1 }, .{ .integer = 2 }, .{ .integer = 3 }, .{ .integer = 4 } };
+    const rectangle = try graph.add(.{ .array = try temporary.dupe(parser.Object, &coordinates) });
+    const annotation = try graph.add(try makeDictionary(temporary, &.{
+        .{ .key = "Type", .value = .{ .name = "Annot" } },
+        .{ .key = "Rect", .value = rectangle },
+    }));
+    const page_reference = loaded.pages.items[0].reference.?;
+    var page_dictionary = try graph.dereference(.{ .reference = page_reference });
+    page_dictionary = try parser.put(temporary, page_dictionary, "Annots", .{ .array = try temporary.dupe(parser.Object, &.{annotation}) });
+    try graph.replace(page_reference, page_dictionary);
+    const fixture = try graph.save(std.testing.allocator);
+    defer std.testing.allocator.free(fixture);
+    try checkAllocationFailures(exercisePageScaling, .{fixture});
+}
+
+fn exercisePageScaling(allocator: Allocator, bytes: []const u8) !void {
+    var document = Document.load(allocator, bytes) catch |failure| return if (failure == error.WriteFailed) error.OutOfMemory else failure;
+    defer document.deinit();
+    try document.setBox(0, 1, .{ .x = 0, .y = 0, .width = 300, .height = 400 });
+    document.scalePage(0, 2, 0.5) catch |failure| {
+        try std.testing.expectEqual(@as(f64, 300), document.pages.items[0].size.width);
+        try std.testing.expectEqual(@as(usize, 0), document.pages.items[0].transforms.items.len);
+        try std.testing.expectEqual(@as(usize, 0), document.annotation_transforms.items.len);
+        return failure;
+    };
+    try document.scaleAnnotations(0, 0.5, 2);
+    const output = document.save(allocator) catch |failure| return if (failure == error.WriteFailed) error.OutOfMemory else failure;
+    defer allocator.free(output);
+    var loaded = Document.load(allocator, output) catch |failure| return if (failure == error.WriteFailed) error.OutOfMemory else failure;
+    defer loaded.deinit();
+    try std.testing.expectEqual(@as(f64, 600), loaded.pages.items[0].size.width);
+    try std.testing.expectEqual(@as(f64, 200), (try loaded.getBox(0, 1)).height);
+}
+
+fn exerciseOperators(allocator: Allocator) !void {
+    var document = Document.init(allocator);
+    defer document.deinit();
+    const id = try document.insertPage(0, 300, 400);
+    try document.pushOperators(id, "q\n");
+    var payload: [512]u8 = undefined;
+    @memset(&payload, ' ');
+    @memcpy(payload[payload.len - 2 ..], "Q\n");
+    document.pushOperators(id, &payload) catch |failure| {
+        try std.testing.expectEqualStrings("q\n", document.pages.items[0].contents.items);
+        return failure;
+    };
+    const bytes = document.save(allocator) catch |failure| return if (failure == error.WriteFailed) error.OutOfMemory else failure;
+    defer allocator.free(bytes);
+    var loaded = Document.load(allocator, bytes) catch |failure| return if (failure == error.WriteFailed) error.OutOfMemory else failure;
+    defer loaded.deinit();
+    try std.testing.expectEqual(@as(usize, 1), loaded.pages.items.len);
+}
+
+fn exerciseSvg(allocator: Allocator) !void {
+    var document = Document.init(allocator);
+    defer document.deinit();
+    const id = try document.insertPage(0, 300, 400);
+    document.drawSvgPath(id, "M0 0 C10 20 30 40 50 20 S70 0 80 20 A30 40 35 1 0 120 60 Z", .{
+        .x = 20,
+        .y = 200,
+        .rotate = 0.2,
+        .border_width = 2,
+        .color = .{ .space = .cmyk, .magenta = 1 },
+        .opacity = 0.5,
+        .border_opacity = 0.3,
+    }, 1.5) catch |failure| {
+        try std.testing.expectEqual(@as(usize, 0), document.pages.items[0].contents.items.len);
+        try std.testing.expectEqual(@as(usize, 0), document.pages.items[0].states.items.len);
+        return if (failure == error.WriteFailed) error.OutOfMemory else failure;
+    };
+    const bytes = document.save(allocator) catch |failure| return if (failure == error.WriteFailed) error.OutOfMemory else failure;
+    defer allocator.free(bytes);
+    var loaded = Document.load(allocator, bytes) catch |failure| return if (failure == error.WriteFailed) error.OutOfMemory else failure;
+    defer loaded.deinit();
+    try std.testing.expectEqual(@as(usize, 1), loaded.pages.items.len);
+}
+
+fn exerciseGraphics(allocator: Allocator) !void {
+    var document = Document.init(allocator);
+    defer document.deinit();
+    const id = try document.insertPage(0, 300, 400);
+    const options = RectangleOptions{
+        .opacity = 0.5,
+        .border_opacity = 0.3,
+        .blend_mode = .Multiply,
+        .rotate = std.math.pi / 4.0,
+        .color = .{ .space = .gray, .gray = 0.5 },
+        .border_color = .{ .space = .cmyk, .cyan = 1 },
+        .border_width = 2,
+        .border_dash_array = &.{ 3, 2 },
+    };
+    document.drawRectangle(id, options) catch |failure| {
+        try std.testing.expectEqual(@as(usize, 0), document.pages.items[0].contents.items.len);
+        try std.testing.expectEqual(@as(usize, 0), document.pages.items[0].states.items.len);
+        return if (failure == error.WriteFailed) error.OutOfMemory else failure;
+    };
+    const previous_length = document.pages.items[0].contents.items.len;
+    document.drawEllipse(id, options) catch |failure| {
+        try std.testing.expectEqual(previous_length, document.pages.items[0].contents.items.len);
+        try std.testing.expectEqual(@as(usize, 1), document.pages.items[0].states.items.len);
+        return if (failure == error.WriteFailed) error.OutOfMemory else failure;
+    };
+    try std.testing.expectEqual(@as(usize, 1), document.pages.items[0].states.items.len);
+    document.drawText(id, "Rotated text", .{ .rotate = std.math.pi / 2.0, .opacity = 0.7 }) catch |failure| return if (failure == error.WriteFailed) error.OutOfMemory else failure;
+    document.drawLine(id, .{ .start = .{ .x = 0, .y = 0 }, .end = .{ .x = 100, .y = 100 }, .opacity = 0.4 }) catch |failure| return if (failure == error.WriteFailed) error.OutOfMemory else failure;
+    const output = document.save(allocator) catch |failure| return if (failure == error.WriteFailed) error.OutOfMemory else failure;
+    defer allocator.free(output);
+    var reopened = Document.load(allocator, output) catch |failure| return if (failure == error.WriteFailed) error.OutOfMemory else failure;
+    defer reopened.deinit();
+    try std.testing.expectEqual(@as(usize, 1), reopened.pages.items.len);
+}
+
+fn exerciseLoad(allocator: Allocator, bytes: []const u8) !void {
+    var document = Document.load(allocator, bytes) catch |failure| return if (failure == error.WriteFailed) error.OutOfMemory else failure;
+    defer document.deinit();
+    document.drawText(0, "Overlay", .{}) catch |failure| return if (failure == error.WriteFailed) error.OutOfMemory else failure;
+    const saved = document.save(allocator) catch |failure| return if (failure == error.WriteFailed) error.OutOfMemory else failure;
+    defer allocator.free(saved);
+    try std.testing.expectEqual(@as(usize, 1), document.pages.items.len);
+}
+
+fn exerciseDocument(allocator: Allocator) !void {
+    var document = Document.init(allocator);
+    defer document.deinit();
+    const page = try document.insertPage(0, 595.28, 841.89);
+    try document.setMetadata(0, "T\xc3\xaan \xf0\x9f\x93\x84");
+    document.drawText(page, "hello", .{}) catch |failure| return if (failure == error.WriteFailed) error.OutOfMemory else failure;
+    document.drawRectangle(page, .{}) catch |failure| return if (failure == error.WriteFailed) error.OutOfMemory else failure;
+    document.drawLine(page, .{ .start = .{ .x = 0, .y = 0 }, .end = .{ .x = 10, .y = 20 } }) catch |failure| return if (failure == error.WriteFailed) error.OutOfMemory else failure;
+    const bytes = document.save(allocator) catch |failure| return if (failure == error.WriteFailed) error.OutOfMemory else failure;
+    defer allocator.free(bytes);
+    try std.testing.expect(std.mem.startsWith(u8, bytes, "%PDF-1.7"));
+}

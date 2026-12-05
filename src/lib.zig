@@ -1,0 +1,536 @@
+const std = @import("std");
+const napi = @import("napi");
+const pdf = @import("pdf.zig");
+const standard_fonts = @import("standard_fonts.zig");
+pub const FileOptions = struct {
+    mime_type: ?napi.Buffer = null,
+    description: ?[]const u8 = null,
+    creation_date: ?[]const u8 = null,
+    modification_date: ?[]const u8 = null,
+    af_relationship: ?[]const u8 = null,
+};
+pub const ContextEdit = struct { reference: @import("parser.zig").Ref, data: ?napi.Buffer = null };
+pub const ContextScalar = struct { kind: pdf.ContextScalarKind, flag: bool, number: f64, reference: @import("parser.zig").Ref, data: napi.Buffer };
+pub const ContextNode = struct { value: ContextScalar, count: usize };
+
+pub fn formatPdfDocumentStructure(allocator: std.mem.Allocator, kind: @import("document_format.zig").Kind, first: []const u16, second: []const u16) ![]u16 {
+    return @import("document_format.zig").format(allocator, kind, first, second);
+}
+
+pub fn encodePdfXrefEntries(allocator: std.mem.Allocator, rows: []const []const i32, sizes: []const []const u32, widths: []const u32) !napi.Buffer {
+    return .{ .data = try @import("xref_stream.zig").encode(allocator, rows, sizes, widths) };
+}
+
+pub fn deflatePdfBytes(allocator: std.mem.Allocator, contents: napi.Buffer) !napi.Buffer {
+    return .{ .data = try @import("filters.zig").compress(allocator, allocator, contents.data) };
+}
+
+pub const HexReaderBlock = struct { data: napi.Buffer, first_digit: i32, eof: bool };
+
+pub fn decodeAsciiHexBlock(allocator: std.mem.Allocator, bytes: napi.Buffer, first_digit: i32) !HexReaderBlock {
+    const result = try @import("reader_blocks.zig").hexBlock(allocator, bytes.data, first_digit);
+    return .{ .data = .{ .data = result.data }, .first_digit = result.first_digit, .eof = result.eof };
+}
+
+pub fn decodeAscii85Group(allocator: std.mem.Allocator, input: napi.Buffer) !napi.Buffer {
+    return .{ .data = try @import("reader_blocks.zig").ascii85Group(allocator, input.data) };
+}
+
+pub fn decodeRunLengthBlock(allocator: std.mem.Allocator, header: napi.Buffer, literal: napi.Buffer) !napi.Buffer {
+    return .{ .data = try @import("reader_blocks.zig").runLengthBlock(allocator, header.data, literal.data) };
+}
+
+pub const LzwReaderBuffers = struct { values: napi.Buffer, lengths: napi.Buffer, previous: napi.Buffer, sequence: napi.Buffer };
+
+pub const FlateReaderTable = struct { codes: napi.Buffer, max_length: u4 };
+
+pub fn buildFlateHuffman(allocator: std.mem.Allocator, lengths: napi.Buffer) !FlateReaderTable {
+    const table = try @import("flate_reader.zig").huffman(allocator, lengths.data);
+    return .{ .codes = .{ .data = std.mem.sliceAsBytes(table.codes) }, .max_length = table.max_length };
+}
+
+pub fn copyFlateMatch(buffer: napi.Buffer, position: u32, distance: u32, length: u32) !void {
+    try @import("flate_reader.zig").copyMatch(buffer.data, position, distance, length);
+}
+
+pub fn stepLzwReader(buffers: LzwReaderBuffers, state: @import("lzw_reader.zig").State, code: ?u16) !@import("lzw_reader.zig").Result {
+    if (buffers.lengths.data.len != 8192 or buffers.previous.data.len != 8192) return error.InvalidLzwReaderArrays;
+    return @import("lzw_reader.zig").step(.{
+        .values = buffers.values.data,
+        .lengths = std.mem.bytesAsSlice(u16, buffers.lengths.data),
+        .previous = std.mem.bytesAsSlice(u16, buffers.previous.data),
+        .sequence = buffers.sequence.data,
+    }, state, code);
+}
+
+pub fn fontWidth(font: u32, text: []const u8, size: f64) !f64 {
+    return standard_fonts.width(font, text, size);
+}
+
+pub fn fontHeight(font: u32, size: f64, descender: bool) !f64 {
+    return standard_fonts.height(font, size, descender);
+}
+
+pub fn fontSizeAtHeight(font: u32, height: f64) !f64 {
+    return standard_fonts.sizeAtHeight(font, height);
+}
+
+pub fn fontCharacterSet(allocator: std.mem.Allocator, font: u32) ![]u32 {
+    return standard_fonts.characterSet(allocator, font);
+}
+
+pub fn encodeFontText(allocator: std.mem.Allocator, font: u32, text: []const u8) ![]const u8 {
+    return standard_fonts.encodeHex(allocator, font, text);
+}
+
+pub fn encodeGlyphs(allocator: std.mem.Allocator, glyphs: []const u32) ![]const u8 {
+    return pdf.custom_fonts.encode(allocator, glyphs);
+}
+
+pub fn cleanFontText(allocator: std.mem.Allocator, text: []const u8) ![]const u8 {
+    return standard_fonts.cleanText(allocator, text);
+}
+
+pub fn cleanTextUnits(allocator: std.mem.Allocator, units: []const u16) ![]u16 {
+    return @import("text_utils.zig").clean(allocator, units);
+}
+
+pub fn formatPdfContainer(allocator: std.mem.Allocator, parts: []const []const u16, dictionary: bool) ![]u16 {
+    return @import("container_format.zig").format(allocator, parts, dictionary);
+}
+
+pub fn formatPdfNumber(allocator: std.mem.Allocator, value: f64) ![]const u8 {
+    if (!std.math.isFinite(value)) return error.NonFiniteNumber;
+    return std.fmt.allocPrint(allocator, "{d}", .{if (value == 0) @as(f64, 0) else value});
+}
+
+pub fn formatPdfName(allocator: std.mem.Allocator, units: []const u16) ![]const u8 {
+    var output: std.Io.Writer.Allocating = .init(allocator);
+    defer output.deinit();
+    try output.writer.writeByte('/');
+    for (units) |unit| {
+        if (unit >= 33 and unit <= 126 and std.mem.indexOfScalar(u8, "()<>[]{}/%#", @intCast(unit)) == null) {
+            try output.writer.writeByte(@intCast(unit));
+        } else try output.writer.print("#{X:0>2}", .{unit});
+    }
+    return allocator.dupe(u8, output.written());
+}
+
+pub fn formatPdfOperator(allocator: std.mem.Allocator, name: []const u8, arguments: []const []const u8) ![]const u8 {
+    if (name.len == 0) return error.InvalidOperatorName;
+    for (name) |byte| if (!std.ascii.isAlphanumeric(byte) and std.mem.indexOfScalar(u8, "*'\"", byte) == null) return error.InvalidOperatorName;
+    var output: std.Io.Writer.Allocating = .init(allocator);
+    defer output.deinit();
+    for (arguments) |argument| {
+        try output.writer.writeAll(argument);
+        try output.writer.writeByte(' ');
+    }
+    try output.writer.writeAll(name);
+    return allocator.dupe(u8, output.written());
+}
+
+pub fn formatPdfText(allocator: std.mem.Allocator, value: []const u8) ![]const u8 {
+    return pdf.textToHex(allocator, value);
+}
+
+pub fn decodePdfText(allocator: std.mem.Allocator, input: napi.Buffer) ![]const u8 {
+    return pdf.decodeText(allocator, input.data);
+}
+
+pub fn decodePdfLiteral(allocator: std.mem.Allocator, input: napi.Buffer) !napi.Buffer {
+    if (input.data.len < 2 or input.data[0] != '(' or input.data[input.data.len - 1] != ')') return error.InvalidLiteralString;
+    const bytes = input.data[1 .. input.data.len - 1];
+    var output: std.Io.Writer.Allocating = .init(allocator);
+    defer output.deinit();
+    var position: usize = 0;
+    while (position < bytes.len) {
+        var byte = bytes[position];
+        position += 1;
+        if (byte == '\\') {
+            if (position == bytes.len) break;
+            byte = bytes[position];
+            position += 1;
+            switch (byte) {
+                10, 13 => continue,
+                'n' => byte = 10,
+                'r' => byte = 13,
+                't' => byte = 9,
+                'b' => byte = 8,
+                'f' => byte = 12,
+                8 => byte = '\\',
+                '0'...'7' => {
+                    var octal: u16 = byte - '0';
+                    var count: usize = 1;
+                    while (count < 3 and position < bytes.len and bytes[position] >= '0' and bytes[position] <= '7') : (count += 1) {
+                        octal = octal * 8 + bytes[position] - '0';
+                        position += 1;
+                    }
+                    byte = @truncate(octal);
+                },
+                else => {},
+            }
+        }
+        try output.writer.writeByte(byte);
+    }
+    return .{ .data = try allocator.dupe(u8, output.written()) };
+}
+
+pub fn rewritePdf(allocator: std.mem.Allocator, input: napi.Buffer) !napi.Buffer {
+    const parser = @import("parser.zig");
+    const source = try parser.Source.load(allocator, input.data);
+    defer source.deinit(allocator);
+    var arena = std.heap.ArenaAllocator.init(allocator);
+    defer arena.deinit();
+    var snapshot = try source.snapshot(arena.allocator());
+    return .{ .data = try snapshot.save(allocator) };
+}
+
+pub const NativeDocument = struct {
+    _document: pdf.Document,
+
+    pub fn init() NativeDocument {
+        return .{ ._document = pdf.Document.init(napi.allocator) };
+    }
+
+    pub fn load(input: napi.Buffer) !NativeDocument {
+        return .{ ._document = try pdf.Document.load(napi.allocator, input.data) };
+    }
+
+    pub fn deinit(self: *NativeDocument) void {
+        self._document.deinit();
+    }
+
+    pub fn insertPage(self: *NativeDocument, index: u32, width: f64, height: f64) !u32 {
+        return self._document.insertPage(index, width, height);
+    }
+
+    pub fn removePage(self: *NativeDocument, index: u32) !void {
+        try self._document.removePage(index);
+    }
+
+    pub fn insertExistingPage(self: *NativeDocument, index: u32, id: u32) !void {
+        try self._document.insertExistingPage(index, id);
+    }
+
+    pub fn copyPages(self: *NativeDocument, allocator: std.mem.Allocator, donor: *NativeDocument, indices: []const u32) ![]u32 {
+        return self._document.copyPages(&donor._document, indices, allocator);
+    }
+
+    pub fn getPageIds(self: *NativeDocument, allocator: std.mem.Allocator) ![]u32 {
+        const ids = try allocator.alloc(u32, self._document.pages.items.len);
+        for (self._document.pages.items, ids) |page, *id| id.* = page.id;
+        return ids;
+    }
+
+    pub fn getSize(self: *NativeDocument, id: u32) !pdf.Size {
+        return self._document.getSize(id);
+    }
+
+    pub fn setSize(self: *NativeDocument, id: u32, width: f64, height: f64) !void {
+        try self._document.setSize(id, width, height);
+    }
+
+    pub fn getBox(self: *NativeDocument, id: u32, kind: u32) !pdf.Box {
+        return self._document.getBox(id, kind);
+    }
+
+    pub fn setBox(self: *NativeDocument, id: u32, kind: u32, box: pdf.Box) !void {
+        try self._document.setBox(id, kind, box);
+    }
+
+    pub fn resetPosition(self: *NativeDocument, id: u32) !void {
+        try self._document.resetPosition(id);
+    }
+
+    pub fn transformContent(self: *NativeDocument, id: u32, horizontal: f64, vertical: f64, translate: bool) !void {
+        try self._document.transformContent(id, horizontal, vertical, translate);
+    }
+
+    pub fn scaleAnnotations(self: *NativeDocument, id: u32, horizontal: f64, vertical: f64) !void {
+        try self._document.scaleAnnotations(id, horizontal, vertical);
+    }
+
+    pub fn scalePage(self: *NativeDocument, id: u32, horizontal: f64, vertical: f64) !void {
+        try self._document.scalePage(id, horizontal, vertical);
+    }
+
+    pub fn setRotation(self: *NativeDocument, id: u32, angle: i32) !void {
+        try self._document.setRotation(id, angle);
+    }
+
+    pub fn getRotation(self: *NativeDocument, id: u32) !i32 {
+        return self._document.getRotation(id);
+    }
+
+    pub fn setMetadata(self: *NativeDocument, field: u32, value: []const u8) !void {
+        try self._document.setMetadata(field, value);
+    }
+
+    pub fn getMetadata(self: *NativeDocument, allocator: std.mem.Allocator, field: u32) !?[]const u8 {
+        return self._document.getMetadata(field, allocator);
+    }
+
+    pub fn hasViewerPreferences(self: *NativeDocument) !bool {
+        return self._document.hasViewerPreferences();
+    }
+
+    pub fn ensureViewerPreferences(self: *NativeDocument) !void {
+        try self._document.ensureViewerPreferences();
+    }
+
+    pub fn getViewerPreference(self: *NativeDocument, allocator: std.mem.Allocator, field: u32) !pdf.viewer_preferences.Value {
+        return self._document.getViewerPreference(allocator, field);
+    }
+
+    pub fn setViewerPreference(self: *NativeDocument, field: u32, value: pdf.viewer_preferences.Value) !void {
+        try self._document.setViewerPreference(field, value);
+    }
+
+    pub fn setLanguage(self: *NativeDocument, value: napi.Buffer) !void {
+        try self._document.setLanguage(value.data);
+    }
+
+    pub fn displayDocumentTitle(self: *NativeDocument) !void {
+        try self._document.displayDocumentTitle();
+    }
+
+    pub fn attachFile(self: *NativeDocument, bytes: napi.Buffer, name: []const u8, legacy: napi.Buffer, options: FileOptions) !void {
+        try self._document.attachFile(bytes.data, name, legacy.data, .{
+            .mime_type = if (options.mime_type) |value| value.data else null,
+            .description = options.description,
+            .creation_date = options.creation_date,
+            .modification_date = options.modification_date,
+            .af_relationship = options.af_relationship,
+        });
+    }
+
+    pub fn addDocumentJavaScript(self: *NativeDocument, name: []const u8, script: []const u8) !void {
+        try self._document.addDocumentJavaScript(name, script);
+    }
+
+    pub fn drawText(self: *NativeDocument, id: u32, text: []const u8, options: pdf.TextOptions) !void {
+        try self._document.drawText(id, text, options);
+    }
+
+    pub fn embedCustomFont(self: *NativeDocument, data: napi.Buffer, info: pdf.custom_fonts.Info, glyphs: []const pdf.custom_fonts.Glyph) !u32 {
+        return self._document.embedCustomFont(data.data, info, glyphs);
+    }
+
+    pub fn contextObjectLimit(self: *NativeDocument) u32 {
+        return self._document.contextObjectLimit();
+    }
+
+    pub fn contextHeaderVersion(self: *NativeDocument) @import("document_format.zig").HeaderVersion {
+        return if (self._document.source) |source| source.header_version else .{};
+    }
+
+    pub fn nextContextReference(self: *NativeDocument) !@import("parser.zig").Ref {
+        return self._document.nextContextReference();
+    }
+
+    pub fn claimContextReference(self: *NativeDocument, reference: @import("parser.zig").Ref) void {
+        self._document.claimContextReference(reference);
+    }
+
+    pub fn contextObjectState(self: *NativeDocument, reference: @import("parser.zig").Ref) !u32 {
+        return self._document.contextObjectState(reference);
+    }
+
+    pub fn contextObjectIsStream(self: *NativeDocument, reference: @import("parser.zig").Ref) bool {
+        return self._document.contextObjectIsStream(reference);
+    }
+
+    pub fn readContextScalar(self: *NativeDocument, allocator: std.mem.Allocator, reference: @import("parser.zig").Ref) !ContextScalar {
+        const value = try self._document.readContextScalar(allocator, reference);
+        return .{ .kind = value.kind, .flag = value.flag, .number = value.number, .reference = value.reference, .data = .{ .data = @constCast(value.data) } };
+    }
+
+    pub fn readContextObject(self: *NativeDocument, allocator: std.mem.Allocator, reference: @import("parser.zig").Ref) ![]ContextNode {
+        const nodes = try self._document.readContextObject(allocator, reference);
+        const result = try allocator.alloc(ContextNode, nodes.len);
+        for (nodes, result) |node, *converted| {
+            const value = node.value;
+            converted.* = .{ .value = .{ .kind = value.kind, .flag = value.flag, .number = value.number, .reference = value.reference, .data = .{ .data = @constCast(value.data) } }, .count = node.count };
+        }
+        return result;
+    }
+
+    pub fn syncContextObjects(self: *NativeDocument, allocator: std.mem.Allocator, edits: []const ContextEdit) !void {
+        const converted = try allocator.alloc(pdf.object_bridge.Edit, edits.len);
+        for (edits, converted) |edit, *value| value.* = .{ .reference = edit.reference, .data = if (edit.data) |data| data.data else null };
+        try self._document.syncContextObjects(converted);
+    }
+
+    pub fn findAnnotationPage(self: *NativeDocument, reference: ?@import("parser.zig").Ref) !?u32 {
+        return self._document.findPageForAnnotationReference(reference);
+    }
+
+    pub fn pageReference(self: *NativeDocument, id: u32) !@import("parser.zig").Ref {
+        return self._document.pageReference(id);
+    }
+
+    pub fn fontReference(self: *NativeDocument, id: u32) !@import("parser.zig").Ref {
+        return self._document.fontReference(id);
+    }
+
+    pub fn imageReference(self: *NativeDocument, id: u32) !@import("parser.zig").Ref {
+        return self._document.imageReference(id);
+    }
+
+    pub fn embeddedPageReference(self: *NativeDocument, id: u32) !@import("parser.zig").Ref {
+        return self._document.embeddedPageReference(id);
+    }
+
+    pub fn embedStandardFont(self: *NativeDocument, standard: u32, name: []const u8) !u32 {
+        return self._document.embedStandardFont(standard, name);
+    }
+
+    pub fn updateCustomFont(self: *NativeDocument, id: u32, data: napi.Buffer, glyphs: []const pdf.custom_fonts.Glyph) !void {
+        try self._document.updateCustomFont(id, data.data, glyphs);
+    }
+
+    pub fn customFontWidth(self: *NativeDocument, id: u32, advances: []const f64, size: f64) !f64 {
+        return (try self._document.customFont(id)).width(advances, size);
+    }
+
+    pub fn customFontHeight(self: *NativeDocument, id: u32, size: f64, descender: bool) !f64 {
+        return (try self._document.customFont(id)).height(size, descender);
+    }
+
+    pub fn customFontSizeAtHeight(self: *NativeDocument, id: u32, height: f64) !f64 {
+        return (try self._document.customFont(id)).sizeAtHeight(height);
+    }
+
+    pub fn drawGlyphLines(self: *NativeDocument, id: u32, lines: []const []const u32, options: pdf.TextOptions) !void {
+        try self._document.drawGlyphLines(id, lines, options);
+    }
+
+    pub fn validateTextOptions(self: *NativeDocument, id: u32, options: pdf.TextOptions) !void {
+        try self._document.validateTextOptions(id, options);
+    }
+
+    pub fn drawRectangle(self: *NativeDocument, id: u32, options: pdf.RectangleOptions) !void {
+        try self._document.drawRectangle(id, options);
+    }
+
+    pub fn drawEllipse(self: *NativeDocument, id: u32, options: pdf.RectangleOptions) !void {
+        try self._document.drawEllipse(id, options);
+    }
+
+    pub fn drawSvgPath(self: *NativeDocument, id: u32, path: []const u8, options: pdf.RectangleOptions, scale: f64) !void {
+        try self._document.drawSvgPath(id, path, options, scale);
+    }
+
+    pub fn drawLine(self: *NativeDocument, id: u32, options: pdf.LineOptions) !void {
+        try self._document.drawLine(id, options);
+    }
+
+    pub fn pushOperators(self: *NativeDocument, id: u32, input: napi.Buffer) !void {
+        try self._document.pushOperators(id, input.data);
+    }
+
+    pub fn embedImage(self: *NativeDocument, input: napi.Buffer, as_jpeg: bool) !pdf.ImageInfo {
+        return self._document.embedImage(input.data, as_jpeg);
+    }
+
+    pub fn drawImage(self: *NativeDocument, id: u32, image: u32, options: pdf.ImageOptions) !void {
+        try self._document.drawImage(id, image, options);
+    }
+
+    pub fn embedPages(self: *NativeDocument, allocator: std.mem.Allocator, donor: *NativeDocument, options: []const pdf.embedded_pages.Options) ![]pdf.embedded_pages.Info {
+        return self._document.embedPages(&donor._document, options, allocator);
+    }
+
+    pub fn embedPage(self: *NativeDocument, id: u32) !void {
+        try self._document.freezeEmbedded(id);
+    }
+
+    pub fn flush(self: *NativeDocument) !void {
+        try self._document.freezeEmbedded(null);
+    }
+
+    pub fn formFields(self: *NativeDocument, allocator: std.mem.Allocator) ![]pdf.forms.Field {
+        return self._document.formFields(allocator);
+    }
+
+    pub fn formHasXFA(self: *NativeDocument) !bool {
+        return self._document.formHasXFA();
+    }
+
+    pub fn editForm(self: *NativeDocument, edit: pdf.forms.Edit) !void {
+        try self._document.editForm(edit);
+    }
+
+    pub fn createFormField(self: *NativeDocument, kind: pdf.forms.Kind, name: []const u8) !@import("parser.zig").Ref {
+        return self._document.createFormField(kind, name);
+    }
+
+    pub fn removeFormField(self: *NativeDocument, field: @import("parser.zig").Ref) !void {
+        try self._document.removeFormField(field);
+    }
+
+    pub fn flattenForm(self: *NativeDocument) !void {
+        try self._document.flattenForm();
+    }
+
+    pub fn addCheckBoxWidget(self: *NativeDocument, field: @import("parser.zig").Ref, page: u32, options: pdf.checkbox_appearance.Options) !void {
+        try self._document.addCheckBoxWidget(field, page, options);
+    }
+
+    pub fn updateCheckBoxAppearances(self: *NativeDocument, field: @import("parser.zig").Ref) !void {
+        try self._document.updateCheckBoxAppearances(field);
+    }
+
+    pub fn addRadioWidget(self: *NativeDocument, field: @import("parser.zig").Ref, page: u32, options: pdf.checkbox_appearance.Options, option: []const u8) !void {
+        try self._document.addRadioWidget(field, page, options, option);
+    }
+
+    pub fn updateRadioAppearances(self: *NativeDocument, field: @import("parser.zig").Ref) !void {
+        try self._document.updateRadioAppearances(field);
+    }
+
+    pub fn addPushButtonWidget(self: *NativeDocument, field: @import("parser.zig").Ref, page: u32, options: pdf.checkbox_appearance.Options, layouts: pdf.text_appearance.ButtonLayout) !void {
+        try self._document.addPushButtonWidget(field, page, options, layouts);
+    }
+
+    pub fn buttonCaptions(self: *NativeDocument, allocator: std.mem.Allocator, field: @import("parser.zig").Ref) ![]pdf.text_appearance.Captions {
+        return self._document.buttonCaptions(field, allocator);
+    }
+
+    pub fn updatePushButtonAppearances(self: *NativeDocument, field: @import("parser.zig").Ref, layouts: []const pdf.text_appearance.ButtonLayout) !void {
+        try self._document.updatePushButtonAppearances(field, layouts);
+    }
+
+    pub fn setFieldImage(self: *NativeDocument, field: @import("parser.zig").Ref, image: u32, alignment: i32) !void {
+        try self._document.setFieldImage(field, image, alignment);
+    }
+
+    pub fn newTextWidgetInfo(self: *NativeDocument, field: @import("parser.zig").Ref, options: pdf.checkbox_appearance.Options) !pdf.text_appearance.Info {
+        return self._document.newTextWidgetInfo(field, options);
+    }
+
+    pub fn textWidgetInfos(self: *NativeDocument, allocator: std.mem.Allocator, field: @import("parser.zig").Ref) ![]pdf.text_appearance.Info {
+        return self._document.textWidgetInfos(field, allocator);
+    }
+
+    pub fn addTextWidget(self: *NativeDocument, field: @import("parser.zig").Ref, page: u32, options: pdf.checkbox_appearance.Options, layout: pdf.text_appearance.Layout) !void {
+        try self._document.addTextWidget(field, page, options, layout);
+    }
+
+    pub fn updateTextAppearances(self: *NativeDocument, field: @import("parser.zig").Ref, layouts: []const pdf.text_appearance.Layout) !void {
+        try self._document.updateTextAppearances(field, layouts);
+    }
+
+    pub fn drawPage(self: *NativeDocument, id: u32, embedded: u32, options: pdf.ImageOptions) !void {
+        try self._document.drawPage(id, embedded, options);
+    }
+
+    pub fn save(self: *NativeDocument, allocator: std.mem.Allocator) !napi.Buffer {
+        try self._document.freezeEmbedded(null);
+        return .{ .data = try self._document.save(allocator) };
+    }
+};
+
+comptime {
+    napi.module(@This());
+}

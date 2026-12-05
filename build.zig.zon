@@ -1,0 +1,10 @@
+.{
+    .name = .bm_pdf,
+    .fingerprint = 0xf783a1646b141110,
+    .version = "0.1.0",
+    .minimum_zig_version = "0.17.0",
+    .dependencies = .{
+        .napi = .{ .path = "reference/napi-zig" },
+    },
+    .paths = .{ "build.zig", "build.zig.zon", "src", "THIRD_PARTY_NOTICES.md" },
+}

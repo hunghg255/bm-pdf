@@ -1,0 +1,436 @@
+const std = @import("std");
+const Allocator = std.mem.Allocator;
+
+pub const Ref = struct { id: u32, generation: u16 = 0 };
+pub const StringFormat = struct { literal: bool, raw: []const u8 };
+pub const StringFormats = struct {
+    own: std.AutoHashMapUnmanaged(usize, StringFormat) = .empty,
+    context: ?*const anyopaque = null,
+    lookup: ?*const fn (*const anyopaque, usize) ?StringFormat = null,
+
+    pub fn get(self: *const StringFormats, key: usize) ?StringFormat {
+        if (self.own.get(key)) |value| return value;
+        if (self.lookup) |function| return function(self.context.?, key);
+        return null;
+    }
+};
+pub const Entry = struct { key: []const u8, value: Object };
+pub const Object = union(enum) {
+    null,
+    boolean: bool,
+    integer: i64,
+    real: f64,
+    name: []const u8,
+    string: []const u8,
+    reference: Ref,
+    array: []Object,
+    dictionary: []Entry,
+    stream: struct { dictionary: []Entry, data: []const u8 },
+
+    pub fn get(self: Object, key: []const u8) ?Object {
+        const entries = switch (self) {
+            .dictionary => |entries| entries,
+            .stream => |stream| stream.dictionary,
+            else => return null,
+        };
+        for (entries) |entry| if (std.mem.eql(u8, entry.key, key)) return entry.value;
+        return null;
+    }
+
+    pub fn number(self: Object) !f64 {
+        return switch (self) {
+            .integer => |value| @floatFromInt(value),
+            .real => |value| value,
+            else => error.ExpectedNumber,
+        };
+    }
+
+    pub fn unsigned(self: Object) !usize {
+        if (self != .integer or self.integer < 0) return error.ExpectedUnsignedInteger;
+        return std.math.cast(usize, self.integer) orelse error.IntegerOverflow;
+    }
+
+    pub fn write(self: Object, writer: *std.Io.Writer) anyerror!void {
+        return self.writeWithStringFormats(writer, null);
+    }
+
+    pub fn writeWithStringFormats(self: Object, writer: *std.Io.Writer, formats: ?*const StringFormats) anyerror!void {
+        switch (self) {
+            .null => try writer.writeAll("null"),
+            .boolean => |value| try writer.writeAll(if (value) "true" else "false"),
+            .integer => |value| try writer.print("{d}", .{value}),
+            .real => |value| try writer.print("{d}", .{value}),
+            .name => |value| try writeName(writer, value),
+            .string => |value| {
+                if (formats) |styles| if (styles.get(@intFromPtr(value.ptr))) |style| {
+                    try writer.writeByte(if (style.literal) '(' else '<');
+                    try writer.writeAll(style.raw);
+                    try writer.writeByte(if (style.literal) ')' else '>');
+                    return;
+                };
+                try writer.writeByte('<');
+                for (value) |byte| try writer.print("{X:0>2}", .{byte});
+                try writer.writeByte('>');
+            },
+            .reference => |reference| try writer.print("{d} {d} R", .{ reference.id, reference.generation }),
+            .array => |values| {
+                try writer.writeByte('[');
+                for (values) |value| {
+                    try value.writeWithStringFormats(writer, formats);
+                    try writer.writeByte(' ');
+                }
+                try writer.writeByte(']');
+            },
+            .dictionary => |entries| try writeDictionary(writer, entries, null, formats),
+            .stream => |stream| {
+                try writeDictionary(writer, stream.dictionary, stream.data.len, formats);
+                try writer.writeAll("\nstream\n");
+                try writer.writeAll(stream.data);
+                try writer.writeAll("\nendstream");
+            },
+        }
+    }
+};
+
+fn writeName(writer: *std.Io.Writer, name: []const u8) !void {
+    try writer.writeByte('/');
+    for (name) |byte| {
+        if (byte < 33 or byte > 126 or std.mem.indexOfScalar(u8, "()<>[]{}/%#", byte) != null) {
+            try writer.print("#{X:0>2}", .{byte});
+        } else try writer.writeByte(byte);
+    }
+}
+
+fn writeDictionary(writer: *std.Io.Writer, entries: []const Entry, length: ?usize, formats: ?*const StringFormats) anyerror!void {
+    try writer.writeAll("<<");
+    for (entries) |entry| {
+        if (length != null and std.mem.eql(u8, entry.key, "Length")) continue;
+        try writer.writeByte(' ');
+        try writeName(writer, entry.key);
+        try writer.writeByte(' ');
+        try entry.value.writeWithStringFormats(writer, formats);
+    }
+    if (length) |value| try writer.print(" /Length {d}", .{value});
+    try writer.writeAll(" >>");
+}
+
+pub fn whitespace(byte: u8) bool {
+    return byte == 0 or byte == 9 or byte == 10 or byte == 12 or byte == 13 or byte == 32;
+}
+
+fn delimiter(byte: u8) bool {
+    return whitespace(byte) or std.mem.indexOfScalar(u8, "()<>[]{}/%", byte) != null;
+}
+
+pub const Parser = struct {
+    allocator: Allocator,
+    data: []const u8,
+    position: usize = 0,
+    string_formats: ?*StringFormats = null,
+
+    fn stringValue(self: *Parser, literal: bool) !Object {
+        const start = self.position + 1;
+        var bytes = if (literal) try self.literalString() else try self.hexString();
+        if (self.string_formats) |formats| {
+            if (bytes.len == 0) bytes = (try self.allocator.alloc(u8, 1))[0..0];
+            try formats.own.put(self.allocator, @intFromPtr(bytes.ptr), .{ .literal = literal, .raw = self.data[start .. self.position - 1] });
+        }
+        return .{ .string = bytes };
+    }
+
+    pub fn skip(self: *Parser) void {
+        while (self.position < self.data.len) {
+            const byte = self.data[self.position];
+            if (whitespace(byte)) {
+                self.position += 1;
+            } else if (byte == '%') {
+                while (self.position < self.data.len and self.data[self.position] != 10 and self.data[self.position] != 13) self.position += 1;
+            } else break;
+        }
+    }
+
+    pub fn keyword(self: *Parser, word: []const u8) bool {
+        self.skip();
+        if (!std.mem.startsWith(u8, self.data[self.position..], word)) return false;
+        const end = self.position + word.len;
+        if (end < self.data.len and !delimiter(self.data[end])) return false;
+        self.position = end;
+        return true;
+    }
+
+    pub fn token(self: *Parser) ![]const u8 {
+        self.skip();
+        const start = self.position;
+        while (self.position < self.data.len and !delimiter(self.data[self.position])) self.position += 1;
+        if (start == self.position) return error.ExpectedToken;
+        return self.data[start..self.position];
+    }
+
+    pub fn readUnsigned(self: *Parser, comptime Integer: type) !Integer {
+        return std.fmt.parseInt(Integer, try self.token(), 10) catch error.InvalidInteger;
+    }
+
+    pub fn value(self: *Parser, depth: usize) anyerror!Object {
+        if (depth >= 128) return error.ObjectNestingTooDeep;
+        self.skip();
+        if (self.position == self.data.len) return error.UnexpectedEndOfPdf;
+        switch (self.data[self.position]) {
+            '/' => return .{ .name = try self.name() },
+            '(' => return self.stringValue(true),
+            '<' => {
+                if (std.mem.startsWith(u8, self.data[self.position..], "<<")) return self.dictionary(depth);
+                return self.stringValue(false);
+            },
+            '[' => {
+                self.position += 1;
+                var values: std.ArrayList(Object) = .empty;
+                errdefer values.deinit(self.allocator);
+                while (true) {
+                    self.skip();
+                    if (self.position == self.data.len) return error.UnterminatedArray;
+                    if (self.data[self.position] == ']') {
+                        self.position += 1;
+                        return .{ .array = try values.toOwnedSlice(self.allocator) };
+                    }
+                    try values.append(self.allocator, try self.value(depth + 1));
+                }
+            },
+            else => {},
+        }
+        if (self.keyword("null")) return .null;
+        if (self.keyword("true")) return .{ .boolean = true };
+        if (self.keyword("false")) return .{ .boolean = false };
+        const numeric = try self.token();
+        var digits: usize = 0;
+        var dots: usize = 0;
+        for (numeric, 0..) |byte, index| {
+            if (byte >= '0' and byte <= '9') digits += 1 else if (byte == '.') dots += 1 else if (index != 0 or (byte != '+' and byte != '-')) return error.InvalidNumber;
+        }
+        if (digits == 0 or dots > 1) return error.InvalidNumber;
+        if (dots == 1) {
+            const real = std.fmt.parseFloat(f64, numeric) catch return error.InvalidNumber;
+            if (!std.math.isFinite(real)) return error.InvalidNumber;
+            return .{ .real = real };
+        }
+        const integer = std.fmt.parseInt(i64, numeric, 10) catch {
+            const real = std.fmt.parseFloat(f64, numeric) catch return error.InvalidNumber;
+            if (!std.math.isFinite(real)) return error.InvalidNumber;
+            return .{ .real = real };
+        };
+        const after_number = self.position;
+        if (integer >= 0 and integer <= std.math.maxInt(u32)) {
+            const generation = self.readUnsigned(u16) catch {
+                self.position = after_number;
+                return .{ .integer = integer };
+            };
+            if (self.keyword("R")) return .{ .reference = .{ .id = @intCast(integer), .generation = generation } };
+        }
+        self.position = after_number;
+        return .{ .integer = integer };
+    }
+
+    fn name(self: *Parser) ![]const u8 {
+        self.position += 1;
+        var result: std.ArrayList(u8) = .empty;
+        errdefer result.deinit(self.allocator);
+        while (self.position < self.data.len and !delimiter(self.data[self.position])) {
+            const byte = self.data[self.position];
+            self.position += 1;
+            if (byte == '#') {
+                if (self.data.len - self.position < 2) return error.InvalidNameEscape;
+                const decoded = std.fmt.parseInt(u8, self.data[self.position..][0..2], 16) catch return error.InvalidNameEscape;
+                try result.append(self.allocator, decoded);
+                self.position += 2;
+            } else try result.append(self.allocator, byte);
+        }
+        return result.toOwnedSlice(self.allocator);
+    }
+
+    fn dictionary(self: *Parser, depth: usize) anyerror!Object {
+        self.position += 2;
+        var entries: std.ArrayList(Entry) = .empty;
+        errdefer entries.deinit(self.allocator);
+        while (true) {
+            self.skip();
+            if (std.mem.startsWith(u8, self.data[self.position..], ">>")) {
+                self.position += 2;
+                return .{ .dictionary = try entries.toOwnedSlice(self.allocator) };
+            }
+            if (self.position == self.data.len or self.data[self.position] != '/') return error.ExpectedDictionaryKey;
+            const key = try self.name();
+            const item = try self.value(depth + 1);
+            var replaced = false;
+            for (entries.items) |*entry| {
+                if (std.mem.eql(u8, entry.key, key)) {
+                    entry.value = item;
+                    replaced = true;
+                    break;
+                }
+            }
+            if (!replaced) try entries.append(self.allocator, .{ .key = key, .value = item });
+        }
+    }
+
+    fn hexString(self: *Parser) ![]const u8 {
+        self.position += 1;
+        var result: std.ArrayList(u8) = .empty;
+        errdefer result.deinit(self.allocator);
+        var high: ?u8 = null;
+        while (self.position < self.data.len) {
+            const byte = self.data[self.position];
+            self.position += 1;
+            if (byte == '>') {
+                if (high) |nibble| try result.append(self.allocator, nibble << 4);
+                return result.toOwnedSlice(self.allocator);
+            }
+            if (whitespace(byte)) continue;
+            const nibble = std.fmt.charToDigit(byte, 16) catch return error.InvalidHexString;
+            if (high) |previous| {
+                try result.append(self.allocator, previous << 4 | nibble);
+                high = null;
+            } else high = nibble;
+        }
+        return error.UnterminatedString;
+    }
+
+    fn literalString(self: *Parser) ![]const u8 {
+        self.position += 1;
+        var result: std.ArrayList(u8) = .empty;
+        errdefer result.deinit(self.allocator);
+        var nesting: usize = 1;
+        while (self.position < self.data.len) {
+            var byte = self.data[self.position];
+            self.position += 1;
+            switch (byte) {
+                '(' => nesting += 1,
+                ')' => {
+                    nesting -= 1;
+                    if (nesting == 0) return result.toOwnedSlice(self.allocator);
+                },
+                '\\' => {
+                    if (self.position == self.data.len) return error.UnterminatedString;
+                    byte = self.data[self.position];
+                    self.position += 1;
+                    switch (byte) {
+                        'n' => byte = 10,
+                        'r' => byte = 13,
+                        't' => byte = 9,
+                        'b' => byte = 8,
+                        'f' => byte = 12,
+                        10 => continue,
+                        13 => {
+                            if (self.position < self.data.len and self.data[self.position] == 10) self.position += 1;
+                            continue;
+                        },
+                        '0'...'7' => {
+                            var octal: u16 = byte - '0';
+                            var count: usize = 1;
+                            while (count < 3 and self.position < self.data.len) : (count += 1) {
+                                const next = self.data[self.position];
+                                if (next < '0' or next > '7') break;
+                                octal = octal * 8 + next - '0';
+                                self.position += 1;
+                            }
+                            byte = @truncate(octal);
+                        },
+                        else => {},
+                    }
+                },
+                13 => {
+                    if (self.position < self.data.len and self.data[self.position] == 10) self.position += 1;
+                    byte = 10;
+                },
+                else => {},
+            }
+            try result.append(self.allocator, byte);
+        }
+        return error.UnterminatedString;
+    }
+};
+
+test "PDF tokens preserve escapes, references and numeric lookahead" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    var parser = Parser{ .allocator = arena.allocator(), .data = "[12 3.5 -.5 +4 /A#20B (one\\050(two)\\051\\\r\nend\r\n) <A b C> 12 3 R true null]" };
+    const object = try parser.value(0);
+    const values = object.array;
+    try std.testing.expectEqual(@as(i64, 12), values[0].integer);
+    try std.testing.expectEqual(@as(f64, -0.5), values[2].real);
+    try std.testing.expectEqualStrings("A B", values[4].name);
+    try std.testing.expectEqualStrings("one((two))end\n", values[5].string);
+    try std.testing.expectEqualSlices(u8, &.{ 0xab, 0xc0 }, values[6].string);
+    try std.testing.expectEqualDeep(Ref{ .id = 12, .generation = 3 }, values[7].reference);
+    try std.testing.expect(values[8].boolean);
+    try std.testing.expect(values[9] == .null);
+}
+
+test "invalid and excessively nested tokens fail with bounded recursion" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const invalid = [_][]const u8{ "[", "<< /Key >>", "<xy>", "(unterminated", "1e9", "/a#xy", "trueSuffix", ".", "1.2.3" };
+    for (invalid) |data| {
+        var parser = Parser{ .allocator = arena.allocator(), .data = data };
+        if (parser.value(0)) |_| return error.ExpectedInvalidPdf else |_| {}
+    }
+    var nested: [259]u8 = undefined;
+    @memset(nested[0..129], '[');
+    nested[129] = '0';
+    @memset(nested[130..], ']');
+    var parser = Parser{ .allocator = arena.allocator(), .data = &nested };
+    try std.testing.expectError(error.ObjectNestingTooDeep, parser.value(0));
+}
+
+test "boolean null and maximum native references retain canonical serialized bytes" {
+    const values = [_]Object{ .{ .boolean = true }, .{ .boolean = false }, .null, .{ .reference = .{ .id = 0 } }, .{ .reference = .{ .id = 4294967295, .generation = 65535 } } };
+    const expected = [_][]const u8{ "true", "false", "null", "0 0 R", "4294967295 65535 R" };
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    for (values, expected) |value, text| {
+        var output: std.Io.Writer.Allocating = .init(arena.allocator());
+        try value.write(&output.writer);
+        try std.testing.expectEqualStrings(text, output.written());
+        var parser = Parser{ .allocator = arena.allocator(), .data = output.written() };
+        try std.testing.expectEqualDeep(value, try parser.value(0));
+    }
+}
+
+test "integer syntax outside i64 retains finite PDF number values" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const texts = [_][]const u8{ "1000000000000000000000", "-1000000000000000000000", "18446744073709551616" };
+    const expected = [_]f64{ 1e21, -1e21, 18446744073709551616.0 };
+    for (texts, expected) |text, value| {
+        var parser = Parser{ .allocator = arena.allocator(), .data = text };
+        try std.testing.expectEqual(value, (try parser.value(0)).real);
+    }
+    var overflow: [401]u8 = @splat('0');
+    overflow[0] = '1';
+    var parser = Parser{ .allocator = arena.allocator(), .data = &overflow };
+    try std.testing.expectError(error.InvalidNumber, parser.value(0));
+}
+
+fn exerciseStringFormats(allocator: Allocator) !void {
+    exerciseStringFormatDocument(allocator) catch |failure| return if (failure == error.WriteFailed) error.OutOfMemory else failure;
+}
+
+fn exerciseStringFormatDocument(allocator: Allocator) !void {
+    var arena = std.heap.ArenaAllocator.init(allocator);
+    defer arena.deinit();
+    var formats: StringFormats = .{};
+    var parser = Parser{ .allocator = arena.allocator(), .data = "[(one\\n\\050two\\051\\\r\nend) <aB C> () <>]", .string_formats = &formats };
+    const value = try parser.value(0);
+    try std.testing.expectEqualStrings("one\n(two)end", value.array[0].string);
+    try std.testing.expectEqualSlices(u8, &.{ 0xab, 0xc0 }, value.array[1].string);
+    try std.testing.expect(formats.get(@intFromPtr(value.array[0].string.ptr)).?.literal);
+    try std.testing.expect(!formats.get(@intFromPtr(value.array[1].string.ptr)).?.literal);
+    try std.testing.expect(@intFromPtr(value.array[2].string.ptr) != @intFromPtr(value.array[3].string.ptr));
+    var output: std.Io.Writer.Allocating = .init(allocator);
+    defer output.deinit();
+    try value.writeWithStringFormats(&output.writer, &formats);
+    try std.testing.expectEqualStrings("[(one\\n\\050two\\051\\\r\nend) <aB C> () <> ]", output.written());
+}
+
+test "literal and hex string lexemes retain types and release failed allocations" {
+    var backing = std.testing.FailingAllocator.init(std.testing.allocator, .{ .resize_fail_index = 0 });
+    try std.testing.checkAllAllocationFailures(backing.allocator(), exerciseStringFormats, .{});
+}
