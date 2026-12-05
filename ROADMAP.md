@@ -1226,7 +1226,10 @@ baseline does not close the complete source/API/type/test-case inventory gate.
 
 ## WebAssembly, browser bundle and production packaging
 
-- `npm run build:wasm` builds `dist/bm-pdf.wasm` (wasm32-wasi, ReleaseSmall)
+- `npm run build:wasm` builds `dist/bm-pdf.wasm` (wasm32-wasi, ReleaseSafe, stripped: ~1 MB,
+  ~350 KB gzip; bounds/overflow checks stay on and failures trap as a JS
+  `RuntimeError` instead of corrupting memory; the only WASI import,
+  `random_get`, is supplied from `crypto.getRandomValues`)
   through napi-zig/emnapi. `binding.js` picks the browser-installed binding,
   the WebAssembly build (`BM_PDF_WASM=1`, or whenever no usable native addon
   loads) or the local native addon. Node.js runs the module with emnapi's own

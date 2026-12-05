@@ -5,6 +5,18 @@
 // - the WebAssembly build through emnapi when BM_PDF_WASM=1 (Node.js),
 // - otherwise the native Node-API addon, falling back to WebAssembly when it
 //   is not built for this platform.
+// The only WASI call the engine may make (std's hash/random seeding in safe
+// builds); everything else goes through Node-API.
+function wasiRandom(getMemory) {
+  return {
+    random_get(pointer, length) {
+      const bytes = new Uint8Array(getMemory().buffer, pointer, length);
+      for (let offset = 0; offset < length; offset += 65536) globalThis.crypto.getRandomValues(bytes.subarray(offset, Math.min(length, offset + 65536)));
+      return 0;
+    },
+  };
+}
+
 function loadWasmInNode() {
   const { readFileSync } = require('node:fs');
   const path = require('node:path');
@@ -13,9 +25,14 @@ function loadWasmInNode() {
   const file = process.env.BM_PDF_WASM_PATH || path.join(__dirname, 'dist', 'bm-pdf.wasm');
   // The module only needs emnapi's WASI shims (as in browsers), so node:wasi
   // and its experimental-feature warning are not involved.
+  let memory;
   const { napiModule } = instantiateNapiModuleSync(readFileSync(file), {
     context: getDefaultContext(),
-    beforeInit({ instance }) { if (typeof instance.exports._initialize === 'function') instance.exports._initialize(); },
+    overwriteImports(imports) { imports.wasi_snapshot_preview1 = wasiRandom(() => memory); return imports; },
+    beforeInit({ instance }) {
+      memory = instance.exports.memory;
+      if (typeof instance.exports._initialize === 'function') instance.exports._initialize();
+    },
   });
   return napiModule.exports;
 }

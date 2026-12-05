@@ -2,6 +2,10 @@ const std = @import("std");
 const napi = @import("napi");
 const pdf = @import("pdf.zig");
 const standard_fonts = @import("standard_fonts.zig");
+
+/// On WebAssembly a failed safety check traps (a JS RuntimeError) instead of
+/// printing through WASI, so safe builds need no WASI imports in browsers.
+pub const panic = if (@import("builtin").cpu.arch.isWasm()) std.debug.no_panic else std.debug.FullPanic(std.debug.defaultPanic);
 pub const FileOptions = struct {
     mime_type: ?napi.Buffer = null,
     description: ?[]const u8 = null,

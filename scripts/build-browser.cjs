@@ -37,9 +37,24 @@ async function source(input) {
  */
 export default function init(input) {
   if (!ready) ready = (async () => {
+    let memory;
     const { napiModule } = await instantiateNapiModule(await source(input), {
       context: getDefaultContext(),
-      beforeInit({ instance }) { if (typeof instance.exports._initialize === 'function') instance.exports._initialize(); },
+      // Only WASI call the engine may make: random seeding in safe builds.
+      overwriteImports(imports) {
+        imports.wasi_snapshot_preview1 = {
+          random_get(pointer, length) {
+            const bytes = new Uint8Array(memory.buffer, pointer, length);
+            for (let offset = 0; offset < length; offset += 65536) crypto.getRandomValues(bytes.subarray(offset, Math.min(length, offset + 65536)));
+            return 0;
+          },
+        };
+        return imports;
+      },
+      beforeInit({ instance }) {
+        memory = instance.exports.memory;
+        if (typeof instance.exports._initialize === 'function') instance.exports._initialize();
+      },
     });
     globalThis.__bmPdfBinding = napiModule.exports;
     const api = require('../index.js');
