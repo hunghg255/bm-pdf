@@ -2,6 +2,17 @@
 
 const binding = require('./binding');
 
+const maxCachedLayouts = 4096;
+// GPOS features only move glyphs, never change them: encoding needs glyph
+// ids alone, so it shapes without them (much cheaper for kerned fonts).
+const positioningFeatures = ['kern', 'mark', 'mkmk', 'curs', 'dist', 'abvm', 'blwm'];
+
+function withoutPositioning(features) {
+  const merged = Array.isArray(features) ? Object.fromEntries(features.map(tag => [tag, true])) : { ...features };
+  for (const tag of positioningFeatures) merged[tag] = false;
+  return merged;
+}
+
 class CustomFont {
   static async create(document, fontkit, bytes, options) {
     const data = Buffer.from(bytes);
@@ -14,8 +25,10 @@ class CustomFont {
     this.font = font;
     this.data = data;
     this.features = options.features;
+    this.substitutionFeatures = withoutPositioning(options.features);
     this.subset = options.subset ? font.createSubset() : undefined;
     this.glyphs = new Map();
+    this.advanceCache = new Map();
     this.dirty = Boolean(this.subset);
     this.revision = 0;
     const family = font['OS/2']?.sFamilyClass ?? 0;
@@ -41,7 +54,7 @@ class CustomFont {
   }
 
   encode(text) {
-    const { glyphs } = this.font.layout(text, this.features);
+    const { glyphs } = this.font.layout(text, this.substitutionFeatures);
     const encoded = glyphs.map(glyph => {
       if (!this.subset) return glyph.id;
       const id = this.subset.includeGlyph(glyph);
@@ -53,9 +66,21 @@ class CustomFont {
     return encoded;
   }
 
+  // Shaping depends only on the text (the font and features are fixed), so
+  // per-word results are cached: fontkit's per-call setup dominates the
+  // cost of laying out short strings, and words repeat.
+  advances(text) {
+    let advances = this.advanceCache.get(text);
+    if (advances === undefined) {
+      if (this.advanceCache.size >= maxCachedLayouts) this.advanceCache.clear();
+      advances = this.font.layout(text, this.features).glyphs.map(glyph => glyph.advanceWidth);
+      this.advanceCache.set(text, advances);
+    }
+    return advances;
+  }
+
   width(text, size) {
-    const { glyphs } = this.font.layout(text, this.features);
-    return this.document._native.customFontWidth(this.id, glyphs.map(glyph => glyph.advanceWidth), size);
+    return this.document._native.customFontWidth(this.id, this.advances(text), size);
   }
 
   lines(text, size, maximum, breaks) {
