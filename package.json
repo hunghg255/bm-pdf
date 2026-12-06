@@ -4,14 +4,17 @@
   "description": "pdf-lib-compatible PDF library with a Zig engine for Node.js (native or WebAssembly) and browsers",
   "main": "index.js",
   "scripts": {
-    "build": "zig build",
+    "build": "zig build -Doptimize=ReleaseSafe",
+    "build:debug": "zig build",
     "api:inventory": "node scripts/api-inventory.cjs",
     "api:check": "node scripts/api-inventory.cjs --check",
-    "test": "zig build test && zig build && node --test test/*.test.cjs",
+    "test": "zig build test && zig build -Doptimize=ReleaseSafe && node --test test/*.test.cjs",
     "build:wasm": "zig build -Dtarget=wasm32-wasi -Doptimize=ReleaseSafe -Dstrip=true -p zig-out-wasm && node scripts/copy-wasm.cjs",
     "test:wasm": "node scripts/run-tests.cjs --wasm",
     "build:browser": "node scripts/build-browser.cjs",
-    "test:browser": "node --test test/browser/run.cjs"
+    "test:browser": "node --test test/browser/run.cjs",
+    "bench": "node bench/compare.cjs",
+    "bench:browser": "node bench/run-browser.cjs"
   },
   "engines": {
     "node": ">=18.17"
