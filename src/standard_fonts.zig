@@ -77,6 +77,32 @@ const ascii_widths = block: {
     }
     break :block tables;
 };
+/// Each ASCII code point's code as two hex digits per encoding (zeros: not
+/// encodable).
+const ascii_hex = block: {
+    @setEvalBranchQuota(100000);
+    var tables: [encodings.len][128][2]u8 = undefined;
+    for (ascii_codes, 0..) |codes, index| {
+        for (codes, 0..) |code, point| {
+            tables[index][point] = if (code < 0) .{ 0, 0 } else .{ "0123456789ABCDEF"[@as(u8, @intCast(code)) >> 4], "0123456789ABCDEF"[@as(u8, @intCast(code)) & 15] };
+        }
+    }
+    break :block tables;
+};
+
+/// `ascii_kerned` split into two 64-bit words per left code point: a
+/// variable shift of a u128 takes several instructions.
+const ascii_kerned_words = block: {
+    @setEvalBranchQuota(100000);
+    var tables: [names.len][128][2]u64 = undefined;
+    for (ascii_kerned, 0..) |font_table, font| {
+        for (font_table, 0..) |bits, left| tables[font][left] = .{ @truncate(bits), @truncate(bits >> 64) };
+        // Measuring starts from code point 0 as "no previous character".
+        if (ascii_widths[font][0] != 0xFFFF or font_table[0] != 0) @compileError("code point 0 is encodable");
+    }
+    break :block tables;
+};
+
 const ascii_kerned = block: {
     @setEvalBranchQuota(10000000);
     var tables: [names.len][128]u128 = undefined;
@@ -101,15 +127,16 @@ const ascii_kerned = block: {
 /// Width of ASCII text in font units, or null if a character is not encoded.
 inline fn asciiUnits(font: u32, data: []const u8, text: []const u8) ?i64 {
     const widths = &ascii_widths[font];
-    const kerned = &ascii_kerned[font];
+    const kerned = &ascii_kerned_words[font];
     const codes = &ascii_codes[if (font < 12) 0 else font - 11];
     var total: i64 = 0;
+    // 0xFF: no previous character (the first one).
     var previous: u8 = 0xFF;
     for (text) |byte| {
         const advance = widths[byte];
         if (advance == 0xFFFF) return null;
         total += advance;
-        if (previous != 0xFF and (kerned[previous] >> @intCast(byte)) & 1 != 0)
+        if (previous != 0xFF and (kerned[previous][byte >> 6] >> @truncate(byte)) & 1 != 0)
             total += kerning(font, data, @intCast(codes[previous]), @intCast(codes[byte]));
         previous = byte;
     }
@@ -203,14 +230,16 @@ const Points = struct {
 pub fn writeEncoded(writer: *std.Io.Writer, font: u32, text: []const u8) !void {
     _ = try fontData(font);
     if (isAscii(text)) ascii: {
-        const codes = &ascii_codes[if (font < 12) 0 else font - 11];
         const out = (try writer.writableSliceGreedy(text.len * 2 + 2))[0 .. text.len * 2 + 2];
         out[0] = '<';
+        const hex = &ascii_hex[if (font < 12) 0 else font - 11];
+        // Audited: `out` holds two digits per byte plus the brackets, and
+        // the mask keeps table indexes below 128.
+        @setRuntimeSafety(false);
         for (text, 0..) |byte, index| {
-            const code = codes[byte];
-            if (code < 0) break :ascii;
-            out[1 + index * 2] = "0123456789ABCDEF"[@as(u8, @intCast(code)) >> 4];
-            out[2 + index * 2] = "0123456789ABCDEF"[@as(u8, @intCast(code)) & 15];
+            const digits = hex[byte & 0x7f];
+            if (digits[0] == 0) break :ascii;
+            out[1 + index * 2 ..][0..2].* = digits;
         }
         out[out.len - 1] = '>';
         writer.advance(out.len);
@@ -240,6 +269,31 @@ pub fn encodeHex(allocator: Allocator, font: u32, text: []const u8) ![]u8 {
     try writeEncoded(&output.writer, font, text);
     const bytes = output.written();
     return allocator.dupe(u8, bytes[1 .. bytes.len - 1]);
+}
+
+/// Kerning of every ASCII pair (zero for none), for measuring long text
+/// with one lookup per character.
+const PairTable = [128][128]i16;
+var pair_tables: [names.len]std.atomic.Value(?*const PairTable) = @splat(.init(null));
+
+/// `font`'s pair table, built on first use; null if it cannot be allocated.
+fn pairTable(font: u32) ?*const PairTable {
+    if (pair_tables[font].load(.acquire)) |table| return table;
+    const table = std.heap.page_allocator.create(PairTable) catch return null;
+    const data = metrics[font];
+    const kerned = &ascii_kerned[font];
+    const codes = &ascii_codes[if (font < 12) 0 else font - 11];
+    for (table, 0..) |*row, left| {
+        for (row, 0..) |*adjustment, right| {
+            adjustment.* = if ((kerned[left] >> @intCast(right)) & 1 != 0) kerning(font, data, @intCast(codes[left]), @intCast(codes[right])) else 0;
+        }
+    }
+    // Threads racing here build identical tables; the first one is kept.
+    if (pair_tables[font].cmpxchgStrong(null, table, .acq_rel, .acquire)) |existing| {
+        std.heap.page_allocator.destroy(table);
+        return existing;
+    }
+    return table;
 }
 
 fn kerning(font: u32, data: []const u8, left: u8, right: u8) i16 {
@@ -340,7 +394,8 @@ fn layoutAscii(allocator: Allocator, font: u32, text: []const u8, size: f64, lim
         if (rule.len != 1 or rule[0] >= 0x80) return false;
         is_break[rule[0]] = true;
     }
-    const data = metrics[font];
+    const widths = &ascii_widths[font];
+    const pairs = pairTable(font) orelse return false;
     const scale = size / 1000;
     var position: usize = 0;
     var line_start: usize = 0;
@@ -357,16 +412,30 @@ fn layoutAscii(allocator: Allocator, font: u32, text: []const u8, size: f64, lim
             continue;
         }
         const word_start = position;
+        // The word (through its break character) is scanned and measured in
+        // one pass: as `asciiUnits` of it, with no kerning before its first
+        // character.
         var cursor = position;
-        while (cursor < text.len and text[cursor] != 10 and text[cursor] != 13) {
-            const current = text[cursor];
+        var units: i64 = 0;
+        // No kerning before the first character: code point 0 (never
+        // encodable, so never a previous character) has no pairs.
+        var previous: u8 = 0;
+        while (cursor < text.len) {
+            // Audited: `cursor` is below `text.len`, and table indexes are
+            // ASCII code points (checked above; the mask makes it plain).
+            @setRuntimeSafety(false);
+            const current = text[cursor] & 0x7f;
+            if (current == 10 or current == 13) break;
+            const advance = widths[current];
+            if (advance == 0xFFFF) {
+                lines.clearRetainingCapacity();
+                return false;
+            }
+            units += @as(i64, advance) + pairs[previous][current];
+            previous = current;
             cursor += 1;
             if (is_break[current]) break;
         }
-        const units = asciiUnits(font, data, text[word_start..cursor]) orelse {
-            lines.clearRetainingCapacity();
-            return false;
-        };
         const measured = @as(f64, @floatFromInt(units)) * scale;
         if (!std.math.isFinite(measured)) return error.NonFiniteNumber;
         if (line_width + measured > limit) {
@@ -487,4 +556,20 @@ fn exerciseAllocations(allocator: Allocator) !void {
     const result = layout(allocator, 4, "AVATAR To Wa\nhello\tworld -- native wrapping", 18, 80, &.{ " ", "--" }) catch |failure| return if (failure == error.WriteFailed) error.OutOfMemory else failure;
     defer result.deinit(allocator);
     try std.testing.expect(result.lines.len >= 3);
+}
+
+test "pair tables hold the kerning asciiUnits measures" {
+    for (0..names.len) |font_index| {
+        const font: u32 = @intCast(font_index);
+        const pairs = pairTable(font) orelse return error.OutOfMemory;
+        var kerned: usize = 0;
+        for (32..127) |left| for (32..127) |right| {
+            const pair = [2]u8{ @intCast(left), @intCast(right) };
+            const both = asciiUnits(font, metrics[font], &pair) orelse continue;
+            const alone = asciiUnits(font, metrics[font], pair[0..1]).? + asciiUnits(font, metrics[font], pair[1..2]).?;
+            try std.testing.expectEqual(both - alone, pairs[left][right]);
+            if (pairs[left][right] != 0) kerned += 1;
+        };
+        if (font == 4) try std.testing.expect(kerned > 100);
+    }
 }

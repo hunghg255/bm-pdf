@@ -1872,6 +1872,11 @@ pub const Document = struct {
         defer drawing.end();
         const output = &drawing.output;
         const writer = &output.writer;
+        // Two hex digits per character and a few bytes per line, after a
+        // header of a few hundred bytes: grown once instead of by doubling.
+        var encoded: usize = 512;
+        for (layout.lines) |line| encoded += 2 * line.len + 8;
+        try output.ensureUnusedCapacity(encoded);
         try beginDrawing(writer, page, state);
         try graphics.writeColor(options.color, writer, false);
         try writer.print("BT\n/{s}{d} {f} Tf\n{f} TL\n", .{ page.font_prefix, options.font, N(options.size), N(options.line_height) });
@@ -1937,6 +1942,11 @@ pub const Document = struct {
         defer drawing.end();
         const output = &drawing.output;
         const writer = &output.writer;
+        // Four hex digits per glyph and a few bytes per line, after a header
+        // of a few hundred bytes: grown once instead of by doubling.
+        var encoded: usize = 512;
+        for (lines) |line| encoded += 4 * line.len + 8;
+        try output.ensureUnusedCapacity(encoded);
         try beginDrawing(writer, page, state);
         try graphics.writeColor(options.color, writer, false);
         try writer.print("BT\n/{s}{d} {f} Tf\n{f} TL\n", .{ page.font_prefix, options.font, N(options.size), N(options.line_height) });
