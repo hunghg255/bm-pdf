@@ -82,8 +82,11 @@ page insertion/removal/resizing/rotation, text using
 all 14 standard fonts with WinAnsi/Symbol/ZapfDingbats encodings, rectangles/squares/lines,
 ellipses/circles, RGB/grayscale/CMYK colors, six
 Unicode metadata fields, creation/modification dates, document language, title-bar
-preference options and byte/base64 output. Serialization uses classic cross-reference
-tables; new page drawing streams are uncompressed, while images, embedded Forms,
+preference options and byte/base64 output. Loading is lazy: objects are parsed on
+first use, and save copies unmodified objects verbatim. Files without object
+streams are written with classic cross-reference tables; files with object streams
+keep their unmodified streams behind a cross-reference stream. New page drawing
+streams are uncompressed, while images, embedded Forms,
 custom font programs and ToUnicode maps use native Flate compression. Loaded files retain their original stream
 bytes (including compressed streams), unknown dictionaries, form objects and
 attachments. Editing appends isolated drawing streams, materializes inherited page
@@ -330,9 +333,11 @@ independently of the returned bytes. Malformed files are recovered by scanning
 for objects when the cross-reference data is unusable, as pdf-lib does.
 Encrypted PDFs are rejected with `EncryptedPDFError` unless loaded with
 `ignoreEncryption: true` (not decrypted, as upstream; `isEncrypted` reports
-them). `save()` writes classic cross-reference tables by default;
-`save({ useObjectStreams: true })` writes compressed object streams and a
-cross-reference stream.
+them). `save()` keeps the loaded file's format (classic table, or its object
+streams behind a cross-reference stream); `save({ useObjectStreams: false })`
+always writes a classic table and `save({ useObjectStreams: true })` packs objects
+into new compressed object streams. Benchmarks against pdf-lib, and what limits
+them, are in [bench/RESULTS.md](bench/RESULTS.md).
 Unsupported drawing/save options fail
 explicitly. Metadata supports Unicode. Custom-font infrastructure accepts a
 caller-supplied fontkit-compatible instance with `registerFontkit(provider)` and

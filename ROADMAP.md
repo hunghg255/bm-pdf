@@ -1261,10 +1261,34 @@ baseline does not close the complete source/API/type/test-case inventory gate.
 - Load/save options: `ignoreEncryption` (+ `isEncrypted`), `parseSpeed`,
   `objectsPerTick` and `useObjectStreams: true` (native object streams and a
   Flate cross-reference stream, renders identical to classic output) are
-  supported; option type errors match upstream. Classic xref tables stay the
-  default save format (pdf-lib defaults to object streams). `updateMetadata`
+  supported; option type errors match upstream. Default save keeps the loaded
+  file's format (see below). `updateMetadata`
   checks Creator/CreationDate presence like upstream.
 - Known limits: browsers other than Chromium are not exercised;
   `throwOnInvalidObject: true` and `capNumbers: true` are rejected; encrypted
   files are not decrypted (as upstream); 127 upstream exports (mostly
   low-level core classes) are missing; no `.d.ts`.
+
+## Lazy core and performance rewrite
+
+- Load indexes the cross-reference data and checks every object header; objects
+  are parsed on first use (lenient re-read on parse errors). A few rows that do
+  not point at their object are relocated by header scan (or dropped when the
+  object is absent) instead of rebuilding the whole file.
+- Save works on a layered snapshot (overrides over the loaded source) and copies
+  unmodified objects verbatim; streams with an indirect /Length are copied with
+  the length written direct. Files with object streams keep their unmodified
+  containers behind an uncompressed cross-reference stream (a container is
+  rewritten if any member changed or was removed). Natively the output is handed
+  to JS without a copy.
+- Drawing: rectangle/ellipse/line options cross Node-API as packed numbers
+  (through linear memory under wasm); content-stream numbers use a formatter
+  byte-identical to `{d}`; standard-font encoding/kerning use compile-time
+  tables; save scans each page's content once for font names.
+- PNG planes are deflated at the fastest level; custom fonts cache word
+  widths and encode without GPOS features.
+- Results and limits: [bench/RESULTS.md](bench/RESULTS.md). Native vs pdf-lib in
+  Node: 15-33x on load/save, forms and standard-font drawing; 3.6-5x on images
+  and custom fonts (deflate and fontkit bound). 100x is not reached: large
+  load/save is bound by copying the file in and out, drawing by one Node-API
+  call per operation.
