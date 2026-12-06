@@ -610,6 +610,7 @@ class PDFDocument {
     const pages = document._native.pageIdsAndReferences();
     for (let index = 0; index < pages.length; index += 3) document.#pages.set(pages[index], new PDFPage(document, pages[index], operators.PDFRef.of(pages[index + 1], pages[index + 2])));
     if (options.updateMetadata === undefined || options.updateMetadata) document.#updateInfo();
+    await settleNativeMemory(input.length);
     return document;
   }
   /** True when the trailer references an encryption dictionary (loaded with `ignoreEncryption`). */
@@ -890,14 +891,30 @@ class PDFDocument {
     // streams keep their unmodified containers (cross-reference stream).
     // `useObjectStreams: false` forces classic tables; `true` writes
     // pdf-lib's object/xref stream layout.
-    if (options.useObjectStreams === true) return this._native.saveObjectStreams(50);
-    return options.useObjectStreams === false ? this._native.saveClassic() : this._native.save();
+    const bytes = options.useObjectStreams === true ? this._native.saveObjectStreams(50)
+      : options.useObjectStreams === false ? this._native.saveClassic() : this._native.save();
+    await settleNativeMemory(bytes.length);
+    return bytes;
   }
   async saveAsBase64(options = {}) {
     const { dataUri = false, ...saveOptions } = options;
     const base64 = Buffer.from(await this.save(saveOptions)).toString('base64');
     return dataUri ? `data:application/pdf;base64,${base64}` : base64;
   }
+}
+
+// Native documents and saved buffers are released by finalizers, which the
+// runtime runs from its event loop. pdf-lib yields to the event loop while
+// parsing and writing; native load and save do not, so a loop that only
+// awaits them would hold every buffer until it ends. After every 128 MiB of
+// input or output, yield once.
+const settleThreshold = 128 * 1024 * 1024;
+let unsettledBytes = 0;
+async function settleNativeMemory(bytes) {
+  unsettledBytes += bytes;
+  if (unsettledBytes < settleThreshold) return;
+  unsettledBytes = 0;
+  await new Promise(resolve => (typeof setImmediate === 'function' ? setImmediate : setTimeout)(resolve));
 }
 
 function setFillingColor(color) {
