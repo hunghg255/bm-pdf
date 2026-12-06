@@ -417,8 +417,14 @@ fn visit(snapshot: *parser.Snapshot, raw: Object, allocator: Allocator, decode: 
         for (kids.array) |kid| try visit(snapshot, kid, allocator, decode, output, active, depth + 1);
         return;
     }
+    if (try terminalInfo(snapshot, raw, field, allocator, decode)) |info| try output.append(allocator, info);
+}
+
+/// The listing entry of the terminal field `raw` (dictionary `field`), or
+/// null when it is not a field kind the listing reports.
+fn terminalInfo(snapshot: *parser.Snapshot, raw: Object, field: Object, allocator: Allocator, decode: Decoder) !?Field {
     const flags = try fieldFlags(snapshot, raw);
-    const kind = (try fieldKind(snapshot, raw, flags)) orelse return;
+    const kind = (try fieldKind(snapshot, raw, flags)) orelse return null;
     var info = Field{ .reference = raw.reference, .name = try qualifiedName(snapshot, raw, allocator, decode), .kind = kind, .flags = flags };
     const value = try inherit(snapshot, raw, "V");
     if (kind == .Text) {
@@ -467,7 +473,24 @@ fn visit(snapshot: *parser.Snapshot, raw: Object, allocator: Allocator, decode: 
         };
         info.selected = try selected.toOwnedSlice(allocator);
     }
-    try output.append(allocator, info);
+    return info;
+}
+
+/// The listing entry of one terminal field, as `list` reports it; null when
+/// the field is not a terminal field of a listed kind.
+pub fn single(snapshot: *parser.Snapshot, reference: parser.Ref, allocator: Allocator, decode: Decoder) !?Field {
+    const raw: Object = .{ .reference = reference };
+    const field = try snapshot.dereference(raw);
+    if (field != .dictionary) return null;
+    const kids = try resolveKey(snapshot, field, "Kids");
+    if (kids == .array) {
+        for (kids.array) |kid| {
+            if (kid == .reference and std.meta.eql(kid.reference, reference)) continue;
+            const dictionary = try snapshot.dereference(kid);
+            if (dictionary == .dictionary and dictionary.get("T") != null) return null;
+        }
+    } else if (kids != .null) return error.InvalidFieldKids;
+    return terminalInfo(snapshot, raw, field, allocator, decode);
 }
 
 pub fn unicode(allocator: Allocator, text: []const u8) !Object {

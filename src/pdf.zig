@@ -1166,6 +1166,14 @@ pub const Document = struct {
         return forms.list(&snapshot, allocator, decodeText);
     }
 
+    /// One field's listing entry (see formFields).
+    pub fn formFieldInfo(self: *const Document, reference: parser.Ref, allocator: Allocator) !?forms.Field {
+        var arena = std.heap.ArenaAllocator.init(self.allocator);
+        defer arena.deinit();
+        var snapshot = try self.baseSnapshot(arena.allocator());
+        return forms.single(&snapshot, reference, allocator, decodeText);
+    }
+
     pub fn formHasXFA(self: *const Document) !bool {
         var arena = std.heap.ArenaAllocator.init(self.allocator);
         defer arena.deinit();

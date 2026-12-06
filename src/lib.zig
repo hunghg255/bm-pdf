@@ -687,6 +687,13 @@ pub const NativeDocument = struct {
         try self._document.editForm(edit);
     }
 
+    /// editForm on one field, returning that field's listing entry afterwards
+    /// (null if the field is no longer listed).
+    pub fn editFormField(self: *NativeDocument, allocator: std.mem.Allocator, edit: pdf.forms.Edit) !?pdf.forms.Field {
+        try self._document.editForm(edit);
+        return self._document.formFieldInfo(edit.reference, allocator);
+    }
+
     pub fn createFormField(self: *NativeDocument, kind: pdf.forms.Kind, name: []const u8) !@import("parser.zig").Ref {
         return self._document.createFormField(kind, name);
     }

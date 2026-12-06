@@ -20,8 +20,15 @@ class PDFField {
     return info;
   }
   _edit(edit, dirty = false) {
-    this.doc._native.editForm({ ...edit, reference: references.get(this) });
-    if (dirty) this._form._dirty.add(key(references.get(this)));
+    const reference = references.get(this);
+    const native = this.doc._native;
+    const form = this._form;
+    // An edit changes only this field's entry: with a current listing, the
+    // native call returns that entry and the listing stays current.
+    if (!form._frozen && form._cache !== undefined && form._cache.version === versionOf(native)) {
+      form._replaceInfo(native.editFormField({ ...edit, reference }));
+    } else native.editForm({ ...edit, reference });
+    if (dirty) form._dirty.add(key(reference));
   }
   _flag(mask, enabled, dirty = false) { this._edit({ action: 'flags', clear: enabled ? 0 : mask, set: enabled ? mask : 0 }, dirty); }
   _has(mask) { return (this._info().flags & mask) !== 0; }
@@ -321,6 +328,15 @@ class PDFForm {
       this._cache = { version: versionOf(this.doc._native), list, map };
     }
     return this._cache;
+  }
+  _replaceInfo(info) {
+    const cache = this._cache;
+    const id = info && key(info.reference);
+    const index = info ? cache.list.findIndex(entry => key(entry.reference) === id) : -1;
+    if (index < 0) { this._cache = undefined; return; }
+    cache.list[index] = info;
+    cache.map.set(id, info);
+    cache.version = versionOf(this.doc._native);
   }
   _infoMap() { return this._infos().map; }
   getFields() { return this._infos().list.map(info => new classes[info.kind](this, info)); }
