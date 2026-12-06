@@ -1,4 +1,5 @@
 const std = @import("std");
+const builtin = @import("builtin");
 const Allocator = std.mem.Allocator;
 
 pub const Ref = struct { id: u32, generation: u16 = 0 };
@@ -98,7 +99,7 @@ pub const Object = union(enum) {
             .stream => |stream| {
                 try writeDictionary(writer, stream.dictionary, stream.data.len, formats);
                 try writer.writeAll("\nstream\n");
-                try writer.writeAll(stream.data);
+                try writeBulk(writer, stream.data);
                 try writer.writeAll("\nendstream");
             },
         }
@@ -273,6 +274,65 @@ test "fast number parsing matches std's parsers" {
         const fast = fastNumber(text) orelse continue;
         const expected = try std.fmt.parseFloat(f64, text);
         try std.testing.expectEqual(@as(u64, @bitCast(expected)), @as(u64, @bitCast(fast.real)));
+    }
+}
+
+/// writeAll for large pieces of a saved file (stream data): on x86_64,
+/// into an output larger than a core's cache, copied with non-temporal
+/// stores, which write memory without first reading each line into the
+/// cache. Such a file cannot stay cached anyway, and caching it evicts the
+/// data being read. (Smaller outputs are written the usual way: they can
+/// still be in the cache when they are read.)
+pub fn writeBulk(writer: *std.Io.Writer, bytes: []const u8) std.Io.Writer.Error!void {
+    if (comptime !bulk_stores) return writer.writeAll(bytes);
+    if (bytes.len < bulk_threshold or writer.buffer.len < bulk_output or writer.buffer.len - writer.end < bytes.len) return writer.writeAll(bytes);
+    streamingCopy(writer.buffer[writer.end..][0..bytes.len], bytes);
+    writer.end += bytes.len;
+}
+
+// (The LLVM backend's assembler: release builds.)
+const bulk_stores = builtin.cpu.arch == .x86_64 and builtin.zig_backend == .stage2_llvm;
+const bulk_threshold = 16 * 1024;
+const bulk_output = 512 * 1024;
+
+/// `@memcpy(target, source)` with 16-byte non-temporal stores (SSE2, part
+/// of every x86_64) for the aligned middle of `target`.
+fn streamingCopy(target: []u8, source: []const u8) void {
+    const length = target.len;
+    const head = @min(length, (16 - (@intFromPtr(target.ptr) & 15)) & 15);
+    @memcpy(target[0..head], source[0..head]);
+    var at = head;
+    while (length - at >= 64) : (at += 64) {
+        inline for (0..4) |part| {
+            const value: @Vector(16, u8) = source[at + part * 16 ..][0..16].*;
+            const address: *@Vector(16, u8) = @ptrCast(@alignCast(target[at + part * 16 ..].ptr));
+            asm volatile ("movntdq %[value], (%[address])"
+                :
+                : [value] "x" (value),
+                  [address] "r" (address),
+                : .{ .memory = true });
+        }
+    }
+    // Later stores (and readers on other threads) see these first.
+    asm volatile ("sfence" ::: .{ .memory = true });
+    @memcpy(target[at..], source[at..]);
+}
+
+test "bulk writes copy every byte, whatever the alignment" {
+    var source: [bulk_threshold * 2 + 77]u8 = undefined;
+    for (&source, 0..) |*byte, index| byte.* = @truncate(index *% 131 +% 7);
+    const buffer = try std.testing.allocator.alloc(u8, bulk_output);
+    defer std.testing.allocator.free(buffer);
+    for ([_]usize{ 0, 1, 15, 16, 33 }) |offset| {
+        for ([_]usize{ bulk_threshold - 1, bulk_threshold, bulk_threshold + 63, source.len }) |length| {
+            @memset(buffer, 0xaa);
+            var writer = std.Io.Writer.fixed(buffer);
+            writer.end = offset;
+            try writeBulk(&writer, source[0..length]);
+            try std.testing.expectEqual(offset + length, writer.end);
+            try std.testing.expectEqualSlices(u8, source[0..length], buffer[offset..][0..length]);
+            for (buffer[offset + length ..][0..64]) |byte| try std.testing.expectEqual(@as(u8, 0xaa), byte);
+        }
     }
 }
 

@@ -900,10 +900,10 @@ pub const Source = struct {
         length: usize = 0,
 
         pub fn write(self: Raw, writer: *std.Io.Writer) !void {
-            const span = self.length_span orelse return writer.writeAll(self.text);
+            const span = self.length_span orelse return objects.writeBulk(writer, self.text);
             try writer.writeAll(self.text[0..span[0]]);
             try objects.writeInteger(writer, @intCast(self.length));
-            try writer.writeAll(self.text[span[1]..]);
+            try objects.writeBulk(writer, self.text[span[1]..]);
         }
     };
 
@@ -1336,9 +1336,9 @@ pub const Snapshot = struct {
             if (raw.length_span) |span| if (span[0] >= from and span[1] <= to) {
                 try writer.writeAll(raw.text[from..span[0]]);
                 try objects.writeInteger(writer, @intCast(raw.length));
-                return writer.writeAll(raw.text[span[1]..to]);
+                return objects.writeBulk(writer, raw.text[span[1]..to]);
             };
-            try writer.writeAll(raw.text[from..to]);
+            try objects.writeBulk(writer, raw.text[from..to]);
         }
     };
 
