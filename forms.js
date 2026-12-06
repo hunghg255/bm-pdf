@@ -396,6 +396,8 @@ class PDFForm {
     if (options.updateFieldAppearances) this.updateFieldAppearances();
     this.doc._native.flattenForm();
     this._dirty.clear();
+    // Flattening removes every field.
+    this._cache = { version: versionOf(this.doc._native), list: [], map: new Map() };
   }
   hasXFA() { return this.doc._native.formHasXFA(); }
   deleteXFA() { this.doc._native.editForm({ action: 'delete_xfa' }); }

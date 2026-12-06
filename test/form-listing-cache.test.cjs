@@ -27,3 +27,12 @@ test('field edits keep the cached field listing equal to a fresh native listing'
     }
   }
 });
+
+test('the listing after flatten matches the native listing', async () => {
+  for (const file of ['form_to_flatten.pdf', 'fancy_fields.pdf', 'dod_character.pdf']) {
+    const doc = await PDFDocument.load(readFileSync(path.join(assets, file)));
+    const form = doc.getForm();
+    try { form.flatten(); } catch (error) { if (!/MissingDA/.test(String(error?.message))) throw error; continue; }
+    assert.deepEqual(form._infos().list, doc._native.formFields(), file);
+  }
+});

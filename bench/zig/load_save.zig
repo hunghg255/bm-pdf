@@ -14,6 +14,7 @@ pub fn main(init: std.process.Init) !void {
     if (std.mem.eql(u8, path, "--png")) return png(allocator, init.io, args[2]);
     if (std.mem.eql(u8, path, "--shapes")) return shapes(allocator, init.io);
     if (std.mem.eql(u8, path, "--copy")) return copy(allocator, init.io, args[2]);
+    if (std.mem.eql(u8, path, "--flatten")) return flatten(allocator, init.io, args[2]);
     const iterations = if (args.len > 2) try std.fmt.parseInt(usize, args[2], 10) else 5;
     const io = init.io;
     const bytes = try std.Io.Dir.cwd().readFileAlloc(io, path, allocator, .unlimited);
@@ -119,5 +120,26 @@ fn png(allocator: std.mem.Allocator, io: std.Io, path: []const u8) !void {
         defer image.deinit(allocator);
         const t1 = std.Io.Clock.awake.now(io);
         std.debug.print("png {d:.2} ms  {d}x{d} data {d} alpha {d}\n", .{ ms(t0, t1), image.width, image.height, image.data.len, if (image.alpha) |alpha| alpha.len else 0 });
+    }
+}
+
+/// `--flatten <file.pdf>`: list the form's fields, flatten it, then save.
+fn flatten(allocator: std.mem.Allocator, io: std.Io, path: []const u8) !void {
+    const bytes = try std.Io.Dir.cwd().readFileAlloc(io, path, allocator, .unlimited);
+    defer allocator.free(bytes);
+    for (0..200) |iteration| {
+        const t0 = std.Io.Clock.awake.now(io);
+        var document = try pdf.Document.load(allocator, bytes);
+        defer document.deinit();
+        const t1 = std.Io.Clock.awake.now(io);
+        var arena = std.heap.ArenaAllocator.init(allocator);
+        defer arena.deinit();
+        _ = try document.formFields(arena.allocator());
+        try document.flattenForm();
+        const t2 = std.Io.Clock.awake.now(io);
+        const output = try document.save(allocator);
+        defer allocator.free(output);
+        const t3 = std.Io.Clock.awake.now(io);
+        if (iteration % 50 == 49) std.debug.print("load {d:.3} ms  flatten {d:.3} ms  save {d:.3} ms  out {d}\n", .{ ms(t0, t1), ms(t1, t2), ms(t2, t3), output.len });
     }
 }
