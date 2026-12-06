@@ -65,4 +65,5 @@ function load() {
   }
 }
 
-module.exports = load();
+// Native failures get readable messages and pdf-lib's error classes.
+module.exports = require('./native-errors').wrapBinding(load());

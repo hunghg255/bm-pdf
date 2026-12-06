@@ -21,7 +21,7 @@ test('field edits keep the cached field listing equal to a fresh native listing'
         else if (field instanceof PDFDropdown || field instanceof PDFOptionList) { const options = field.getOptions(); if (options.length) field.select(options[options.length - 1]); }
         else if (field instanceof PDFRadioGroup) { const options = field.getOptions(); if (options.length) field.select(options[0]); }
         field.enableRequired();
-      } catch (error) { failed = true; if (!/max|length|MissingDA/i.test(String(error?.message))) throw error; }
+      } catch (error) { failed = true; if (!/max|length/i.test(String(error?.message)) && error?.code !== 'MissingDAEntry') throw error; }
       if (field instanceof PDFTextField && !failed) assert.equal(form._cache?.version, versionOf(doc._native), 'the listing stayed current');
       assert.deepEqual(form._infos().list, doc._native.formFields(), `${file}: ${field.getName()}`);
     }
@@ -32,7 +32,7 @@ test('the listing after flatten matches the native listing', async () => {
   for (const file of ['form_to_flatten.pdf', 'fancy_fields.pdf', 'dod_character.pdf']) {
     const doc = await PDFDocument.load(readFileSync(path.join(assets, file)));
     const form = doc.getForm();
-    try { form.flatten(); } catch (error) { if (!/MissingDA/.test(String(error?.message))) throw error; continue; }
+    try { form.flatten(); } catch (error) { if (error?.code !== 'MissingDAEntry') throw error; continue; }
     assert.deepEqual(form._infos().list, doc._native.formFields(), file);
   }
 });

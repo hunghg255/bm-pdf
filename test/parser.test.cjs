@@ -112,7 +112,7 @@ test('malformed xrefs, stream lengths, encryption and recursion load or fail lik
     outcomes.push(native);
   }
   assert.deepEqual(outcomes, ['throws', 'throws', { pages: 0 }, { pages: 0 }, 'throws', { pages: 0 }, { pages: 0 }]);
-  assert.throws(() => rewritePdf(cases[4]), /EncryptedPdf/);
+  assert.throws(() => rewritePdf(cases[4]), error => error.code === 'EncryptedPdf');
   const valid = classicPdf([catalog, emptyPages]);
   const endOfObjects = valid.indexOf(Buffer.from('xref'));
   for (let length = 0; length <= endOfObjects; length++) {

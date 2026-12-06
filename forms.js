@@ -1,5 +1,7 @@
 'use strict';
 
+const { translate: translateNativeError } = require('./native-errors');
+
 const references = new WeakMap();
 const { layoutText } = require('./text-layout');
 const { PDFRef } = require('./operators');
@@ -26,9 +28,15 @@ class PDFField {
     const form = this._form;
     // An edit changes only this field's entry: with a current listing, the
     // native call returns that entry and the listing stays current.
-    if (!form._frozen && form._cache !== undefined && form._cache.version === versionOf(native)) {
-      form._replaceInfo(native.editFormField({ ...edit, reference }));
-    } else native.editForm({ ...edit, reference });
+    try {
+      if (!form._frozen && form._cache !== undefined && form._cache.version === versionOf(native)) {
+        form._replaceInfo(native.editFormField({ ...edit, reference }));
+      } else native.editForm({ ...edit, reference });
+    } catch (error) {
+      // pdf-lib names the field in these errors.
+      if (error?.code === 'MissingDAEntry' || error?.code === 'MissingTfOperator') throw translateNativeError(Object.assign(new Error(error.code), { code: error.code }), { fieldName: this.getName() });
+      throw error;
+    }
     if (dirty) form._dirty.add(key(reference));
   }
   _flag(mask, enabled, dirty = false) { this._edit({ action: 'flags', clear: enabled ? 0 : mask, set: enabled ? mask : 0 }, dirty); }
@@ -391,7 +399,7 @@ class PDFForm {
     try {
       this.doc._native.createFormField(kind, name);
     } catch (error) {
-      if (error?.message === 'FieldAlreadyExists') throw new errors.FieldAlreadyExistsError(this._conflictingPart(parts));
+      if (error?.code === 'FieldAlreadyExists') throw new errors.FieldAlreadyExistsError(this._conflictingPart(parts));
       throw error;
     }
     return this.getField(name);

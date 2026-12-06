@@ -138,3 +138,23 @@ test('exported upstream error classes construct upstream messages', () => {
     assert.ok(native[name].prototype instanceof native.PDFParsingError, name);
   }
 });
+
+test('native failures reach callers with readable messages, their code and pdf-lib error classes', async () => {
+  const library = require('..');
+  const { humanize } = require('../native-errors.js');
+  assert.equal(humanize('InvalidXrefStream'), 'Invalid xref stream');
+  assert.equal(humanize('MissingDAEntry'), 'Missing DA entry');
+
+  await assert.rejects(library.PDFDocument.load(new Uint8Array([1, 2, 3])), error =>
+    error.code === 'InvalidPdfHeader' && error.message === 'Not a PDF file: no %PDF- header was found (InvalidPdfHeader)' && error.stack.includes(error.message));
+
+  const doc = await library.PDFDocument.create();
+  const field = doc.getForm().createTextField('person.name');
+  assert.throws(() => field.setFontSize(12), error =>
+    error instanceof library.MissingDAEntryError && error.code === 'MissingDAEntry' && error.message === 'No /DA (default appearance) entry found for field: person.name');
+
+  const page = doc.addPage();
+  const helvetica = await doc.embedFont(library.StandardFonts.Helvetica);
+  assert.throws(() => page.drawText('ư', { font: helvetica }), error => error.code === 'CharacterNotInWinAnsi' && /WinAnsi/.test(error.message));
+  await assert.rejects(doc.embedPng(new Uint8Array(16)), error => typeof error.code === 'string' && error.message.endsWith(`(${error.code})`) && error.message !== error.code);
+});

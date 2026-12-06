@@ -649,7 +649,7 @@ class PDFDocument {
     try {
       native = ignoreEncryption ? NativeDocument.loadWithOptions(input, true) : NativeDocument.load(input);
     } catch (error) {
-      if (error?.message === 'EncryptedPdf') throw new errors.EncryptedPDFError();
+      if (error?.code === 'EncryptedPdf' && !(error instanceof errors.EncryptedPDFError)) throw new errors.EncryptedPDFError();
       throw error;
     }
     adoptedNative = native;
