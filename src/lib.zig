@@ -15,7 +15,56 @@ pub const panic = if (is_wasm) std.debug.no_panic else std.debug.FullPanic(std.d
 /// Natively, saved bytes are handed to JS without a copy (an external Buffer
 /// freed by the garbage collector). A wasm external buffer would be a view of
 /// linear memory that a later memory.grow detaches, so wasm copies them out.
-const Saved = if (is_wasm) napi.Buffer else napi.OwnedBuffer;
+const Saved = if (is_wasm) napi.Buffer else SavedBuffer;
+
+/// napi.OwnedBuffer, except that freeing skips the safety fill: a safe
+/// build's `free` overwrites the block first, which for a saved PDF (often
+/// megabytes, freed by the garbage collector) writes every byte once more.
+const SavedBuffer = struct {
+    data: []u8,
+    allocator: std.mem.Allocator,
+
+    pub const napi_ts = .{ .literal = "Buffer" };
+
+    const Owner = struct {
+        data: []u8,
+        allocator: std.mem.Allocator,
+
+        fn finalize(_: napi.c.napi_env, _: ?*anyopaque, hint: ?*anyopaque) callconv(.c) void {
+            const owner: *Owner = @ptrCast(@alignCast(hint.?));
+            const allocator = owner.allocator;
+            release(allocator, owner.data);
+            allocator.destroy(owner);
+        }
+    };
+
+    fn release(allocator: std.mem.Allocator, data: []u8) void {
+        if (data.len != 0) allocator.rawFree(data, .@"1", @returnAddress());
+    }
+
+    pub fn napiAbandon(self: SavedBuffer, _: napi.Env) void {
+        release(self.allocator, self.data);
+    }
+
+    pub fn toNapi(self: SavedBuffer, env: napi.Env) napi.Error!napi.c.napi_value {
+        var result: napi.c.napi_value = null;
+        if (self.data.len == 0) {
+            try env.check(napi.c.napi_create_buffer(env.raw, 0, null, &result));
+            return result;
+        }
+        const owner = self.allocator.create(Owner) catch {
+            release(self.allocator, self.data);
+            return error.OutOfMemory;
+        };
+        owner.* = .{ .data = self.data, .allocator = self.allocator };
+        const status = napi.c.napi_create_external_buffer(env.raw, self.data.len, self.data.ptr, &Owner.finalize, owner, &result);
+        if (status == .ok) return result;
+        defer Owner.finalize(null, null, owner);
+        if (status != .no_external_buffers_allowed) try env.check(status);
+        try env.check(napi.c.napi_create_buffer_copy(env.raw, self.data.len, self.data.ptr, null, &result));
+        return result;
+    }
+};
 
 /// Large saved PDFs live in huge-page mappings (see huge_pages.zig).
 const saved_allocator = @import("huge_pages.zig").allocator;

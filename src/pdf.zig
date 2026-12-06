@@ -747,6 +747,13 @@ pub const Document = struct {
                 copier.share_source_data = true;
             }
         }
+        // Objects first read while copying keep their text, which the copy
+        // is then written from (see parser.Source.Template).
+        const recording = copier.share_source_data;
+        if (recording) copier.source.record_templates = true;
+        defer if (recording) {
+            copier.source.record_templates = false;
+        };
         const targets = try owned.alloc(parser.Object, indices.len);
         for (indices, targets) |index, *target| {
             target.* = try batch.graph.add(.null);

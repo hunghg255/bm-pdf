@@ -337,6 +337,9 @@ fn Scratch(comptime T: type) type {
     };
 }
 
+/// Where a reference was written in parsed text: `data[start..end]`.
+pub const ReferenceSpan = struct { start: usize, end: usize, reference: Ref };
+
 pub const Parser = struct {
     allocator: Allocator,
     data: []const u8,
@@ -345,6 +348,15 @@ pub const Parser = struct {
     /// When set, names without `#` escapes are returned as slices of `data`
     /// instead of copies; only for data that outlives the parsed objects.
     borrow: bool = false,
+    /// When set, receives where each reference (`N G R`) was read, in order.
+    references: ?*std.ArrayList(ReferenceSpan) = null,
+    /// Set when a dictionary repeated a key (the last value is kept).
+    repeated_key: bool = false,
+
+    fn noteReference(self: *Parser, start: usize, reference: Ref) !Object {
+        if (self.references) |list| try list.append(self.allocator, .{ .start = start, .end = self.position, .reference = reference });
+        return .{ .reference = reference };
+    }
 
     fn stringValue(self: *Parser, literal: bool) !Object {
         const start = self.position + 1;
@@ -432,6 +444,7 @@ pub const Parser = struct {
         if (self.keyword("null")) return .null;
         if (self.keyword("true")) return .{ .boolean = true };
         if (self.keyword("false")) return .{ .boolean = false };
+        const number_start = self.position;
         const numeric = try self.token();
         if (fastNumber(numeric)) |number| switch (number) {
             .real => |real| return .{ .real = real },
@@ -442,7 +455,7 @@ pub const Parser = struct {
                         self.position = after_number;
                         return .{ .integer = integer };
                     };
-                    if (self.keyword("R")) return .{ .reference = .{ .id = @intCast(integer), .generation = generation } };
+                    if (self.keyword("R")) return self.noteReference(number_start, .{ .id = @intCast(integer), .generation = generation });
                 }
                 self.position = after_number;
                 return .{ .integer = integer };
@@ -470,7 +483,7 @@ pub const Parser = struct {
                 self.position = after_number;
                 return .{ .integer = integer };
             };
-            if (self.keyword("R")) return .{ .reference = .{ .id = @intCast(integer), .generation = generation } };
+            if (self.keyword("R")) return self.noteReference(number_start, .{ .id = @intCast(integer), .generation = generation });
         }
         self.position = after_number;
         return .{ .integer = integer };
@@ -689,6 +702,7 @@ pub const Parser = struct {
                 if (std.mem.eql(u8, entry.key, key)) {
                     entry.value = item;
                     replaced = true;
+                    self.repeated_key = true;
                     break;
                 }
             }

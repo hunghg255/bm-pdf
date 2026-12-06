@@ -253,6 +253,10 @@ pub const Source = struct {
     entries: IdTable(Indirect) = .empty,
     trailer: Object = .null,
     object_streams: std.AutoHashMapUnmanaged(u32, ObjectStream) = .empty,
+    /// While set, objects read for the first time keep a template of their
+    /// text (see `Template`): set while copying pages into another document.
+    record_templates: bool = false,
+    templates: std.AutoHashMapUnmanaged(u32, *const Template) = .empty,
     revision: usize = 0,
     decoded_bytes: usize = 0,
     string_formats: objects.StringFormats = .{},
@@ -561,10 +565,15 @@ pub const Source = struct {
             if (index >= container.ids.len or container.ids[index] != reference.id) return error.InvalidObjectStreamIndex;
             const start = container.first + container.offsets[index];
             const end = if (index + 1 < container.ids.len) container.first + container.offsets[index + 1] else container.data.len;
-            var parser = Parser{ .allocator = self.arena.allocator(), .data = container.data[start..end], .string_formats = &self.string_formats, .borrow = true };
+            var spans: std.ArrayList(objects.ReferenceSpan) = .empty;
+            var parser = Parser{ .allocator = self.arena.allocator(), .data = container.data[start..end], .string_formats = &self.string_formats, .borrow = true, .references = if (self.record_templates) &spans else null };
+            parser.skip();
+            const value_start = parser.position;
             const value = try parser.value(0);
+            const value_end = parser.position;
             parser.skip();
             if (parser.position != parser.data.len) return error.InvalidObjectStream;
+            if (self.record_templates) try self.keepTemplate(reference.id, parser.data[value_start..value_end], value_start, false, &parser, &spans);
             entry.value = value;
             return value;
         }
@@ -584,11 +593,18 @@ pub const Source = struct {
 
     fn readObjectAt(self: *Source, offset: usize, reference: Ref, depth: usize) anyerror!Object {
         if (offset >= self.data.len) return error.InvalidObjectOffset;
+        var spans: std.ArrayList(objects.ReferenceSpan) = .empty;
         var parser = Parser{ .allocator = self.arena.allocator(), .data = self.data, .position = offset, .string_formats = &self.string_formats, .borrow = true };
         const id = try parser.readUnsigned(u32);
         const generation = try parser.readUnsigned(u16);
         if (id != reference.id or generation != reference.generation or !parser.keyword("obj")) return error.InvalidObjectHeader;
+        parser.skip();
+        const value_start = parser.position;
+        if (self.record_templates) parser.references = &spans;
         var value = try parser.value(0);
+        parser.references = null;
+        var value_end = parser.position;
+        var direct_length = true;
         if (value == .dictionary and parser.keyword("stream")) {
             while (parser.position < self.data.len and (self.data[parser.position] == 32 or self.data[parser.position] == 9)) parser.position += 1;
             if (parser.position == self.data.len) return error.InvalidStream;
@@ -597,6 +613,7 @@ pub const Source = struct {
                 if (parser.position < self.data.len and self.data[parser.position] == 10) parser.position += 1;
             } else if (self.data[parser.position] == 10) parser.position += 1 else return error.InvalidStream;
             var length = value.get("Length") orelse return error.MissingStreamLength;
+            direct_length = length != .reference;
             var references: usize = depth;
             while (length == .reference) {
                 references += 1;
@@ -608,10 +625,12 @@ pub const Source = struct {
             const bytes = self.data[parser.position..][0..size];
             parser.position += size;
             if (!parser.keyword("endstream")) return error.InvalidStreamLength;
+            value_end = parser.position;
             const dictionary = value.dictionary;
             value = .{ .stream = .{ .dictionary = dictionary, .data = bytes } };
         }
         if (!parser.keyword("endobj")) return error.MissingEndObject;
+        if (self.record_templates and direct_length) try self.keepTemplate(id, self.data[value_start..value_end], value_start, value == .stream, &parser, &spans);
         return value;
     }
 
@@ -863,6 +882,29 @@ pub const Source = struct {
         return .{ .text = data[start..parser.position], .stream = true, .length_span = length_span, .length = length };
     }
 
+    /// An object's original text with the places its references are
+    /// written, so a copy can be written with other object numbers.
+    pub const Template = struct {
+        raw: Raw,
+        /// In text order.
+        references: []const objects.ReferenceSpan,
+    };
+
+    /// Records `text` (the object's value, through `endstream` for a
+    /// stream) as object `id`'s template, unless its parse makes the text
+    /// unusable as it is: a repeated dictionary key, or an indirect stream
+    /// /Length.
+    fn keepTemplate(self: *Source, id: u32, text: []const u8, text_start: usize, stream: bool, parser: *const Parser, spans: *std.ArrayList(objects.ReferenceSpan)) !void {
+        if (parser.repeated_key) return;
+        for (spans.items) |*span| {
+            span.start -= text_start;
+            span.end -= text_start;
+        }
+        const result = try self.arena.allocator().create(Template);
+        result.* = .{ .raw = .{ .text = text, .stream = stream }, .references = spans.items };
+        try self.templates.put(self.arena.allocator(), id, result);
+    }
+
     /// The end of a non-stream object's value (starting at `start`, the
     /// object at `offset`) without tokenizing it: its text runs up to the
     /// last `endobj` before the next object in the file. Null (the caller
@@ -1103,7 +1145,44 @@ pub const Snapshot = struct {
     trailer: Object,
     string_formats: objects.StringFormats = .{},
 
-    pub const Entry = struct { generation: u16, value: Object };
+    pub const Entry = struct {
+        generation: u16,
+        value: Object,
+        /// Set for an unchanged copy of a source object: written as the
+        /// source's text with the copy's references.
+        copied: ?*const Copied = null,
+    };
+
+    pub const Copied = struct {
+        template: *const Source.Template,
+        /// The copy's references, one per template reference.
+        references: []const Ref,
+
+        fn write(self: *const Copied, writer: *std.Io.Writer) !void {
+            const raw = self.template.raw;
+            const text = raw.text;
+            var at: usize = 0;
+            for (self.template.references, self.references) |span, reference| {
+                try writePiece(writer, raw, at, span.start);
+                try objects.writeInteger(writer, reference.id);
+                try writer.writeByte(' ');
+                try objects.writeInteger(writer, reference.generation);
+                try writer.writeAll(" R");
+                at = span.end;
+            }
+            try writePiece(writer, raw, at, text.len);
+        }
+
+        /// `raw.text[from..to]`, with an indirect /Length written directly.
+        fn writePiece(writer: *std.Io.Writer, raw: Source.Raw, from: usize, to: usize) !void {
+            if (raw.length_span) |span| if (span[0] >= from and span[1] <= to) {
+                try writer.writeAll(raw.text[from..span[0]]);
+                try objects.writeInteger(writer, @intCast(raw.length));
+                return writer.writeAll(raw.text[span[1]..to]);
+            };
+            try writer.writeAll(raw.text[from..to]);
+        }
+    };
 
     fn baseEntry(self: *const Snapshot, id: u32) ?Indirect {
         const base = self.base orelse return null;
@@ -1169,13 +1248,13 @@ pub const Snapshot = struct {
         return ids.items;
     }
 
-    const Body = union(enum) { raw: Source.Raw, value: Object };
+    const Body = union(enum) { raw: Source.Raw, value: Object, copied: *const Copied };
 
     /// What to write for `id`: original text when unmodified and readable.
     /// Null for a source object that cannot be read at all: it is dropped,
     /// as loading a damaged file through recovery drops it.
     fn body(self: *const Snapshot, id: u32) !?struct { generation: u16, body: Body } {
-        if (self.entries.get(id)) |entry| return .{ .generation = entry.generation, .body = .{ .value = entry.value } };
+        if (self.entries.get(id)) |entry| return .{ .generation = entry.generation, .body = if (entry.copied) |copied| .{ .copied = copied } else .{ .value = entry.value } };
         const entry = self.baseEntry(id).?;
         if (try self.base.?.rawText(id)) |raw| return .{ .generation = entry.generation, .body = .{ .raw = raw } };
         const value = self.base.?.resolve(.{ .id = id, .generation = entry.generation }, 0) catch |failure| switch (failure) {
@@ -1189,6 +1268,7 @@ pub const Snapshot = struct {
         switch (item) {
             .raw => |raw| try raw.write(writer),
             .value => |value| try value.writeWithStringFormats(writer, &self.string_formats),
+            .copied => |copied| try copied.write(writer),
         }
     }
 
@@ -1204,6 +1284,13 @@ pub const Snapshot = struct {
         return current;
     }
 
+    /// `replace`, recording that the value is an unchanged copy of a
+    /// source object's text.
+    pub fn replaceCopied(self: *Snapshot, reference: Ref, value: Object, copied: *const Copied) !void {
+        try self.replace(reference, value);
+        self.entries.getPtr(reference.id).?.copied = copied;
+    }
+
     pub fn add(self: *Snapshot, value: Object) !Object {
         if (self.max_id == std.math.maxInt(u32)) return error.TooManyObjects;
         const id = self.max_id + 1;
@@ -1215,7 +1302,7 @@ pub const Snapshot = struct {
     pub fn replace(self: *Snapshot, reference: Ref, value: Object) !void {
         if (self.entries.getPtr(reference.id)) |entry| {
             if (entry.generation != reference.generation) return error.MissingPdfObject;
-            entry.value = value;
+            entry.* = .{ .generation = entry.generation, .value = value };
             return;
         }
         const entry = self.baseEntry(reference.id) orelse return error.MissingPdfObject;
@@ -1353,6 +1440,7 @@ pub const Snapshot = struct {
             const is_stream = switch (entry.body) {
                 .raw => |raw| raw.stream,
                 .value => |value| value == .stream,
+                .copied => |copied| copied.template.raw.stream,
             };
             const is_encrypt = if (encrypt) |reference| reference.id == id and reference.generation == entry.generation else false;
             if (pack == null or is_encrypt or is_stream or entry.generation != 0) {

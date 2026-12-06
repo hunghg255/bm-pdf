@@ -47,7 +47,9 @@ pub const Copier = struct {
                 self.formats = resolved.formats;
                 defer self.formats = outer;
                 const copied = try self.copy(resolved.value, depth + 1);
-                try self.destination.replace(target.reference, copied);
+                if (try self.textCopy(reference, resolved.value, resolved.formats)) |text| {
+                    try self.destination.replaceCopied(target.reference, copied, text);
+                } else try self.destination.replace(target.reference, copied);
                 break :blk target;
             },
             .name => |name| .{ .name = try self.own(name) },
@@ -78,6 +80,28 @@ pub const Copier = struct {
             } },
             else => value,
         };
+    }
+
+    /// For a source object copied unchanged, its text with the copy's
+    /// references, written instead of re-serializing the copy. Null where
+    /// the text does not hold exactly the references the parsed value
+    /// does (repeated keys, for one), or the copy differs from the source
+    /// (a page loses /Parent).
+    fn textCopy(self: *Copier, reference: parser.Ref, value: Object, formats: *const parser.objects.StringFormats) !?*const parser.Snapshot.Copied {
+        if (!self.share_source_data or formats != &self.source.string_formats) return null;
+        if (value == .dictionary) if (value.get("Type")) |kind| if (kind == .name and std.mem.eql(u8, kind.name, "Page")) return null;
+        const entry = self.source.entries.get(reference.id) orelse return null;
+        if (entry.generation != reference.generation) return null;
+        // Kept when the object was first read during a copy (whose parse
+        // the value is), not for objects read before.
+        const template = self.source.templates.get(reference.id) orelse return null;
+        const spans = template.references;
+        const allocator = self.destination.allocator;
+        const mapped = try uninitialized(allocator, parser.Ref, spans.len);
+        for (spans, mapped) |span, *target| target.* = self.references.get(span.reference) orelse return null;
+        const result = try allocator.create(parser.Snapshot.Copied);
+        result.* = .{ .template = template, .references = mapped };
+        return result;
     }
 
     /// Whether values read from `source` can be used as they are.
