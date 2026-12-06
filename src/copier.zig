@@ -5,7 +5,7 @@ const Object = parser.Object;
 pub const Copier = struct {
     source: *parser.Source,
     destination: *parser.Snapshot,
-    references: std.AutoHashMapUnmanaged(parser.Ref, parser.Ref) = .empty,
+    references: parser.objects.RefMap(parser.Ref) = .empty,
     /// Graphs whose objects replace the source's, latest last (a document's
     /// import batches, when copying from the document itself).
     overlay: []const Layer = &.{},

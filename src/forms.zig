@@ -270,7 +270,7 @@ pub fn defaultFont(snapshot: *parser.Snapshot, dictionary: Object, decode: Decod
 
 fn qualifiedName(snapshot: *parser.Snapshot, raw: Object, allocator: Allocator, decode: Decoder) ![]const u8 {
     var parts: std.ArrayList([]const u8) = .empty;
-    var seen: std.AutoHashMapUnmanaged(parser.Ref, void) = .empty;
+    var seen: parser.objects.RefMap(void) = .empty;
     var current = raw;
     var missing = false;
     while (true) {
@@ -393,12 +393,12 @@ pub fn list(snapshot: *parser.Snapshot, allocator: Allocator, decode: Decoder) !
     if (roots == .null) return allocator.alloc(Field, 0);
     if (roots != .array) return error.InvalidFormFields;
     var output: std.ArrayList(Field) = .empty;
-    var active: std.AutoHashMapUnmanaged(parser.Ref, void) = .empty;
+    var active: parser.objects.RefMap(void) = .empty;
     for (roots.array) |raw| try visit(snapshot, raw, allocator, decode, &output, &active, 0);
     return output.toOwnedSlice(allocator);
 }
 
-fn visit(snapshot: *parser.Snapshot, raw: Object, allocator: Allocator, decode: Decoder, output: *std.ArrayList(Field), active: *std.AutoHashMapUnmanaged(parser.Ref, void), depth: usize) anyerror!void {
+fn visit(snapshot: *parser.Snapshot, raw: Object, allocator: Allocator, decode: Decoder, output: *std.ArrayList(Field), active: *parser.objects.RefMap(void), depth: usize) anyerror!void {
     if (depth >= 128) return error.FormTreeTooDeep;
     if (raw != .reference) return;
     if (active.contains(raw.reference)) return error.CyclicFormTree;
@@ -423,6 +423,61 @@ fn visit(snapshot: *parser.Snapshot, raw: Object, allocator: Allocator, decode: 
     if (try terminalInfo(snapshot, raw, field, allocator, decode)) |info| try output.append(allocator, info);
 }
 
+/// Whether one of a field's widgets lacks a usable normal appearance (the
+/// listing's `needs_appearance`).
+fn widgetsNeedAppearance(snapshot: *parser.Snapshot, kind: Kind, widget_list: []const Object) !bool {
+    if (kind == .Signature) return false;
+    for (widget_list) |widget| {
+        if (kind == .CheckBox or kind == .RadioGroup) {
+            const appearance = try normalAppearance(snapshot, widget);
+            const state = try resolveKey(snapshot, try snapshot.dereference(widget), "AS");
+            if (appearance != .dictionary or (state == .name and appearance.get(state.name) == null)) return true;
+        } else {
+            const appearances = try resolveKey(snapshot, try snapshot.dereference(widget), "AP");
+            if (!try snapshot.isStream(appearances.get("N") orelse .null)) return true;
+        }
+    }
+    return false;
+}
+
+/// Whether a listed field would have `needs_appearance` set, walking the
+/// same fields as `list` without building their entries; stops at the first.
+pub fn anyNeedsAppearance(snapshot: *parser.Snapshot) !bool {
+    const form = try acroForm(snapshot);
+    const roots = try resolveKey(snapshot, form, "Fields");
+    if (roots == .null) return false;
+    if (roots != .array) return error.InvalidFormFields;
+    var active: parser.objects.RefMap(void) = .empty;
+    for (roots.array) |raw| if (try visitNeedsAppearance(snapshot, raw, &active, 0)) return true;
+    return false;
+}
+
+fn visitNeedsAppearance(snapshot: *parser.Snapshot, raw: Object, active: *parser.objects.RefMap(void), depth: usize) anyerror!bool {
+    if (depth >= 128) return error.FormTreeTooDeep;
+    if (raw != .reference) return false;
+    if (active.contains(raw.reference)) return error.CyclicFormTree;
+    try active.put(snapshot.allocator, raw.reference, {});
+    defer _ = active.remove(raw.reference);
+    const field = try snapshot.dereference(raw);
+    if (field != .dictionary) return false;
+    const kids = try resolveKey(snapshot, field, "Kids");
+    var nonterminal = false;
+    if (kids == .array) {
+        for (kids.array) |kid| {
+            if (kid == .reference and std.meta.eql(kid.reference, raw.reference)) continue;
+            const dictionary = try snapshot.dereference(kid);
+            if (dictionary == .dictionary and dictionary.get("T") != null) nonterminal = true;
+        }
+    } else if (kids != .null) return error.InvalidFieldKids;
+    if (nonterminal) {
+        for (kids.array) |kid| if (try visitNeedsAppearance(snapshot, kid, active, depth + 1)) return true;
+        return false;
+    }
+    const flags = try fieldFlags(snapshot, raw);
+    const kind = (try fieldKind(snapshot, raw, flags)) orelse return false;
+    return widgetsNeedAppearance(snapshot, kind, try widgets(snapshot, raw));
+}
+
 /// The listing entry of the terminal field `raw` (dictionary `field`), or
 /// null when it is not a field kind the listing reports.
 fn terminalInfo(snapshot: *parser.Snapshot, raw: Object, field: Object, allocator: Allocator, decode: Decoder) !?Field {
@@ -443,16 +498,7 @@ fn terminalInfo(snapshot: *parser.Snapshot, raw: Object, field: Object, allocato
     if (kind == .CheckBox and widget_list.len > 0) {
         if (try onValue(snapshot, widget_list[0])) |on| info.checked = value == .name and std.mem.eql(u8, on, value.name);
     }
-    if (kind != .Signature) for (widget_list) |widget| {
-        if (kind == .CheckBox or kind == .RadioGroup) {
-            const appearance = try normalAppearance(snapshot, widget);
-            const state = try resolveKey(snapshot, try snapshot.dereference(widget), "AS");
-            if (appearance != .dictionary or (state == .name and appearance.get(state.name) == null)) info.needs_appearance = true;
-        } else {
-            const appearances = try resolveKey(snapshot, try snapshot.dereference(widget), "AP");
-            if (!try snapshot.isStream(appearances.get("N") orelse .null)) info.needs_appearance = true;
-        }
-    };
+    info.needs_appearance = try widgetsNeedAppearance(snapshot, kind, widget_list);
     if (kind == .RadioGroup) {
         const exports = try radioExports(snapshot, field);
         const on_values = try radioOnValues(snapshot, raw);

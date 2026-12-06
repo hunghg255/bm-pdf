@@ -2,6 +2,19 @@ const std = @import("std");
 const Allocator = std.mem.Allocator;
 
 pub const Ref = struct { id: u32, generation: u16 = 0 };
+/// Hashing for `Ref` keys: one multiply instead of wyhash over the bytes.
+pub const RefContext = struct {
+    pub fn hash(_: RefContext, key: Ref) u64 {
+        const product = ((@as(u64, key.generation) << 32) | key.id) *% 0x9E3779B97F4A7C15;
+        return product ^ (product >> 29);
+    }
+    pub fn eql(_: RefContext, a: Ref, b: Ref) bool {
+        return a.id == b.id and a.generation == b.generation;
+    }
+};
+pub fn RefMap(comptime V: type) type {
+    return std.HashMapUnmanaged(Ref, V, RefContext, std.hash_map.default_max_load_percentage);
+}
 pub const StringFormat = struct { literal: bool, raw: []const u8 };
 pub const StringFormats = struct {
     own: std.AutoHashMapUnmanaged(usize, StringFormat) = .empty,
@@ -33,7 +46,7 @@ pub const Object = union(enum) {
             .stream => |stream| stream.dictionary,
             else => return null,
         };
-        for (entries) |entry| if (std.mem.eql(u8, entry.key, key)) return entry.value;
+        for (entries) |entry| if (keyEql(entry.key, key)) return entry.value;
         return null;
     }
 
@@ -738,7 +751,7 @@ pub const Parser = struct {
             const item = try self.value(depth + 1);
             var replaced = false;
             for (stack.items[base..]) |*entry| {
-                if (std.mem.eql(u8, entry.key, key)) {
+                if (keyEql(entry.key, key)) {
                     entry.value = item;
                     replaced = true;
                     self.repeated_key = true;
@@ -982,6 +995,14 @@ test "literal and hex string lexemes retain types and release failed allocations
 
 /// The next `\\`, `(` or `)` at or after `start` (data.len if none), 16 bytes
 /// at a time: literal strings are mostly plain text.
+/// `std.mem.eql` for dictionary keys, which mostly differ in length or
+/// first byte: those are compared inline before the full comparison.
+pub inline fn keyEql(a: []const u8, b: []const u8) bool {
+    if (a.len != b.len) return false;
+    if (a.len == 0) return true;
+    return a[0] == b[0] and std.mem.eql(u8, a[1..], b[1..]);
+}
+
 const dictionary_stops = blk: {
     var table: [256]bool = @splat(false);
     for ("<>[]/(%") |byte| table[byte] = true;
@@ -1040,7 +1061,7 @@ pub fn scanStreamDictionary(data: []const u8, start: usize) ?ScannedDictionary {
                 const name_start = at + 1;
                 at += 1;
                 while (at < data.len and !delimiter(data[at])) at += 1;
-                if (depth != 1 or !std.mem.eql(u8, data[name_start..at], "Length")) continue;
+                if (depth != 1 or !keyEql(data[name_start..at], "Length")) continue;
                 if (length != null) return null;
                 while (at < data.len and whitespace(data[at])) at += 1;
                 const value_start = at;

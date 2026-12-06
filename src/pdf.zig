@@ -223,6 +223,8 @@ pub const Document = struct {
     /// A base graph was asked for before: the next request builds the memo.
     snapshot_wanted: bool = false,
     copy_source: ?*CopySource = null,
+    /// The copy token pristineForCopy last answered true for (0: none).
+    pristine_token: u64 = 0,
     /// Sources of other documents whose stream data copied pages share.
     shared_sources: std.ArrayList(*parser.Source) = .empty,
     graph_view: ?*GraphView = null,
@@ -721,7 +723,11 @@ pub const Document = struct {
         var local: ?Document = null;
         defer if (local) |*document| document.deinit();
         // The cache lives on the donor, which is otherwise only read here.
-        const parsed: *Document = if (donor.pristineForCopy()) @constCast(donor) else if (token != 0) try @constCast(donor).copySource(token) else blk: {
+        // A token names the donor's state, so a pristine answer holds while
+        // the token does.
+        const pristine = (token != 0 and donor.pristine_token == token) or donor.pristineForCopy();
+        if (pristine and token != 0) @constCast(donor).pristine_token = token;
+        const parsed: *Document = if (pristine) @constCast(donor) else if (token != 0) try @constCast(donor).copySource(token) else blk: {
             const bytes = try donor.save(temporary.allocator());
             local = try Document.load(temporary.allocator(), bytes);
             break :blk &local.?;
@@ -1318,6 +1324,14 @@ pub const Document = struct {
         defer arena.deinit();
         var snapshot = try self.baseSnapshot(arena.allocator());
         return forms.list(&snapshot, allocator, decodeText);
+    }
+
+    /// Whether a field listed by formFields has `needs_appearance` set.
+    pub fn formNeedsAppearance(self: *const Document) !bool {
+        var arena = std.heap.ArenaAllocator.init(self.allocator);
+        defer arena.deinit();
+        var snapshot = try self.baseSnapshot(arena.allocator());
+        return forms.anyNeedsAppearance(&snapshot);
     }
 
     /// One field's listing entry (see formFields).

@@ -1639,7 +1639,7 @@ pub const DictionaryBuilder = struct {
 
     pub fn set(self: *DictionaryBuilder, allocator: Allocator, key: []const u8, value: Object) !void {
         var found = false;
-        for (self.entries.items) |*entry| if (entry.key.len == key.len and std.mem.eql(u8, entry.key, key)) {
+        for (self.entries.items) |*entry| if (objects.keyEql(entry.key, key)) {
             entry.value = value;
             found = true;
         };
@@ -1647,7 +1647,7 @@ pub const DictionaryBuilder = struct {
     }
 
     pub fn get(self: *const DictionaryBuilder, key: []const u8) ?Object {
-        for (self.entries.items) |entry| if (std.mem.eql(u8, entry.key, key)) return entry.value;
+        for (self.entries.items) |entry| if (objects.keyEql(entry.key, key)) return entry.value;
         return null;
     }
 
@@ -1685,7 +1685,7 @@ pub fn omit(allocator: Allocator, dictionary: Object, keys: []const []const u8) 
     var entries: std.ArrayList(objects.Entry) = .empty;
     for (dictionary.dictionary) |entry| {
         var skip = false;
-        for (keys) |key| if (std.mem.eql(u8, entry.key, key)) {
+        for (keys) |key| if (objects.keyEql(entry.key, key)) {
             skip = true;
             break;
         };
