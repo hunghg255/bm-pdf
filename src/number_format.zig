@@ -35,7 +35,17 @@ pub fn format(buffer: *[max_length]u8, value: f64) usize {
         @memcpy(buffer[0..2], "-0");
         return 2;
     }
-    if (!(@abs(value) < 1e15)) return (std.fmt.bufPrint(buffer, "{d}", .{value}) catch unreachable).len;
+    if (!(@abs(value) < 1e15) or @abs(value) < 1e-6) return (std.fmt.bufPrint(buffer, "{d}", .{value}) catch unreachable).len;
+    return formatSmall(buffer[0..small_length], value);
+}
+
+/// Longest text `formatSmall` writes, spare bytes of its fixed-size moves
+/// included.
+pub const small_length = 48;
+
+/// `format` for a value of magnitude in [1e-6, 1e15) (at most 6 zeros after
+/// the point, then at most 17 digits).
+pub fn formatSmall(buffer: *[small_length]u8, value: f64) usize {
     if (@abs(value) < limit and @trunc(value) == value) return formatScaled(buffer, value, 0);
     // Few decimals: exact by scaling. A value with d <= 4 decimals passes
     // the 4-decimal check too (its scaled value is then a multiple of
@@ -57,7 +67,7 @@ pub fn format(buffer: *[max_length]u8, value: f64) usize {
 
 /// `scaled` / 10^4 with its trailing zero decimals dropped (`scaled` is not
 /// a multiple of 10^4).
-fn formatFraction(buffer: *[max_length]u8, scaled: f64) usize {
+fn formatFraction(buffer: *[small_length]u8, scaled: f64) usize {
     var magnitude: u64 = @intFromFloat(@abs(scaled));
     var fraction = magnitude % 10000;
     magnitude /= 10000;
@@ -84,7 +94,7 @@ fn formatFraction(buffer: *[max_length]u8, scaled: f64) usize {
     return 32 - at;
 }
 
-fn formatShortest(buffer: *[max_length]u8, value: f64) usize {
+fn formatShortest(buffer: *[small_length]u8, value: f64) usize {
     const float = std.fmt.float;
     const decimal = float.binaryToDecimal(u64, @bitCast(value), std.math.floatMantissaBits(f64), std.math.floatExponentBits(f64), false, &float.Backend64_TablesFull);
     // Digits right-aligned ending at 24 (at most 17 of them), with room
@@ -155,7 +165,7 @@ inline fn digitsBefore(digits: []u8, end: usize, value: u64) usize {
     return at;
 }
 
-fn formatScaled(buffer: *[max_length]u8, scaled: f64, comptime decimals: usize) usize {
+fn formatScaled(buffer: *[small_length]u8, scaled: f64, comptime decimals: usize) usize {
     // Digits are written right-aligned ending at 32, then copied with a
     // fixed-size move (the buffer always has room for 32 bytes).
     var digits: [64]u8 = undefined;
@@ -202,6 +212,73 @@ fn formatInteger(buffer: *[20]u8, value: u64) usize {
     return length;
 }
 
+const LayoutPiece = struct { text: []const u8 = "", index: usize = 0, negate: bool = false };
+
+fn parseLayout(comptime layout: []const u8) []const LayoutPiece {
+    comptime {
+        var pieces: []const LayoutPiece = &.{};
+        var rest = layout;
+        while (std.mem.indexOfScalar(u8, rest, '{')) |open| {
+            if (open > 0) pieces = pieces ++ [_]LayoutPiece{.{ .text = rest[0..open] }};
+            const close = std.mem.indexOfScalarPos(u8, rest, open, '}').?;
+            const inner = rest[open + 1 .. close];
+            const negate = inner[0] == '-';
+            const digit = if (negate) inner[1..] else inner;
+            pieces = pieces ++ [_]LayoutPiece{.{ .index = digit[0] - '0', .negate = negate }};
+            rest = rest[close + 1 ..];
+        }
+        if (rest.len > 0) pieces = pieces ++ [_]LayoutPiece{.{ .text = rest }};
+        return pieces;
+    }
+}
+
+/// A number formatted once as `{d}` would, for writing it and its negation
+/// (`{d}` of `-value` is the same digits with the sign flipped).
+pub const Signed = struct {
+    /// A '-' followed by the digits of the magnitude.
+    text: [small_length + 1]u8,
+    length: usize,
+    negative: bool,
+
+    /// Null for a magnitude `formatSmall` does not take (other than 0).
+    pub fn init(value: f64) ?Signed {
+        var result: Signed = .{ .text = undefined, .length = 1, .negative = std.math.signbit(value) };
+        result.text[0] = '-';
+        const magnitude = @abs(value);
+        if (magnitude == 0) {
+            result.text[1] = '0';
+        } else if (magnitude >= 1e-6 and magnitude < 1e15) {
+            result.length = formatSmall(result.text[1..][0..small_length], magnitude);
+        } else return null;
+        return result;
+    }
+
+    /// Bytes `copy` may write (its text and spare bytes after it). It moves
+    /// them from index 0 or 1 of `text`; the longest text (sign, "0.", 5
+    /// zeros and 17 digits) fits in them.
+    pub const copy_length = 32;
+    comptime {
+        std.debug.assert(copy_length + 1 <= small_length + 1 and 1 + 2 + 5 + 17 <= copy_length);
+    }
+
+    /// Writes the number (`negate`: its negation) with a fixed-size move;
+    /// returns its length.
+    pub fn copy(self: *const Signed, out: *[copy_length]u8, negate: bool) usize {
+        const minus = self.negative != negate;
+        const start: usize = if (minus) 0 else 1;
+        out.* = self.text[start..][0..copy_length].*;
+        return self.length + 1 - start;
+    }
+
+    pub fn pos(self: *const Signed) []const u8 {
+        return if (self.negative) self.text[0 .. self.length + 1] else self.text[1 .. self.length + 1];
+    }
+
+    pub fn neg(self: *const Signed) []const u8 {
+        return if (self.negative) self.text[1 .. self.length + 1] else self.text[0 .. self.length + 1];
+    }
+};
+
 /// Appends PDF content text to a byte list without the formatting machinery
 /// of `std.Io.Writer`: `print` takes `{}` placeholders for f64 numbers
 /// (written as `{d}` would), strings and integers.
@@ -211,6 +288,27 @@ pub const Emitter = struct {
 
     pub fn raw(self: Emitter, bytes: []const u8) !void {
         try self.list.appendSlice(self.allocator, bytes);
+    }
+
+    /// Writes `layout`: text in which `{N}` stands for `values[N]` and
+    /// `{-N}` for its negation (N a single digit), with one capacity check
+    /// and fixed-size moves.
+    pub fn signed(self: Emitter, comptime layout: []const u8, values: []const Signed) !void {
+        const pieces = comptime parseLayout(layout);
+        comptime var bound: usize = 0;
+        inline for (pieces) |piece| bound += if (piece.text.len > 0) piece.text.len else Signed.copy_length;
+        try self.list.ensureUnusedCapacity(self.allocator, bound);
+        const out = self.list.unusedCapacitySlice()[0..bound];
+        var used: usize = 0;
+        inline for (pieces) |piece| {
+            if (piece.text.len > 0) {
+                out[used..][0..piece.text.len].* = piece.text[0..piece.text.len].*;
+                used += piece.text.len;
+            } else {
+                used += values[piece.index].copy(out[used..][0..Signed.copy_length], piece.negate);
+            }
+        }
+        self.list.items.len += used;
     }
 
     pub fn number(self: Emitter, value: f64) !void {
@@ -294,6 +392,17 @@ fn expectSame(value: f64) !void {
         std.debug.print("value {e}\n", .{value});
         return failure;
     };
+}
+
+test "a signed number writes as {d} writes the value and its negation" {
+    for ([_]f64{ 0, -0.0, 1, -2.5, 4.41827799864635, -2.761423749153968, 1e-6, -0.0000012345678901234567, 999999999999999.9, 123456.789 }) |value| {
+        const signed = Signed.init(value).?;
+        var buffer: [1024]u8 = undefined;
+        try std.testing.expectEqualStrings(try std.fmt.bufPrint(&buffer, "{d}", .{value}), signed.pos());
+        try std.testing.expectEqualStrings(try std.fmt.bufPrint(&buffer, "{d}", .{-value}), signed.neg());
+    }
+    try std.testing.expect(Signed.init(1e15) == null);
+    try std.testing.expect(Signed.init(-9e-7) == null);
 }
 
 test "fast number formatting matches {d}" {

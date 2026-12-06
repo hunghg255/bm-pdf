@@ -2285,6 +2285,17 @@ pub const Document = struct {
             const control_x = horizontal * factor;
             const control_y = vertical * factor;
             try validNumbers(&.{ control_x, control_y });
+            // Each of the four magnitudes is formatted once, and its
+            // negation written as a sign before the same digits (as `{d}`
+            // writes it), instead of formatting 21 numbers.
+            const Signed = @import("number_format.zig").Signed;
+            if (Signed.init(horizontal)) |h| if (Signed.init(vertical)) |v| if (Signed.init(control_x)) |cx| if (Signed.init(control_y)) |cy| {
+                // Each magnitude formatted once; a negation is the same
+                // digits with the sign flipped, as `{d}` writes it.
+                try e.signed("{-0} 0 m\n{-0} {-3} {-2} {-1} 0 {-1} c\n{2} {-1} {0} {-3} {0} 0 c\n{0} {3} {2} {1} 0 {1} c\n{-2} {1} {-0} {3} {-0} 0 c\nh\n", &.{ h, v, cx, cy });
+                try e.raw(if (fill != null and stroke) "B\nQ\n" else if (stroke) "S\nQ\n" else if (fill != null) "f\nQ\n" else "n\nQ\n");
+                return self.endEmit(page, state);
+            };
             try e.print("{} 0 m\n{} {} {} {} 0 {} c\n{} {} {} {} {} 0 c\n{} {} {} {} 0 {} c\n{} {} {} {} {} 0 c\nh\n", .{
                 -horizontal, -horizontal, -control_y,  -control_x, -vertical,  -vertical,
                 control_x,   -vertical,   horizontal,  -control_y, horizontal, horizontal,
