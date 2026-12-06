@@ -219,6 +219,8 @@ pub const Document = struct {
     context_max_id: u32 = 0,
     embedded: std.ArrayList(embedded_pages.Embedded) = .empty,
     snapshot_cache: ?*SnapshotCache = null,
+    /// A base graph was asked for before: the next request builds the memo.
+    snapshot_wanted: bool = false,
     copy_source: ?*CopySource = null,
     /// Sources of other documents whose stream data copied pages share.
     shared_sources: std.ArrayList(*parser.Source) = .empty,
@@ -395,6 +397,22 @@ pub const Document = struct {
         return &cache.document;
     }
 
+    /// Merges import batches, in order, into `graph`.
+    fn applyImportBatches(graph: *parser.Snapshot, allocator: Allocator, batches: []const *ImportBatch) !void {
+        var incoming: usize = 0;
+        for (batches) |batch| incoming += batch.graph.entries.count();
+        try graph.entries.ensureUnusedCapacity(allocator, @intCast(@min(incoming, std.math.maxInt(u32))));
+        for (batches) |batch| {
+            var iterator = batch.graph.entries.iterator();
+            while (iterator.next()) |entry| try graph.entries.put(allocator, entry.key_ptr.*, entry.value_ptr.*);
+            var removed = batch.removed.keyIterator();
+            while (removed.next()) |id| try graph.remove(id.*);
+            graph.max_id = @max(graph.max_id, batch.graph.max_id);
+            if (batch.graph.trailer.get("Root")) |root| graph.trailer = try parser.put(allocator, graph.trailer, "Root", root);
+            if (batch.graph.trailer.get("Info")) |info| graph.trailer = try parser.put(allocator, graph.trailer, "Info", info);
+        }
+    }
+
     fn refreshSnapshotCache(self: *Document) !*SnapshotCache {
         if (self.snapshot_cache) |cache| {
             const valid = cache.applied <= self.imports.items.len and (cache.applied == 0 or self.imports.items[cache.applied - 1] == cache.last.?);
@@ -413,18 +431,10 @@ pub const Document = struct {
         }
         const cache = self.snapshot_cache.?;
         errdefer self.dropSnapshotCache();
-        const owned = cache.arena.allocator();
-        for (self.imports.items[cache.applied..]) |batch| {
-            var iterator = batch.graph.entries.iterator();
-            while (iterator.next()) |entry| try cache.graph.entries.put(owned, entry.key_ptr.*, entry.value_ptr.*);
-            var removed = batch.removed.keyIterator();
-            while (removed.next()) |id| try cache.graph.remove(id.*);
-            cache.graph.max_id = @max(cache.graph.max_id, batch.graph.max_id);
-            if (batch.graph.trailer.get("Root")) |root| cache.graph.trailer = try parser.put(owned, cache.graph.trailer, "Root", root);
-            if (batch.graph.trailer.get("Info")) |info| cache.graph.trailer = try parser.put(owned, cache.graph.trailer, "Info", info);
-            cache.applied += 1;
-            cache.last = batch;
-        }
+        const pending = self.imports.items[cache.applied..];
+        try applyImportBatches(&cache.graph, cache.arena.allocator(), pending);
+        cache.applied += pending.len;
+        if (pending.len != 0) cache.last = pending[pending.len - 1];
         return cache;
     }
 
@@ -1249,8 +1259,15 @@ pub const Document = struct {
     fn baseSnapshot(self: *const Document, allocator: Allocator) !parser.Snapshot {
         // The cache is an internal memo; documents are never placed in
         // read-only memory, so updating it from const readers is sound.
-        const cache = try @constCast(self).refreshSnapshotCache();
-        var snapshot = try cache.graph.clone(allocator);
+        const mutable = @constCast(self);
+        var snapshot = if (self.snapshot_cache == null and !self.snapshot_wanted) direct: {
+            // The memo pays for itself from the second request on: the
+            // first builds its graph straight into `allocator`.
+            mutable.snapshot_wanted = true;
+            var graph = if (self.source) |source| try source.snapshot(allocator) else parser.Snapshot{ .allocator = allocator, .trailer = .{ .dictionary = &.{} } };
+            try applyImportBatches(&graph, allocator, self.imports.items);
+            break :direct graph;
+        } else try (try mutable.refreshSnapshotCache()).graph.clone(allocator);
         snapshot.max_id = @max(snapshot.max_id, self.context_max_id, self.synthetic_base);
         snapshot.string_formats.context = self;
         snapshot.string_formats.lookup = stringFormat;
