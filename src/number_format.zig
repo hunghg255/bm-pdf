@@ -4,7 +4,7 @@
 //! formatting, so the output is byte-identical to `{d}`.
 const std = @import("std");
 
-const powers = [_]f64{ 1, 1e1, 1e2, 1e3, 1e4, 1e5, 1e6, 1e7, 1e8, 1e9 };
+const powers = [_]f64{ 1, 1e1, 1e2, 1e3, 1e4 };
 const limit: f64 = 9007199254740992; // 2^53
 
 /// Longest text `format` can produce.
@@ -36,26 +36,79 @@ pub fn format(buffer: *[max_length]u8, value: f64) usize {
         return 2;
     }
     if (!(@abs(value) < 1e15)) return (std.fmt.bufPrint(buffer, "{d}", .{value}) catch unreachable).len;
-    // Few decimals: exact by scaling. Otherwise the shortest round-trip
-    // digits, laid out as `{d}` lays them out.
-    inline for (powers[0..5], 0..) |power, decimals| {
-        const scaled = @round(value * power);
-        if (@abs(scaled) < limit and scaled / power == value) return formatScaled(buffer, scaled, decimals);
+    if (@abs(value) < limit and @trunc(value) == value) return formatScaled(buffer, value, 0);
+    // Few decimals: exact by scaling. A value with d <= 4 decimals passes
+    // the 4-decimal check too (its scaled value is then a multiple of
+    // 10^(4 - d)), so one check finds them all and the trailing zeros give
+    // d. Otherwise the shortest round-trip digits, laid out as `{d}` does.
+    const scaled = @round(value * 1e4);
+    // Below 2^50 the scaled product is within a quarter of the exact one,
+    // so it rounds to the same integer the d-decimal check would find.
+    if (@abs(scaled) < 0x1p50) {
+        if (scaled / 1e4 == value) return formatFraction(buffer, scaled);
+        return formatShortest(buffer, value);
+    }
+    inline for (powers[1..5], 1..) |power, decimals| {
+        const candidate = @round(value * power);
+        if (@abs(candidate) < limit and candidate / power == value) return formatScaled(buffer, candidate, decimals);
     }
     return formatShortest(buffer, value);
+}
+
+/// `scaled` / 10^4 with its trailing zero decimals dropped (`scaled` is not
+/// a multiple of 10^4).
+fn formatFraction(buffer: *[max_length]u8, scaled: f64) usize {
+    var magnitude: u64 = @intFromFloat(@abs(scaled));
+    var fraction = magnitude % 10000;
+    magnitude /= 10000;
+    var decimals: usize = 4;
+    while (fraction % 10 == 0) {
+        fraction /= 10;
+        decimals -= 1;
+    }
+    var digits: [64]u8 = undefined;
+    var at: usize = 32;
+    for (0..decimals) |_| {
+        at -= 1;
+        digits[at] = '0' + @as(u8, @intCast(fraction % 10));
+        fraction /= 10;
+    }
+    at -= 1;
+    digits[at] = '.';
+    at = digitsBefore(&digits, at, magnitude);
+    if (scaled < 0) {
+        at -= 1;
+        digits[at] = '-';
+    }
+    buffer[0..32].* = digits[at..][0..32].*;
+    return 32 - at;
 }
 
 fn formatShortest(buffer: *[max_length]u8, value: f64) usize {
     const float = std.fmt.float;
     const decimal = float.binaryToDecimal(u64, @bitCast(value), std.math.floatMantissaBits(f64), std.math.floatExponentBits(f64), false, &float.Backend64_TablesFull);
-    var digits: [20]u8 = undefined;
-    const significant = digits[digitsBefore(&digits, digits.len, decimal.mantissa)..];
+    // Digits right-aligned ending at 24 (at most 17 of them), with room
+    // after for the fixed-size moves below.
+    var digits: [48]u8 = undefined;
+    const start = digitsBefore(&digits, 24, decimal.mantissa);
+    const count = 24 - start;
     var index: usize = 0;
     if (decimal.sign) {
         buffer[0] = '-';
         index = 1;
     }
-    const point = decimal.exponent + @as(i32, @intCast(significant.len));
+    const point = decimal.exponent + @as(i32, @intCast(count));
+    if (decimal.exponent < 0 and point > 0) {
+        // The usual case: digits before and after the point. `point` is at
+        // most 15 (the value is below 1e15), so the moves stay inside the
+        // buffer.
+        const whole: usize = @intCast(point);
+        buffer[index..][0..24].* = digits[start..][0..24].*;
+        buffer[index + whole] = '.';
+        buffer[index + whole + 1 ..][0..24].* = digits[start + whole ..][0..24].*;
+        return index + count + 1;
+    }
+    const significant = digits[start..24];
     if (decimal.exponent >= 0) {
         @memcpy(buffer[index..][0..significant.len], significant);
         index += significant.len;
@@ -63,23 +116,13 @@ fn formatShortest(buffer: *[max_length]u8, value: f64) usize {
         @memset(buffer[index..][0..zeros], '0');
         return index + zeros;
     }
-    if (point <= 0) {
-        const zeros: usize = @intCast(-point);
-        @memcpy(buffer[index..][0..2], "0.");
-        index += 2;
-        @memset(buffer[index..][0..zeros], '0');
-        index += zeros;
-        @memcpy(buffer[index..][0..significant.len], significant);
-        return index + significant.len;
-    }
-    const whole: usize = @intCast(point);
-    @memcpy(buffer[index..][0..whole], significant[0..whole]);
-    index += whole;
-    buffer[index] = '.';
-    index += 1;
-    const fraction = significant[whole..];
-    @memcpy(buffer[index..][0..fraction.len], fraction);
-    return index + fraction.len;
+    const zeros: usize = @intCast(-point);
+    @memcpy(buffer[index..][0..2], "0.");
+    index += 2;
+    @memset(buffer[index..][0..zeros], '0');
+    index += zeros;
+    @memcpy(buffer[index..][0..significant.len], significant);
+    return index + significant.len;
 }
 
 const pairs: *const [200]u8 = block: {
@@ -258,12 +301,12 @@ test "fast number formatting matches {d}" {
     for (fixed) |value| try expectSame(value);
     var random = std.Random.DefaultPrng.init(42);
     const r = random.random();
-    for (0..200_000) |index| {
+    for (0..400_000) |index| {
         const value = switch (index % 5) {
             0 => r.float(f64) * 1000 - 500,
             1 => @as(f64, @floatFromInt(r.intRangeAtMost(i64, -100000, 100000))) / 100,
             2 => @as(f64, @floatFromInt(r.intRangeAtMost(i64, -1000000, 1000000))) / 1000 * 0.37,
-            3 => @as(f64, @floatFromInt(r.int(u16))) / 255,
+            3 => if (index % 2 == 0) @as(f64, @floatFromInt(r.int(u16))) / 255 else @as(f64, @floatFromInt(r.intRangeAtMost(i64, -999_999_999_999_999, 999_999_999_999_999))) / ([_]f64{ 1, 10, 100, 1000, 10000, 100000 })[r.uintLessThan(usize, 6)],
             else => @as(f64, @bitCast(r.int(u64))),
         };
         if (std.math.isFinite(value)) try expectSame(value);
