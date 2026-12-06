@@ -1,0 +1,49 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Playground · bm-pdf</title>
+<meta name="description" content="Write pdf-lib code, run it with bm-pdf in your browser, see the PDF, and compare with pdf-lib.">
+<link rel="icon" href="assets/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="assets/site.css">
+<link rel="stylesheet" href="assets/playground.css">
+</head>
+<body class="playground">
+{{HEADER}}
+<main class="pg" id="main">
+  <aside class="pg-examples" aria-label="Examples">
+    <h2>Examples</h2>
+    <ul id="example-list"></ul>
+  </aside>
+  <section class="pg-editor" aria-label="Code">
+    <div class="pg-toolbar">
+      <label class="engine">Run with
+        <select id="engine">
+          <option value="bm-pdf">bm-pdf</option>
+          <option value="pdf-lib">pdf-lib 1.17.1</option>
+          <option value="both">both, and compare</option>
+        </select>
+      </label>
+      <label class="repeat" title="Run the code this many times and report the median time">Runs
+        <select id="repeat"><option>1</option><option>5</option><option>15</option></select>
+      </label>
+      <span class="spacer"></span>
+      <label class="button secondary small file" title="Your PDF is used by upload(); it stays in this browser tab">Open PDF…<input id="file" type="file" accept="application/pdf,.pdf" hidden></label>
+      <button class="button secondary small" id="share" type="button" title="Copy a link to this code">Share</button>
+      <button class="button small" id="run" type="button" title="Ctrl/⌘ + Enter">Run ▸</button>
+    </div>
+    <div id="editor" class="pg-code"></div>
+    <div class="pg-hint">The code is the body of an async function. It gets <code>PDFLib</code>, <code>fontkit</code>, <code>asset(name)</code>, <code>upload()</code> and <code>log(…)</code>, and returns the PDF bytes or a <code>PDFDocument</code>. <kbd>Ctrl</kbd>/<kbd>⌘</kbd> + <kbd>Enter</kbd> runs it.</div>
+  </section>
+  <section class="pg-output" aria-label="Result">
+    <div class="pg-status" id="status" role="status" aria-live="polite">Loading the engine…</div>
+    <div class="pg-results" id="results"></div>
+    <div class="pg-preview" id="preview"><p class="empty">The PDF appears here after a run.</p></div>
+    <details class="pg-console" id="console-box" open><summary>Console</summary><pre id="console"></pre></details>
+  </section>
+</main>
+<script src="vendor/fontkit.umd.min.js"></script>
+<script type="module" src="assets/playground.js"></script>
+</body>
+</html>

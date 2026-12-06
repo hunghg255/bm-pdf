@@ -56,6 +56,10 @@ jobs:
           npm install --no-save playwright
           npx playwright install --with-deps chromium
           npm run test:browser
+      - name: Documentation site and playground (every example, bm-pdf and pdf-lib)
+        run: |
+          npm run build:site
+          npm run test:site
 
   package:
     name: Build package

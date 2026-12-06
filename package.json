@@ -33,14 +33,21 @@
     "bench": "node bench/compare.cjs",
     "bench:browser": "node bench/run-browser.cjs",
     "fetch:references": "node scripts/fetch-references.cjs",
-    "build:prebuilds": "node scripts/build-prebuilds.cjs"
+    "build:prebuilds": "node scripts/build-prebuilds.cjs",
+    "build:site": "node scripts/build-site.cjs",
+    "test:site": "node --test test/site/run.cjs"
   },
   "engines": {
     "node": ">=18.17"
   },
   "devDependencies": {
+    "@codemirror/lang-javascript": "^6.2.5",
+    "@codemirror/theme-one-dark": "^6.1.3",
+    "@lezer/highlight": "^1.2.5",
+    "@lezer/javascript": "^1.5.7",
     "@pdf-lib/fontkit": "^1.1.1",
     "buffer": "^6.0.3",
+    "codemirror": "^6.0.2",
     "esbuild": "^0.28.2",
     "pdf-lib": "1.17.1"
   },
