@@ -304,6 +304,12 @@ fn readDynamic(bits: *Bits, tables: *Tables) Error!void {
 }
 
 fn block(allocator: Allocator, output: *std.ArrayList(u8), bits: *Bits, tables: *const Tables, limit: usize) Error!void {
+    // The hot loop of every inflate, audited instead of checked: table
+    // indexes are below 2^bits (first level) or inside the subtable `build`
+    // sized and bounds-checked; writes stay within the capacity reserved
+    // just before them (match length plus eight spare bytes); match sources
+    // start at or after 0 because `distance <= start` is checked.
+    @setRuntimeSafety(false);
     const literals: []const u32 = &tables.literals.entries;
     const distances: []const u32 = &tables.distances.entries;
     while (true) {

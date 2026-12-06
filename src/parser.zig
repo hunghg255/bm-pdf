@@ -35,6 +35,182 @@ pub fn IdMap(comptime V: type) type {
     return std.HashMapUnmanaged(u32, V, IdContext, std.hash_map.default_max_load_percentage);
 }
 
+/// Object number -> value, as an array indexed by number while numbers stay
+/// dense (as cross-reference tables make them), with a hash map for the
+/// rest: lookups are an index instead of a hash probe. The array only grows
+/// to cover a number below twice the entry count plus 4096, so a file naming
+/// a few huge numbers cannot make it large. Iteration visits the array in
+/// ascending order, then the map.
+pub fn IdTable(comptime V: type) type {
+    return struct {
+        const Self = @This();
+        const Slot = struct { value: V, present: bool };
+
+        dense: []Slot = &.{},
+        dense_count: u32 = 0,
+        sparse: IdMap(V) = .empty,
+
+        pub const empty: Self = .{};
+
+        pub fn deinit(self: *Self, allocator: Allocator) void {
+            allocator.free(self.dense);
+            self.sparse.deinit(allocator);
+            self.* = undefined;
+        }
+
+        pub fn count(self: *const Self) u32 {
+            return self.dense_count + self.sparse.count();
+        }
+
+        pub inline fn getPtr(self: *const Self, id: u32) ?*V {
+            if (id < self.dense.len) {
+                const slot = &self.dense[id];
+                return if (slot.present) &slot.value else null;
+            }
+            return self.sparse.getPtr(id);
+        }
+
+        pub inline fn get(self: *const Self, id: u32) ?V {
+            return if (self.getPtr(id)) |value| value.* else null;
+        }
+
+        pub inline fn contains(self: *const Self, id: u32) bool {
+            return self.getPtr(id) != null;
+        }
+
+        /// Room for `additional` more entries numbered densely from here.
+        pub fn ensureUnusedCapacity(self: *Self, allocator: Allocator, additional: u32) !void {
+            _ = try self.grow(allocator, @min(self.count() +| additional, std.math.maxInt(u32) - 1));
+        }
+
+        /// Whether `id` now has a slot in the array (moving map entries the
+        /// new slots cover).
+        fn grow(self: *Self, allocator: Allocator, id: u32) !bool {
+            if (id < self.dense.len) return true;
+            const limit = @as(u64, self.count()) * 2 + 4096;
+            if (id >= limit) return false;
+            const length: usize = @intCast(@min(limit, @max(@as(u64, id) + 1, @as(u64, self.dense.len) * 2)));
+            const old = self.dense.len;
+            self.dense = try allocator.realloc(self.dense, length);
+            for (self.dense[old..]) |*slot| slot.present = false;
+            if (self.sparse.count() > 0) {
+                var moved: std.ArrayList(u32) = .empty;
+                defer moved.deinit(allocator);
+                var keys = self.sparse.keyIterator();
+                while (keys.next()) |key| if (key.* < length) try moved.append(allocator, key.*);
+                for (moved.items) |key| {
+                    self.dense[key] = .{ .value = self.sparse.get(key).?, .present = true };
+                    self.dense_count += 1;
+                    _ = self.sparse.remove(key);
+                }
+            }
+            return true;
+        }
+
+        pub const GetOrPutResult = struct { found_existing: bool, value_ptr: *V };
+
+        pub fn getOrPut(self: *Self, allocator: Allocator, id: u32) !GetOrPutResult {
+            if (try self.grow(allocator, id)) {
+                const slot = &self.dense[id];
+                const found = slot.present;
+                if (!found) {
+                    slot.present = true;
+                    self.dense_count += 1;
+                }
+                return .{ .found_existing = found, .value_ptr = &slot.value };
+            }
+            const result = try self.sparse.getOrPut(allocator, id);
+            return .{ .found_existing = result.found_existing, .value_ptr = result.value_ptr };
+        }
+
+        pub fn put(self: *Self, allocator: Allocator, id: u32, value: V) !void {
+            (try self.getOrPut(allocator, id)).value_ptr.* = value;
+        }
+
+        pub const Entry = struct { key_ptr: *const u32, value_ptr: *V };
+
+        pub const Iterator = struct {
+            table: *const Self,
+            index: usize = 0,
+            key: u32 = 0,
+            sparse: IdMap(V).Iterator,
+
+            pub inline fn next(self: *Iterator) ?Entry {
+                while (self.index < self.table.dense.len) {
+                    const index = self.index;
+                    self.index += 1;
+                    const slot = &self.table.dense[index];
+                    if (!slot.present) continue;
+                    self.key = @intCast(index);
+                    return .{ .key_ptr = &self.key, .value_ptr = &slot.value };
+                }
+                const entry = self.sparse.next() orelse return null;
+                return .{ .key_ptr = entry.key_ptr, .value_ptr = entry.value_ptr };
+            }
+        };
+
+        pub fn iterator(self: *const Self) Iterator {
+            return .{ .table = self, .sparse = self.sparse.iterator() };
+        }
+
+        pub const ValueIterator = struct {
+            inner: Iterator,
+            pub fn next(self: *ValueIterator) ?*V {
+                return if (self.inner.next()) |entry| entry.value_ptr else null;
+            }
+        };
+
+        pub fn valueIterator(self: *const Self) ValueIterator {
+            return .{ .inner = self.iterator() };
+        }
+    };
+}
+
+test "id tables keep dense and sparse numbers apart and together" {
+    const allocator = std.testing.allocator;
+    var table: IdTable(u64) = .empty;
+    defer table.deinit(allocator);
+    var reference: std.AutoHashMapUnmanaged(u32, u64) = .empty;
+    defer reference.deinit(allocator);
+    var state: u32 = 1;
+    for (0..20000) |step| {
+        state = state *% 1664525 +% 1013904223;
+        // Mostly dense numbers, some huge ones, in no particular order.
+        const id: u32 = if (step % 7 == 0) state | 0x4000_0000 else state % 9000;
+        try table.put(allocator, id, step);
+        try reference.put(allocator, id, step);
+        if (step % 5 == 0) {
+            const result = try table.getOrPut(allocator, id +% 1);
+            if (!result.found_existing) result.value_ptr.* = 0;
+            const expected = try reference.getOrPut(allocator, id +% 1);
+            try std.testing.expectEqual(expected.found_existing, result.found_existing);
+            if (!expected.found_existing) expected.value_ptr.* = 0;
+        }
+    }
+    try std.testing.expectEqual(reference.count(), table.count());
+    var entries = reference.iterator();
+    while (entries.next()) |entry| try std.testing.expectEqual(entry.value_ptr.*, table.get(entry.key_ptr.*).?);
+    try std.testing.expect(!table.contains(0x3fff_ffff));
+    var seen: usize = 0;
+    var previous: ?u32 = null;
+    var iterator = table.iterator();
+    while (iterator.next()) |entry| : (seen += 1) {
+        try std.testing.expectEqual(reference.get(entry.key_ptr.*).?, entry.value_ptr.*);
+        // Array entries come first, ascending.
+        if (entry.key_ptr.* < table.dense.len) {
+            if (previous) |last| try std.testing.expect(entry.key_ptr.* > last);
+            previous = entry.key_ptr.*;
+        }
+    }
+    try std.testing.expectEqual(reference.count(), seen);
+    // Huge numbers alone never make the array large.
+    var sparse_only: IdTable(u8) = .empty;
+    defer sparse_only.deinit(allocator);
+    for (0..100) |index| try sparse_only.put(allocator, @intCast(0x1000_0000 + index * 4096), 1);
+    try std.testing.expect(sparse_only.dense.len <= 4096);
+    try std.testing.expectEqual(@as(u32, 100), sparse_only.count());
+}
+
 /// `id generation obj` and a newline (std's formatted print costs several
 /// times more per object).
 fn writeObjectHeader(writer: *std.Io.Writer, id: u32, generation: u16) !void {
@@ -74,7 +250,7 @@ test "object number maps stay fast for sparse numbers" {
 pub const Source = struct {
     arena: std.heap.ArenaAllocator,
     data: []const u8 = "",
-    entries: IdMap(Indirect) = .empty,
+    entries: IdTable(Indirect) = .empty,
     trailer: Object = .null,
     object_streams: std.AutoHashMapUnmanaged(u32, ObjectStream) = .empty,
     revision: usize = 0,
@@ -949,10 +1125,15 @@ pub const Snapshot = struct {
         var own = self.entries.keyIterator();
         while (own.next()) |id| ids.appendAssumeCapacity(id.*);
         if (self.base) |base| {
+            // baseEntry's test, without looking each entry up again.
+            const removals = self.removed.count() != 0;
             var iterator = base.entries.iterator();
             while (iterator.next()) |entry| {
                 const id = entry.key_ptr.*;
-                if (!self.entries.contains(id) and self.baseEntry(id) != null) ids.appendAssumeCapacity(id);
+                if (!entry.value_ptr.active or self.entries.contains(id)) continue;
+                if (removals and self.removed.contains(id)) continue;
+                if (base.structural.contains(id)) continue;
+                ids.appendAssumeCapacity(id);
             }
         }
         try sortById(u32, allocator, ids.items, struct {
