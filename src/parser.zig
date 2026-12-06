@@ -127,6 +127,29 @@ pub fn IdTable(comptime V: type) type {
             (try self.getOrPut(allocator, id)).value_ptr.* = value;
         }
 
+        /// Slots for ids below `length` at once, where the table would grow
+        /// to cover them anyway (a cross-reference section's declared
+        /// size): growing by doubling would copy the array several times
+        /// and leave up to half of it unused. False (nothing done) beyond
+        /// `bound`.
+        pub fn reserveExact(self: *Self, allocator: Allocator, length: u32, bound: usize) !void {
+            if (length <= self.dense.len or length > bound) return;
+            const old = self.dense.len;
+            self.dense = try allocator.realloc(self.dense, length);
+            for (self.dense[old..]) |*slot| slot.present = false;
+            if (self.sparse.count() > 0) {
+                var moved: std.ArrayList(u32) = .empty;
+                defer moved.deinit(allocator);
+                var keys = self.sparse.keyIterator();
+                while (keys.next()) |key| if (key.* < length) try moved.append(allocator, key.*);
+                for (moved.items) |key| {
+                    self.dense[key] = .{ .value = self.sparse.get(key).?, .present = true };
+                    self.dense_count += 1;
+                    _ = self.sparse.remove(key);
+                }
+            }
+        }
+
         /// Whether every id up to `last` now has a slot in the array, for
         /// `getOrPutDense`.
         pub fn reserveDense(self: *Self, allocator: Allocator, last: u32) !bool {
@@ -524,13 +547,17 @@ pub const Source = struct {
         const sections = stream.get("Index") orelse Object{ .array = @constCast(&default_index) };
         if (sections != .array or sections.array.len % 2 != 0) return error.InvalidXrefStream;
         const data = try self.decoded(stream);
+        // Every object takes some bytes of the file, so a declared size far
+        // beyond its length is not believed.
+        try self.entries.reserveExact(allocator, @intCast(total_size), self.data.len / 4 + 4096);
         var position: usize = 0;
         var section: usize = 0;
         while (section < sections.array.len) : (section += 2) {
             const first = try sections.array[section].unsigned();
             const count = try sections.array[section + 1].unsigned();
             if (first > total_size or count > total_size - first or count > (data.len - position) / row_size) return error.InvalidXrefStream;
-            try self.entries.ensureUnusedCapacity(allocator, @intCast(@min(count, std.math.maxInt(u32))));
+            // Within the reserved array already: no growing.
+            if (count > 0 and first + count > self.entries.dense.len) try self.entries.ensureUnusedCapacity(allocator, @intCast(@min(count, std.math.maxInt(u32))));
             const dense = count > 0 and try self.entries.reserveDense(allocator, @intCast(first + count - 1));
             for (0..count) |index| {
                 const row = data[position..][0..row_size];

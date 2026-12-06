@@ -76,6 +76,48 @@ fn unmapBlock(block: Block, size: usize) void {
     std.posix.munmap(block[0..size]);
 }
 
+/// Blocks to unmap, left to the thread: unmapping costs the caller a TLB
+/// shootdown on every CPU the process runs on, and the garbage collector
+/// frees documents in bursts of hundreds of blocks.
+var doomed_blocks: [256]Block = undefined;
+var doomed_sizes: [256]usize = undefined;
+var doomed_count: usize = 0;
+
+/// Unmaps `block` on the thread when it runs (else here).
+fn retireBlock(block: Block, size: usize) void {
+    if (started.load(.monotonic) == 1) {
+        acquire();
+        const queued = doomed_count < doomed_blocks.len;
+        if (queued) {
+            doomed_blocks[doomed_count] = block;
+            doomed_sizes[doomed_count] = size;
+            doomed_count += 1;
+        }
+        release();
+        if (queued) {
+            signal();
+            return;
+        }
+    }
+    unmapBlock(block, size);
+}
+
+/// On the thread: unmaps what `retire` queued.
+fn unmapDoomed() void {
+    while (true) {
+        var blocks: [32]Block = undefined;
+        var sizes: [32]usize = undefined;
+        acquire();
+        const count = @min(doomed_count, blocks.len);
+        doomed_count -= count;
+        @memcpy(blocks[0..count], doomed_blocks[doomed_count..][0..count]);
+        @memcpy(sizes[0..count], doomed_sizes[doomed_count..][0..count]);
+        release();
+        if (count == 0) return;
+        for (blocks[0..count], sizes[0..count]) |block, size| unmapBlock(block, size);
+    }
+}
+
 /// Blocks taken out of the reserve under the lock, unmapped after it.
 const Evicted = struct {
     blocks: [64]Block = undefined,
@@ -84,6 +126,10 @@ const Evicted = struct {
 
     fn unmap(self: *const Evicted) void {
         for (self.blocks[0..self.count], self.sizes[0..self.count]) |block, size| unmapBlock(block, size);
+    }
+
+    fn retire(self: *const Evicted) void {
+        for (self.blocks[0..self.count], self.sizes[0..self.count]) |block, size| retireBlock(block, size);
     }
 };
 
@@ -134,9 +180,13 @@ fn pinLibrary() bool {
     return std.c.dlopen(name, .{ .LAZY = true, .NOLOAD = true, .NODELETE = true }) != null;
 }
 
+/// Set by the thread while it sleeps: a wake-up needs a system call only then.
+var sleeping = std.atomic.Value(bool).init(false);
+
 fn signal() void {
     if (started.load(.monotonic) != 1) return;
-    _ = wake.fetchAdd(1, .release);
+    _ = wake.fetchAdd(1, .seq_cst);
+    if (!sleeping.load(.seq_cst)) return;
     _ = std.os.linux.futex_3arg(&wake.raw, .{ .cmd = .WAKE, .private = true }, 1);
 }
 
@@ -160,6 +210,7 @@ fn claimShortClass(skipped: *std.StaticBitSet(class_count), evicted: *Evicted) ?
 fn work() void {
     while (true) {
         const seen = wake.load(.acquire);
+        unmapDoomed();
         var skipped = std.StaticBitSet(class_count).empty;
         while (true) {
             var evicted: Evicted = .{};
@@ -184,7 +235,11 @@ fn work() void {
             if (block) |mapped| unmapBlock(mapped, size);
             if (block == null) break;
         }
+        // Announced before the futex checks `wake`, so a signal after this
+        // store either changes `wake` first (no sleep) or sees the flag.
+        sleeping.store(true, .seq_cst);
         _ = std.os.linux.futex_3arg(&wake.raw, .{ .cmd = .WAIT, .private = true }, seen);
+        sleeping.store(false, .seq_cst);
     }
 }
 
@@ -223,7 +278,7 @@ fn alloc(_: *anyopaque, length: usize, alignment: std.mem.Alignment, return_addr
     release();
     if (short) signal();
     const result = if (block) |found| result: {
-        if (excess != 0) unmapBlock(@alignCast(found + size), excess);
+        if (excess != 0) retireBlock(@alignCast(found + size), excess);
         break :result found;
     } else mapBlock(size) orelse return null;
     acquire();
@@ -268,8 +323,8 @@ fn free(_: *anyopaque, memory: []u8, alignment: std.mem.Alignment, return_addres
         reserve_bytes += size;
     }
     release();
-    evicted.unmap();
-    if (!kept) unmapBlock(block, size);
+    evicted.retire();
+    if (!kept) retireBlock(block, size);
 }
 
 /// The C allocator, with blocks of 64 KiB to 8 MiB served from the reserve.
