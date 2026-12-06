@@ -38179,6 +38179,7 @@
       "test/packed-drawing.test.cjs",
       "test/parser.test.cjs",
       "test/pdf-context.test.cjs",
+      "test/prefetch.test.cjs",
       "test/public-text-layout.test.cjs",
       "test/radio-fields.test.cjs",
       "test/real-world-pdfs.test.cjs",

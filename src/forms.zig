@@ -252,11 +252,16 @@ pub fn defaultFont(snapshot: *parser.Snapshot, dictionary: Object, decode: Decod
     const raw = try resolveKey(snapshot, dictionary, "DA");
     if (raw != .string) return null;
     const text = try decode(snapshot.allocator, raw.string);
-    var tokens = std.mem.tokenizeAny(u8, text, " \t\r\n\x0c\x00");
     var font: []const u8 = "";
     var previous: []const u8 = "";
     var result: ?FontMatch = null;
-    while (tokens.next()) |token| {
+    var at: usize = 0;
+    while (true) {
+        while (at < text.len and daSpace(text[at])) at += 1;
+        if (at == text.len) break;
+        const token_start = at;
+        while (at < text.len and !daSpace(text[at])) at += 1;
+        const token = text[token_start..at];
         if (std.mem.eql(u8, token, "Tf") and std.mem.startsWith(u8, font, "/")) {
             if (std.fmt.parseFloat(f64, previous)) |size| {
                 if (std.math.isFinite(size)) result = .{ .text = text, .name = font, .size = size, .start = @intFromPtr(font.ptr) - @intFromPtr(text.ptr), .end = @intFromPtr(token.ptr) - @intFromPtr(text.ptr) + token.len };
@@ -266,6 +271,14 @@ pub fn defaultFont(snapshot: *parser.Snapshot, dictionary: Object, decode: Decod
         previous = token;
     }
     return result;
+}
+
+/// The separators of a default appearance string's tokens.
+fn daSpace(byte: u8) bool {
+    return switch (byte) {
+        ' ', '\t', '\r', '\n', 0x0c, 0 => true,
+        else => false,
+    };
 }
 
 fn qualifiedName(snapshot: *parser.Snapshot, raw: Object, allocator: Allocator, decode: Decoder) ![]const u8 {

@@ -1,4 +1,5 @@
 const std = @import("std");
+const number_format = @import("number_format.zig");
 const parser = @import("parser.zig");
 const forms = @import("forms.zig");
 const widget = @import("checkbox_appearance.zig");
@@ -55,7 +56,7 @@ fn setDefault(snapshot: *parser.Snapshot, dictionary: Object, color: graphics.Co
     var output: std.Io.Writer.Allocating = .init(snapshot.allocator);
     try graphics.writeColor(color, &output.writer, false);
     try (Object{ .name = layout.font_name }).write(&output.writer);
-    try output.writer.print(" {d} Tf", .{layout.font_size});
+    try output.writer.print(" {f} Tf", .{ number_format.number(layout.font_size) });
     return parser.put(snapshot.allocator, dictionary, "DA", .{ .string = output.written() });
 }
 
@@ -125,7 +126,7 @@ fn render(snapshot: *parser.Snapshot, workspace: std.mem.Allocator, dimensions: 
     if (border) |stroke| try graphics.writeColor(stroke, writer, true);
     const width = dimensions.width - dimensions.border_width;
     const height = dimensions.height - dimensions.border_width;
-    try writer.print("{d} w\n[] 0 d\n1 0 0 1 {d} {d} cm\n0 0 m\n0 {d} l\n{d} {d} l\n{d} 0 l\nh\n{s}\nQ\n", .{ dimensions.border_width, dimensions.border_width / 2, dimensions.border_width / 2, height, width, height, width, if (background != null and dimensions.border_width != 0) "B" else if (background != null) "f" else if (border != null) "S" else "h" });
+    try writer.print("{f} w\n[] 0 d\n1 0 0 1 {f} {f} cm\n0 0 m\n0 {f} l\n{f} {f} l\n{f} 0 l\nh\n{s}\nQ\n", .{ number_format.number(dimensions.border_width), number_format.number(dimensions.border_width / 2), number_format.number(dimensions.border_width / 2), number_format.number(height), number_format.number(width), number_format.number(height), number_format.number(width), if (background != null and dimensions.border_width != 0) "B" else if (background != null) "f" else if (border != null) "S" else "h" });
     if (padding) |inset| {
         const clip = dimensions.border_width + inset;
         const clip_width = dimensions.width - 2 * clip;
@@ -137,21 +138,21 @@ fn render(snapshot: *parser.Snapshot, workspace: std.mem.Allocator, dimensions: 
                 const extra = (line_height - line.height) / 2;
                 const highlight_width = dimensions.width - 2 * dimensions.border_width;
                 const highlight_height = line.height + extra;
-                try writer.print("q\n0.6 0.7568627450980392 0.8549019607843137 rg\n0 w\n[] 0 d\n1 0 0 1 {d} {d} cm\n0 0 m\n0 {d} l\n{d} {d} l\n{d} 0 l\nh\nf\nQ\n", .{ line.x - inset, line.y - extra, highlight_height, highlight_width, highlight_height, highlight_width });
+                try writer.print("q\n0.6 0.7568627450980392 0.8549019607843137 rg\n0 w\n[] 0 d\n1 0 0 1 {f} {f} cm\n0 0 m\n0 {f} l\n{f} {f} l\n{f} 0 l\nh\nf\nQ\n", .{ number_format.number(line.x - inset), number_format.number(line.y - extra), number_format.number(highlight_height), number_format.number(highlight_width), number_format.number(highlight_height), number_format.number(highlight_width) });
             };
         }
-        try writer.print("{d} {d} m\n{d} {d} l\n{d} {d} l\n{d} {d} l\nh\nW\nn\n/Tx BMC\nq\n", .{ clip, clip, clip, clip + clip_height, clip + clip_width, clip + clip_height, clip + clip_width, clip });
+        try writer.print("{f} {f} m\n{f} {f} l\n{f} {f} l\n{f} {f} l\nh\nW\nn\n/Tx BMC\nq\n", .{ number_format.number(clip), number_format.number(clip), number_format.number(clip), number_format.number(clip + clip_height), number_format.number(clip + clip_width), number_format.number(clip + clip_height), number_format.number(clip + clip_width), number_format.number(clip) });
     }
     try writer.writeAll("BT\n");
     try graphics.writeColor(color, writer, false);
     try (Object{ .name = layout.font_name }).write(writer);
-    try writer.print(" {d} Tf\n", .{layout.font_size});
+    try writer.print(" {f} Tf\n", .{ number_format.number(layout.font_size) });
     for (layout.lines) |line| {
         try graphics.finite(&.{ line.x, line.y });
         if (line.encoded.len % 2 != 0) return error.InvalidTextAppearance;
         for (line.encoded) |byte| _ = std.fmt.charToDigit(byte, 16) catch return error.InvalidTextAppearance;
         if (output.written().len > filters.max_decoded_size or line.encoded.len > filters.max_decoded_size - output.written().len) return error.DecodedStreamTooLarge;
-        try writer.print("1 0 0 1 {d} {d} Tm\n<{s}> Tj\n", .{ line.x, line.y, line.encoded });
+        try writer.print("1 0 0 1 {f} {f} Tm\n<{s}> Tj\n", .{ number_format.number(line.x), number_format.number(line.y), line.encoded });
     }
     try writer.writeAll(if (padding != null) "ET\nQ\nEMC\nQ\n" else "ET\nQ\n");
     const fonts = try widget.dictionary(allocator, &.{.{ .key = try allocator.dupe(u8, layout.font_name), .value = font_reference }});

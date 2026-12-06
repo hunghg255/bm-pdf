@@ -5,6 +5,7 @@ pub const Ref = objects.Ref;
 const Parser = objects.Parser;
 const Allocator = std.mem.Allocator;
 const filters = @import("filters.zig");
+const prefetch = @import("prefetch.zig");
 
 pub const Indirect = struct {
     offset: usize,
@@ -359,6 +360,13 @@ pub const Source = struct {
     /// Documents sharing this source's bytes (pages copied from it keep
     /// views of its stream data): the last `deinit` frees it.
     holders: u32 = 1,
+    /// Object streams queued for the helper thread, by container.
+    prefetched: std.AutoHashMapUnmanaged(u32, *prefetch.Job) = .empty,
+    /// Cross-reference streams queued for the helper thread while loading,
+    /// by offset, with their parsed dictionaries.
+    prefetched_xref: std.AutoHashMapUnmanaged(usize, PrefetchedXref) = .empty,
+
+    const PrefetchedXref = struct { job: *prefetch.Job, stream: Object };
 
     pub fn retain(self: *Source) void {
         self.holders += 1;
@@ -399,6 +407,7 @@ pub const Source = struct {
         const marker = std.mem.lastIndexOf(u8, input, "startxref") orelse return error.MissingStartXref;
         var tail = Parser{ .allocator = owned, .data = input, .position = marker + 9 };
         var offset = try tail.readUnsigned(usize);
+        try source.queueXrefStreams(offset);
         var seen: std.AutoHashMapUnmanaged(usize, void) = .empty;
         var first = true;
         while (true) {
@@ -430,12 +439,104 @@ pub const Source = struct {
         const catalog = try source.dereference(root);
         if (catalog != .dictionary) return error.InvalidCatalog;
         try source.repairRoot();
+        try source.queueObjectStreams();
         return source;
+    }
+
+    /// Follows the chain of cross-reference streams from `start` (stopping at
+    /// anything else) and queues their data for the helper thread. Their
+    /// dictionaries are parsed here once; `readXrefStream` uses them.
+    fn queueXrefStreams(self: *Source, start: usize) !void {
+        if (comptime !prefetch.supported) return;
+        if (!prefetch.available()) return;
+        const allocator = self.arena.allocator();
+        var jobs: std.ArrayList(*prefetch.Job) = .empty;
+        var offset = start;
+        while (jobs.items.len < 64 and offset < self.data.len and !self.prefetched_xref.contains(offset)) {
+            var header = Parser{ .allocator = allocator, .data = self.data, .position = offset, .borrow = true };
+            const reference = Ref{ .id = header.readUnsigned(u32) catch break, .generation = header.readUnsigned(u16) catch break };
+            const stream = self.readObjectAt(offset, reference, 0) catch |failure| switch (failure) {
+                error.OutOfMemory => return failure,
+                else => break,
+            };
+            if (stream != .stream) break;
+            const kind = stream.get("Type") orelse break;
+            if (kind != .name or !std.mem.eql(u8, kind.name, "XRef")) break;
+            const filter = stream.get("Filter") orelse break;
+            if (filter != .name or !std.mem.eql(u8, filter.name, "FlateDecode")) break;
+            const direct = if (stream.get("DecodeParms")) |parameters| switch (parameters) {
+                .null => true,
+                .dictionary => |entries| for (entries) |entry| {
+                    if (entry.value == .reference) break false;
+                } else true,
+                else => false,
+            } else true;
+            if (!direct) break;
+            const input = stream.stream.data;
+            if (input.len < 2 or input.len > 512 * 1024) break;
+            const size = @max(input.len * 16, 16384);
+            const buffer = (allocator.rawAlloc(size, .@"16", @returnAddress()) orelse return error.OutOfMemory)[0..size];
+            const job = try allocator.create(prefetch.Job);
+            job.* = .{ .input = input, .buffer = buffer, .limit = filters.max_decoded_size };
+            try self.prefetched_xref.put(allocator, offset, .{ .job = job, .stream = stream });
+            try jobs.append(allocator, job);
+            const previous = stream.get("Prev") orelse break;
+            offset = previous.unsigned() catch break;
+        }
+        prefetch.submit(jobs.items);
+    }
+
+    /// Queues the containers of the objects the cross-reference data points
+    /// into for the helper thread (plain FlateDecode streams only).
+    fn queueObjectStreams(self: *Source) !void {
+        if (comptime !prefetch.supported) return;
+        if (!prefetch.available()) return;
+        const allocator = self.arena.allocator();
+        var containers: std.AutoHashMapUnmanaged(u32, void) = .empty;
+        var iterator = self.entries.iterator();
+        while (iterator.next()) |entry| {
+            const compressed = entry.value_ptr.compressed orelse continue;
+            if (!entry.value_ptr.active or self.object_streams.contains(compressed.container)) continue;
+            try containers.put(allocator, compressed.container, {});
+            if (containers.count() > 64) break;
+        }
+        if (containers.count() < 2) return;
+        var jobs: std.ArrayList(*prefetch.Job) = .empty;
+        var ids = containers.keyIterator();
+        while (ids.next()) |id| {
+            const container = self.entries.get(id.*) orelse continue;
+            if (!container.active or container.compressed != null or container.generation != 0) continue;
+            const stream = self.resolve(.{ .id = id.* }, 1) catch |failure| switch (failure) {
+                error.OutOfMemory => return failure,
+                else => continue,
+            };
+            if (stream != .stream) continue;
+            const filter = stream.get("Filter") orelse continue;
+            if (filter != .name or !std.mem.eql(u8, filter.name, "FlateDecode")) continue;
+            if (stream.get("DecodeParms")) |parameters| if (parameters != .null) continue;
+            const input = stream.stream.data;
+            if (input.len < 2 or input.len > 512 * 1024) continue;
+            // Room for typical object stream compression; more fails the
+            // job and the reader inflates it.
+            const size = @max(input.len * 8, 8192);
+            const buffer = (allocator.rawAlloc(size, .@"16", @returnAddress()) orelse return error.OutOfMemory)[0..size];
+            const job = try allocator.create(prefetch.Job);
+            job.* = .{ .input = input, .buffer = buffer, .limit = filters.max_decoded_size };
+            try self.prefetched.put(allocator, id.*, job);
+            try jobs.append(allocator, job);
+        }
+        prefetch.submit(jobs.items);
     }
 
     pub fn deinit(self: *Source, allocator: Allocator) void {
         self.holders -= 1;
         if (self.holders != 0) return;
+        if (comptime prefetch.supported) {
+            var jobs = self.prefetched.valueIterator();
+            while (jobs.next()) |job| prefetch.cancel(job.*);
+            var xref_jobs = self.prefetched_xref.valueIterator();
+            while (xref_jobs.next()) |queued| prefetch.cancel(queued.job);
+        }
         if (self.huge_input) |buffer| buffer.deinit();
         self.arena.deinit();
         allocator.destroy(self);
@@ -526,7 +627,8 @@ pub const Source = struct {
         const allocator = self.arena.allocator();
         var header = Parser{ .allocator = allocator, .data = self.data, .position = offset, .string_formats = &self.string_formats, .borrow = true };
         const reference = Ref{ .id = try header.readUnsigned(u32), .generation = try header.readUnsigned(u16) };
-        const stream = try self.readObjectAt(offset, reference, 0);
+        const queued = if (comptime prefetch.supported) self.prefetched_xref.get(offset) else null;
+        const stream = if (queued) |item| item.stream else try self.readObjectAt(offset, reference, 0);
         if (stream != .stream) return error.InvalidXrefStream;
         try self.structural.put(allocator, reference.id, {});
         const kind = stream.get("Type") orelse return error.InvalidXrefStream;
@@ -546,7 +648,13 @@ pub const Source = struct {
         const default_index = [_]Object{ .{ .integer = 0 }, .{ .integer = @intCast(total_size) } };
         const sections = stream.get("Index") orelse Object{ .array = @constCast(&default_index) };
         if (sections != .array or sections.array.len % 2 != 0) return error.InvalidXrefStream;
-        const data = try self.decoded(stream);
+        const data = if (queued) |item| if (prefetch.take(item.job)) |inflated| blk: {
+            const parameters = stream.get("DecodeParms") orelse Object.null;
+            const unpredicted = try filters.unpredict(allocator, inflated, parameters);
+            if (unpredicted.len > 256 * 1024 * 1024 - self.decoded_bytes) return error.DecodedStreamTooLarge;
+            self.decoded_bytes += unpredicted.len;
+            break :blk unpredicted;
+        } else try self.decoded(stream) else try self.decoded(stream);
         // Every object takes some bytes of the file, so a declared size far
         // beyond its length is not believed.
         try self.entries.reserveExact(allocator, @intCast(total_size), self.data.len / 4 + 4096);
@@ -604,6 +712,12 @@ pub const Source = struct {
         };
     }
 
+    /// Container `id` as inflated by the helper thread, if it was.
+    fn takePrefetched(self: *Source, id: u32) ?[]const u8 {
+        if (comptime !prefetch.supported) return null;
+        return prefetch.take(self.prefetched.get(id) orelse return null);
+    }
+
     fn objectStream(self: *Source, id: u32, depth: usize) anyerror!ObjectStream {
         if (self.object_streams.get(id)) |cached| return cached;
         const container = self.entries.get(id) orelse return error.MissingPdfObject;
@@ -614,7 +728,11 @@ pub const Source = struct {
         if (kind != .name or !std.mem.eql(u8, kind.name, "ObjStm")) return error.InvalidObjectStream;
         const count = try (stream.get("N") orelse return error.InvalidObjectStream).unsigned();
         const first = try (stream.get("First") orelse return error.InvalidObjectStream).unsigned();
-        const data = try self.decoded(stream);
+        const data = if (self.takePrefetched(id)) |inflated| blk: {
+            if (inflated.len > 256 * 1024 * 1024 - self.decoded_bytes) return error.DecodedStreamTooLarge;
+            self.decoded_bytes += inflated.len;
+            break :blk inflated;
+        } else try self.decoded(stream);
         if (first > data.len or count > first / 3) return error.InvalidObjectStream;
         const allocator = self.arena.allocator();
         const ids = try allocator.alloc(u32, count);

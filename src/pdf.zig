@@ -30,6 +30,7 @@ test {
     _ = @import("parser.zig");
     _ = @import("huge_pages.zig");
     _ = @import("warm_pool.zig");
+    _ = @import("prefetch.zig");
     _ = @import("arena.zig");
     _ = @import("text_layout.zig");
     _ = @import("saved_blocks.zig");
@@ -2706,10 +2707,12 @@ fn standardFontObject(allocator: Allocator, standard: u32, name: []const u8) !pa
 }
 
 pub fn decodeText(allocator: Allocator, bytes: []const u8) ![]u8 {
-    var output: Writer.Allocating = .init(allocator);
-    errdefer output.deinit();
+    var output: std.ArrayList(u8) = .empty;
+    errdefer output.deinit(allocator);
     if (std.mem.startsWith(u8, bytes, "\xfe\xff") or std.mem.startsWith(u8, bytes, "\xff\xfe")) {
         if (bytes.len % 2 != 0) return error.InvalidMetadataEncoding;
+        // Two bytes become at most three; a surrogate pair's four, four.
+        try output.ensureTotalCapacity(allocator, bytes.len / 2 * 3);
         const endian: std.builtin.Endian = if (bytes[0] == 0xfe) .big else .little;
         var position: usize = 2;
         while (position < bytes.len) {
@@ -2723,21 +2726,29 @@ pub fn decodeText(allocator: Allocator, bytes: []const u8) ![]u8 {
                 if (second < 0xdc00 or second > 0xdfff) return error.InvalidMetadataEncoding;
                 codepoint = 0x10000 + ((@as(u21, first) - 0xd800) << 10) + second - 0xdc00;
             } else if (first >= 0xdc00 and first <= 0xdfff) return error.InvalidMetadataEncoding;
-            var buffer: [4]u8 = undefined;
-            const length = try std.unicode.utf8Encode(codepoint, &buffer);
-            try output.writer.writeAll(buffer[0..length]);
+            appendUtf8(&output, codepoint);
         }
     } else {
+        // PDFDocEncoding: plain ASCII is itself.
+        for (bytes) |byte| {
+            if ((byte >= 0x18 and byte <= 0x1f) or byte >= 0x7f) break;
+        } else return allocator.dupe(u8, bytes);
         const accents = [_]u21{ 0x2d8, 0x2c7, 0x2c6, 0x2d9, 0x2dd, 0x2db, 0x2da, 0x2dc };
         const symbols = [_]u21{ 0x2022, 0x2020, 0x2021, 0x2026, 0x2014, 0x2013, 0x192, 0x2044, 0x2039, 0x203a, 0x2212, 0x2030, 0x201e, 0x201c, 0x201d, 0x2018, 0x2019, 0x201a, 0x2122, 0xfb01, 0xfb02, 0x141, 0x152, 0x160, 0x178, 0x17d, 0x131, 0x142, 0x153, 0x161, 0x17e };
+        try output.ensureTotalCapacity(allocator, bytes.len * 3);
         for (bytes) |byte| {
             const codepoint: u21 = if (byte >= 0x18 and byte <= 0x1f) accents[byte - 0x18] else if (byte >= 0x80 and byte <= 0x9e) symbols[byte - 0x80] else if (byte == 0xa0) 0x20ac else if (byte == 0x7f or byte == 0x9f or byte == 0xad) 0xfffd else byte;
-            var buffer: [4]u8 = undefined;
-            const length = try std.unicode.utf8Encode(codepoint, &buffer);
-            try output.writer.writeAll(buffer[0..length]);
+            appendUtf8(&output, codepoint);
         }
     }
-    return output.toOwnedSlice();
+    return output.toOwnedSlice(allocator);
+}
+
+/// Appends `codepoint` (not a surrogate) as UTF-8 within reserved capacity.
+fn appendUtf8(output: *std.ArrayList(u8), codepoint: u21) void {
+    var buffer: [4]u8 = undefined;
+    const length = std.unicode.utf8Encode(codepoint, &buffer) catch unreachable;
+    output.appendSliceAssumeCapacity(buffer[0..length]);
 }
 
 fn validNumbers(values: []const f64) !void {

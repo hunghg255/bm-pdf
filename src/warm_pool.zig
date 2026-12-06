@@ -172,7 +172,7 @@ extern "c" fn dladdr(address: *const anyopaque, info: *DlInfo) c_int;
 /// The thread runs this library's code until the process exits, so a
 /// library (the Node addon, which Node may unload with the last worker
 /// thread that loaded it) is kept loaded from here on.
-fn pinLibrary() bool {
+pub fn pinLibrary() bool {
     if (builtin.output_mode != .Lib) return true;
     var info: DlInfo = undefined;
     if (dladdr(@ptrCast(&pinLibrary), &info) == 0) return false;
