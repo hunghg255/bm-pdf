@@ -161,6 +161,12 @@ fn writeDictionary(writer: *std.Io.Writer, entries: []const Entry, length: ?usiz
     try put(writer, " >>");
 }
 
+const composite_specials = blk: {
+    var table: [256]bool = @splat(false);
+    for ("[]<>(%") |byte| table[byte] = true;
+    break :blk table;
+};
+
 const byte_classes = blk: {
     var table: [256]u8 = @splat(0);
     for ([_]u8{ 0, 9, 10, 12, 13, 32 }) |byte| table[byte] = 3;
@@ -351,6 +357,8 @@ pub const Parser = struct {
             },
             '<' => {
                 if (self.position + 1 < data.len and data[self.position + 1] == '<') {
+                    // Nested values only need their end.
+                    if (length == null) return self.skipComposite();
                     self.position += 2;
                     while (true) {
                         self.skip();
@@ -375,6 +383,7 @@ pub const Parser = struct {
                 self.position = end + 1;
             },
             '[' => {
+                if (length == null) return self.skipComposite();
                 self.position += 1;
                 while (true) {
                     self.skip();
@@ -417,6 +426,69 @@ pub const Parser = struct {
                 self.position = after;
             },
         }
+    }
+
+    /// Skips the array or dictionary at `position` by matching brackets,
+    /// stepping over strings and comments, without reading its entries.
+    fn skipComposite(self: *Parser) !void {
+        const data = self.data;
+        var at = self.position;
+        var depth: usize = 0;
+        while (at < data.len) {
+            const byte = data[at];
+            if (!composite_specials[byte]) {
+                at += 1;
+                continue;
+            }
+            switch (byte) {
+                '[' => {
+                    depth += 1;
+                    at += 1;
+                },
+                ']' => {
+                    at += 1;
+                    depth -|= 1;
+                    if (depth == 0) break;
+                },
+                '<' => if (at + 1 < data.len and data[at + 1] == '<') {
+                    depth += 1;
+                    at += 2;
+                } else {
+                    at = (std.mem.indexOfScalarPos(u8, data, at, '>') orelse return error.UnterminatedString) + 1;
+                },
+                '>' => if (at + 1 < data.len and data[at + 1] == '>') {
+                    at += 2;
+                    depth -|= 1;
+                    if (depth == 0) break;
+                } else {
+                    at += 1;
+                },
+                '(' => {
+                    at += 1;
+                    var nesting: usize = 1;
+                    while (true) {
+                        at = nextStringSpecial(data, at);
+                        if (at >= data.len) return error.UnterminatedString;
+                        const special = data[at];
+                        at += 1;
+                        switch (special) {
+                            '\\' => at += 1,
+                            '(' => nesting += 1,
+                            ')' => {
+                                nesting -= 1;
+                                if (nesting == 0) break;
+                            },
+                            else => {},
+                        }
+                    }
+                },
+                '%' => while (at < data.len and data[at] != 10 and data[at] != 13) {
+                    at += 1;
+                },
+                else => unreachable,
+            }
+        } else return error.UnterminatedDictionary;
+        self.position = at;
     }
 
     fn name(self: *Parser) ![]const u8 {
