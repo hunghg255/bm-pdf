@@ -247,6 +247,32 @@ fn fastNumber(text: []const u8) ?union(enum) { integer: i64, real: f64 } {
     return .{ .integer = if (negative) -magnitude else magnitude };
 }
 
+test "plain integers read in one pass parse as the general reader does" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const Case = struct { text: []const u8, expected: Object, count: usize = 3 };
+    const cases = [_]Case{
+        .{ .text = "[0 007 12]", .expected = .{ .integer = 12 } },
+        .{ .text = "[1 12 0 R]", .expected = .{ .reference = .{ .id = 12 } }, .count = 2 },
+        .{ .text = "[1 4294967295 3 R]", .expected = .{ .reference = .{ .id = 4294967295, .generation = 3 } }, .count = 2 },
+        .{ .text = "[1 4294967296 7]", .expected = .{ .integer = 7 }, .count = 3 },
+        .{ .text = "[1 999999999999999999]", .expected = .{ .integer = 999999999999999999 }, .count = 2 },
+        .{ .text = "[1 9999999999999999999]", .expected = .{ .real = 1e19 }, .count = 2 },
+        .{ .text = "[1 12.5]", .expected = .{ .real = 12.5 }, .count = 2 },
+        .{ .text = "[1 5/Name]", .expected = .{ .name = "Name" } },
+        .{ .text = "[1 5]", .expected = .{ .integer = 5 }, .count = 2 },
+    };
+    for (cases) |case| {
+        var parser = Parser{ .allocator = arena.allocator(), .data = case.text };
+        const value = try parser.value(0);
+        try std.testing.expectEqual(case.count, value.array.len);
+        const last = value.array[value.array.len - 1];
+        try std.testing.expectEqualDeep(case.expected, last);
+    }
+    var parser = Parser{ .allocator = arena.allocator(), .data = "12" };
+    try std.testing.expectEqual(@as(i64, 12), (try parser.value(0)).integer);
+}
+
 test "fast number parsing matches std's parsers" {
     const cases = [_][]const u8{ "0", "-0", "+7", "42", "-42", "999999999999999999", "1.5", "-.5", ".25", "3.", "-3.", "0.1", "612.000", "1.23456789012345678", "0.000000000000000000001", "123456789.123456789", "+.0", "9007199254740993.5", "1e5", "1.2.3", "-", ".", "", "12a", "--1", "1234567890123456789" };
     for (cases) |text| {
@@ -534,6 +560,25 @@ pub const Parser = struct {
             else => {},
         }
         const number_start = self.position;
+        // Most numbers are plain unsigned integers (object numbers, widths,
+        // coordinates): read in one pass. Anything else (a sign, a point,
+        // a long run of digits) takes the general path below.
+        plain: {
+            const data = self.data;
+            var at = number_start;
+            var integer: u64 = 0;
+            while (at < data.len and data[at] >= '0' and data[at] <= '9') : (at += 1) {
+                if (at - number_start == 18) break :plain;
+                integer = integer * 10 + (data[at] - '0');
+            }
+            if (at == number_start or (at < data.len and !delimiter(data[at]))) break :plain;
+            self.position = at;
+            if (integer <= std.math.maxInt(u32)) {
+                if (self.referenceTail()) |generation| return self.noteReference(number_start, .{ .id = @intCast(integer), .generation = generation });
+                self.position = at;
+            }
+            return .{ .integer = @intCast(integer) };
+        }
         const numeric = try self.token();
         if (fastNumber(numeric)) |number| switch (number) {
             .real => |real| return .{ .real = real },
