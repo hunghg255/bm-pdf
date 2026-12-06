@@ -74,6 +74,8 @@ const browserBinding = {
     // package.json's "browser" field maps index.js to this bundle for
     // consumers; the build itself must bundle the real sources.
     build.onResolve({ filter: /^\.\.\/index\.js$/ }, args => (args.importer === entry ? { path: path.join(root, 'index.js') } : undefined));
+    // compat.js (generated pdf-lib modules) reads bm-pdf's own objects back.
+    build.onResolve({ filter: /^\.\/index\.js$/ }, args => (args.importer === path.join(root, 'compat.js') ? { path: path.join(root, 'index.js') } : undefined));
     build.onResolve({ filter: /^\.\/binding$/ }, args => (args.importer.startsWith(root) && !args.importer.includes('node_modules') ? { path: path.join(root, 'browser', 'binding.cjs') } : undefined));
   },
 };

@@ -86,7 +86,18 @@ class PDFImage {
   scale(factor) { finite(factor, 'Scale'); return { width: this.width * factor, height: this.height * factor }; }
   scaleToFit(width, height) { return this.scale(Math.min(finite(width, 'Width') / this.width, finite(height, 'Height') / this.height)); }
   size() { return this.scale(1); }
-  async embed() {}
+  /** pdf-lib's low-level constructor: an image written by a JS embedder (PngEmbedder, JpegEmbedder) into `ref`. */
+  static of(ref, document, embedder) {
+    const image = Object.create(PDFImage.prototype);
+    Object.assign(image, { ref, doc: document, width: embedder.width, height: embedder.height, embedder, embedTask: undefined });
+    return image;
+  }
+  async embed() {
+    if (!this.embedder) return;
+    this.embedTask ??= this.embedder.embedIntoContext(this.doc.context, this.ref);
+    await this.embedTask;
+    this.embedder = undefined;
+  }
 }
 
 class PDFEmbeddedPage {
@@ -475,7 +486,7 @@ class PDFDocument {
   #scripts = [];
   defaultWordBreaks = [' '];
   #pages = new Map();
-  constructor() { this._native = trackNative(new NativeDocument()); this.context = new contextObjects.PDFContext(this); this.catalog = new viewerPreferences.PDFCatalog(this); }
+  constructor() { this._native = trackNative(new NativeDocument()); this.context = new contextObjects.PDFContext(this); this.catalog = new viewerPreferences.DocumentCatalog(this); }
   static async create(options = {}) {
     supported(options, ['updateMetadata']);
     const document = new PDFDocument();
@@ -806,4 +817,21 @@ function setStrokingColor(color) {
   return color.type === 'Grayscale' ? operators.setStrokingGrayscaleColor(...components) : color.type === 'CMYK' ? operators.setStrokingCmykColor(...components) : operators.setStrokingRgbColor(...components);
 }
 
-module.exports = { ...operators, ...collections, ...streamObjects, ...documentStructures, ...writerStreams, ...writers, ...errors, ...enums, ...cacheObjects, ...contextObjects, ...streamDecoders, ...forms, ...viewerPreferences, ...textUtils, layoutSinglelineText, layoutMultilineText, layoutCombedText, CombedTextLayoutError, PDFDocument, PDFPage, PDFFont, PDFImage, PDFEmbeddedPage, StandardFonts, StandardFontValues: Object.values(StandardFonts), RotationTypes, AFRelationship, PageSizes, rgb, grayscale, cmyk, ColorTypes, BlendMode, LineCapStyle, colorToComponents, componentsToColor, setFillingColor, setStrokingColor, degrees, radians };
+module.exports = { ...operators, ...collections, ...streamObjects, ...documentStructures, ...writerStreams, ...writers, ...errors, ...enums, ...cacheObjects, ...contextObjects, ...streamDecoders, ...forms, ...(({ DocumentCatalog, ...rest }) => rest)(viewerPreferences), ...textUtils, layoutSinglelineText, layoutMultilineText, layoutCombedText, CombedTextLayoutError, PDFDocument, PDFPage, PDFFont, PDFImage, PDFEmbeddedPage, StandardFonts, StandardFontValues: Object.values(StandardFonts), RotationTypes, AFRelationship, PageSizes, rgb, grayscale, cmyk, ColorTypes, BlendMode, LineCapStyle, colorToComponents, componentsToColor, setFillingColor, setStrokingColor, degrees, radians };
+
+// pdf-lib's low-level modules bm-pdf has no engine-backed version of (parsers,
+// decode streams, embedders, page tree nodes, utilities), compiled from
+// pdf-lib by scripts/build-compat.cjs and loaded on first use.
+for (const name of require('./compat-names.js')) {
+  if (name in module.exports) continue;
+  Object.defineProperty(module.exports, name, {
+    enumerable: true,
+    configurable: true,
+    get() {
+      const value = require('./compat.js')[name];
+      Object.defineProperty(module.exports, name, { value, enumerable: true, writable: true, configurable: true });
+      return value;
+    },
+    set(value) { Object.defineProperty(module.exports, name, { value, enumerable: true, writable: true, configurable: true }); },
+  });
+}

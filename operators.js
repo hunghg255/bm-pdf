@@ -79,6 +79,11 @@ class PDFInvalidObject extends PDFObject {
   }
 }
 
+function hugeNumberText(value) {
+  const exponent = parseInt(value.toString().split('+')[1], 10) - 20;
+  return (value / Math.pow(10, exponent)).toString() + '0'.repeat(exponent);
+}
+
 class PDFNumber extends PDFObject {
   #value;
   #text;
@@ -86,7 +91,8 @@ class PDFNumber extends PDFObject {
     super();
     if (typeof value !== 'number' || !Number.isFinite(value)) throw new TypeError('Expected a finite PDF number');
     this.#value = value;
-    this.#text = binding.formatPdfNumber(value);
+    // pdf-lib writes numbers from 1e21 up through a lossy rescale; match it.
+    this.#text = Math.abs(value) >= 1e21 ? hugeNumberText(value) : binding.formatPdfNumber(value);
   }
   static of(value) { return new PDFNumber(value); }
   asNumber() { return this.#value; }
@@ -100,14 +106,15 @@ class PDFNumber extends PDFObject {
 const names = new Map();
 class PDFName extends PDFObject {
   #text;
-  constructor(value) {
+  constructor(enforcer, value) {
+    if (enforcer !== privateConstructor) throw new PrivateConstructorError('PDFName');
     super();
     this.#text = binding.formatPdfName(Array.from({ length: value.length }, (_, index) => value.charCodeAt(index)));
   }
   static of(value) {
     if (typeof value !== 'string') throw new TypeError('Expected a PDF name string');
     const decoded = value.replace(/#([0-9A-F]{2})/g, (_, hex) => String.fromCharCode(parseInt(hex, 16)));
-    if (!names.has(decoded)) names.set(decoded, new PDFName(decoded));
+    if (!names.has(decoded)) names.set(decoded, new PDFName(privateConstructor, decoded));
     return names.get(decoded);
   }
   asBytes() {

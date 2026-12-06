@@ -1,6 +1,9 @@
 'use strict';
 
-const { NativeDocument, deflatePdfBytes } = require('./binding');
+// pdf-lib's low-level streams are zlib (pako) output byte for byte.
+const deflate = bytes => require('./compat.js').__deflate(bytes);
+
+const { NativeDocument } = require('./binding');
 const { PDFObject, PDFRef, PDFName, PDFNumber, PDFBool, PDFNull, PDFString, PDFHexString, PDFOperator } = require('./operators');
 const { PDFArray, PDFDict } = require('./collection-objects');
 const { PDFRawStream, PDFContentStream } = require('./stream-objects');
@@ -194,7 +197,7 @@ class PDFContext {
   }
   addRandomSuffix(prefix, suffixLength = 4) { return `${prefix}-${Math.floor(this.rng.nextInt() * 10 ** suffixLength)}`; }
   stream(contents, dict = {}) { return PDFRawStream.of(this.obj(dict), streamBytes(contents)); }
-  flateStream(contents, dict = {}) { return this.stream(Uint8Array.from(deflatePdfBytes(Buffer.from(streamBytes(contents)))), { ...dict, Filter: 'FlateDecode' }); }
+  flateStream(contents, dict = {}) { return this.stream(deflate(streamBytes(contents)), { ...dict, Filter: 'FlateDecode' }); }
   contentStream(operators, dict = {}) { return PDFContentStream.of(this.obj(dict), operators); }
   formXObject(operators, dict = {}) { return this.contentStream(operators, { BBox: this.obj([0, 0, 0, 0]), Matrix: this.obj([1, 0, 0, 1, 0, 0]), ...dict, Type: 'XObject', Subtype: 'Form' }); }
   getPushGraphicsStateContentStream() {

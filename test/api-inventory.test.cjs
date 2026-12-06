@@ -102,7 +102,7 @@ test('generated inventory covers every oracle export and retains unreviewed upst
   assert.equal(inventory.oracle.version, '1.17.1');
   assert.deepEqual(inventory.exports.map(value => value.name), Object.keys(upstream).sort());
   assert.equal(inventory.summary.exports, Object.keys(upstream).length);
-  assert.equal(inventory.summary.exportStatuses.missing, Object.keys(upstream).filter(name => !Object.hasOwn(native, name)).length);
+  assert.equal(inventory.summary.exportStatuses.missing ?? 0, Object.keys(upstream).filter(name => !Object.hasOwn(native, name)).length);
   assert.equal(Object.values(inventory.summary.memberStatuses).reduce((sum, value) => sum + value, 0), inventory.summary.members);
   assert.ok(inventory.tests.upstream.length > 0);
   assert.ok(inventory.tests.upstream.every(value => value.status === 'port-coverage-unreviewed' && /^[a-f0-9]{64}$/.test(value.sha256)));

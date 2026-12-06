@@ -8,6 +8,8 @@
     "build:debug": "zig build",
     "api:inventory": "node scripts/api-inventory.cjs",
     "api:check": "node scripts/api-inventory.cjs --check",
+    "build:compat": "node scripts/build-compat.cjs",
+    "test:upstream": "node test/upstream/runner.cjs",
     "test": "zig build test && zig build -Doptimize=ReleaseSafe && node --test test/*.test.cjs",
     "build:wasm": "zig build -Dtarget=wasm32-wasi -Doptimize=ReleaseSafe -Dstrip=true -p zig-out-wasm && node scripts/copy-wasm.cjs",
     "test:wasm": "node scripts/run-tests.cjs --wasm",

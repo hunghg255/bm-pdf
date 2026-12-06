@@ -1,7 +1,9 @@
 'use strict';
 
+// pdf-lib's low-level streams are zlib (pako) output byte for byte.
+const deflate = bytes => require('./compat.js').__deflate(bytes);
+
 const { PDFObject, PDFName, PDFNumber, MethodNotImplementedError } = require('./operators');
-const { deflatePdfBytes } = require('./binding');
 const { Cache } = require('./cache');
 
 class PDFStream extends PDFObject {
@@ -44,7 +46,7 @@ class PDFFlateStream extends PDFStream {
     super(dict);
     this.computeContents = () => {
       const contents = this.getUnencodedContents();
-      return this.encode ? Uint8Array.from(deflatePdfBytes(Buffer.from(contents))) : contents;
+      return this.encode ? deflate(contents) : contents;
     };
     this.encode = encode;
     if (encode) dict.set(PDFName.of('Filter'), PDFName.of('FlateDecode'));

@@ -45,7 +45,7 @@ for (const [field, [method, key, fallback, enumeration]] of definitions.entries(
   };
 }
 
-class PDFCatalog {
+class DocumentCatalog {
   constructor(document) { documents.set(this, document); }
   getViewerPreferences() {
     const document = documents.get(this);
@@ -58,4 +58,4 @@ class PDFCatalog {
   }
 }
 
-module.exports = { PDFCatalog, ViewerPreferences, NonFullScreenPageMode, ReadingDirection, PrintScaling, Duplex };
+module.exports = { DocumentCatalog, ViewerPreferences, NonFullScreenPageMode, ReadingDirection, PrintScaling, Duplex };
