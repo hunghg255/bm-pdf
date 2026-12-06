@@ -46,7 +46,26 @@ pub const small_length = 48;
 /// `format` for a value of magnitude in [1e-6, 1e15) (at most 6 zeros after
 /// the point, then at most 17 digits).
 pub fn formatSmall(buffer: *[small_length]u8, value: f64) usize {
-    if (@abs(value) < limit and @trunc(value) == value) return formatScaled(buffer, value, 0);
+    if (@abs(value) < limit and @trunc(value) == value) {
+        // Integers, the most common case: small ones without a digit loop.
+        const magnitude: u64 = @intFromFloat(@abs(value));
+        const sign: usize = @intFromBool(value < 0);
+        buffer[0] = '-';
+        if (magnitude < 10) {
+            buffer[sign] = '0' + @as(u8, @intCast(magnitude));
+            return sign + 1;
+        }
+        if (magnitude < 100) {
+            buffer[sign..][0..2].* = pairs[@intCast(magnitude * 2)..][0..2].*;
+            return sign + 2;
+        }
+        if (magnitude < 1000) {
+            buffer[sign] = '0' + @as(u8, @intCast(magnitude / 100));
+            buffer[sign + 1 ..][0..2].* = pairs[@intCast((magnitude % 100) * 2)..][0..2].*;
+            return sign + 3;
+        }
+        return formatScaled(buffer, value, 0);
+    }
     // Few decimals: exact by scaling. A value with d <= 4 decimals passes
     // the 4-decimal check too (its scaled value is then a multiple of
     // 10^(4 - d)), so one check finds them all and the trailing zeros give
