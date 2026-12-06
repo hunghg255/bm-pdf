@@ -569,12 +569,31 @@ class PDFDocument {
   #scripts = [];
   defaultWordBreaks = [' '];
   #pages = new Map();
+  // Loaded pages not wrapped yet: [id, reference id, generation, ...].
+  #pending;
   #root;
-  constructor() { this._native = trackNative(new NativeDocument()); this.context = new contextObjects.PDFContext(this); }
+  constructor() {
+    const native = adoptedNative ?? new NativeDocument();
+    adoptedNative = undefined;
+    this._native = trackNative(native);
+    this.context = new contextObjects.PDFContext(this);
+  }
+  #pageFor(id) {
+    if (this.#pending !== undefined) this.#wrapPending();
+    return this.#pages.get(id);
+  }
+  #wrapPending() {
+    const pending = this.#pending;
+    this.#pending = undefined;
+    for (let index = 0; index < pending.length; index += 3) {
+      if (!this.#pages.has(pending[index])) this.#pages.set(pending[index], new PDFPage(this, pending[index], operators.PDFRef.of(pending[index + 1], pending[index + 2])));
+    }
+  }
   /** pdf-lib's PDFCatalog over the document's catalog dictionary (read from and written to the native graph). */
   get catalog() { return this.context.lookup(this._rootRef()); }
   _rootRef() { return this.#root ??= publicReference(this._native.ensureCatalogObject()); }
   _pageIdForRef(reference) {
+    if (this.#pending !== undefined) this.#wrapPending();
     for (const [id, page] of this.#pages) if (page.ref === reference) return id;
     return undefined;
   }
@@ -598,17 +617,19 @@ class PDFDocument {
       input = Buffer.from(input.replace(/^data:application\/pdf;base64,/, ''), 'base64');
     } else if (input instanceof ArrayBuffer) input = new Uint8Array(input);
     if (!(input instanceof Uint8Array)) throw new TypeError('Expected PDF bytes, an ArrayBuffer or base64');
-    const document = new PDFDocument();
+    let native;
     try {
-      document._native = trackNative(ignoreEncryption ? NativeDocument.loadWithOptions(input, true) : NativeDocument.load(input));
+      native = ignoreEncryption ? NativeDocument.loadWithOptions(input, true) : NativeDocument.load(input);
     } catch (error) {
       if (error?.message === 'EncryptedPdf') throw new errors.EncryptedPDFError();
       throw error;
     }
+    adoptedNative = native;
+    const document = new PDFDocument();
     const version = document._native.contextHeaderVersion();
     document.context.header = documentStructures.PDFHeader.forVersion(parseInt(version.major, 10), parseInt(version.minor, 10));
-    const pages = document._native.pageIdsAndReferences();
-    for (let index = 0; index < pages.length; index += 3) document.#pages.set(pages[index], new PDFPage(document, pages[index], operators.PDFRef.of(pages[index + 1], pages[index + 2])));
+    // Pages are wrapped when first asked for.
+    document.#pending = document._native.pageIdsAndReferences();
     if (options.updateMetadata === undefined || options.updateMetadata) document.#updateInfo();
     await settleNativeMemory(input.length);
     return document;
@@ -620,7 +641,7 @@ class PDFDocument {
     // Producer and ModDate are set; Creator and CreationDate where absent.
     // Upstream checks presence, not validity: an empty Creator or an
     // unparsable (e.g. still-encrypted) CreationDate is kept.
-    this._native.updateInfo(producer, operators.PDFString.fromDate(new Date()).asString());
+    this._native.updateInfo(producer, pdfDateNow());
   }
   getPageCount() { return this._native.getPageCount(); }
   getForm() {
@@ -680,11 +701,11 @@ class PDFDocument {
     } };
   }
   getPageIndices() { return Array.from({ length: this.getPageCount() }, (_, index) => index); }
-  getPages() { return this._native.getPageIds().map(id => this.#pages.get(id)); }
+  getPages() { return this._native.getPageIds().map(id => this.#pageFor(id)); }
   findPageForAnnotationRef(reference) {
     const representable = reference instanceof operators.PDFRef && Number.isInteger(reference.objectNumber) && reference.objectNumber >= 0 && reference.objectNumber <= 0xffffffff && Number.isInteger(reference.generationNumber) && reference.generationNumber >= 0 && reference.generationNumber <= 0xffff;
     const id = this._native.findAnnotationPage(representable ? { id: reference.objectNumber, generation: reference.generationNumber } : null);
-    return id == null ? undefined : this.#pages.get(id);
+    return id == null ? undefined : this.#pageFor(id);
   }
   getPage(index) {
     this.#checkIndex(index, false);
@@ -920,6 +941,18 @@ class PDFDocument {
 // that is not in cache. After every MiB of input or output, yield once; the
 // native addon recycles blocks below 8 MiB itself (src/warm_pool.zig), so
 // there every 4 MiB.
+// The document whose native object the next PDFDocument constructor takes
+// (set by load just before constructing).
+let adoptedNative;
+
+// PDFString.fromDate(new Date()).asString(): `D:YYYYMMDDHHmmSSZ` in UTC.
+function pdfDateNow() {
+  const date = new Date();
+  const iso = date.toISOString();
+  if (iso.length !== 24) return operators.PDFString.fromDate(date).asString();
+  return `D:${iso.slice(0, 4)}${iso.slice(5, 7)}${iso.slice(8, 10)}${iso.slice(11, 13)}${iso.slice(14, 16)}${iso.slice(17, 19)}Z`;
+}
+
 const settleThreshold = (wasmMemory ? 1 : 4) * 1024 * 1024;
 let unsettledBytes = 0;
 async function settleNativeMemory(bytes) {
