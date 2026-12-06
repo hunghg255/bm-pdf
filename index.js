@@ -201,11 +201,6 @@ function toRadians(rotation) {
   return rotation.type === 'degrees' ? angle * (Math.PI / 180) : angle;
 }
 
-const shapeNames = ['x', 'y', 'color', 'borderColor', 'borderWidth', 'opacity', 'borderOpacity', 'borderDashArray', 'borderDashPhase', 'borderLineCap', 'blendMode'];
-const transformNames = ['rotate', 'xSkew', 'ySkew'];
-const rectangleOptionNames = new Set([...shapeNames, ...transformNames, 'width', 'height']);
-const lineOptionNames = new Set(['start', 'end', 'thickness', 'color', 'opacity', 'blendMode', 'lineCap', 'dashArray', 'dashPhase']);
-const ellipseOptionNames = new Set([...shapeNames, 'xScale', 'yScale', 'rotate']);
 
 // Hot drawing calls pass their options packed as numbers (one native call,
 // no per-field property lookups). Any value the packing cannot represent
@@ -369,11 +364,13 @@ function assertPrimitive(value, name, type) {
   throw new TypeError(`\`${name}\` must be of type \`${type}\`, but was actually of type \`${actual}\``);
 }
 
-function supported(options, names) {
-  for (const name in options) {
-    if (!Object.hasOwn(options, name)) continue;
-    if (!(names instanceof Set ? names.has(name) : names.includes(name))) throw new Error(`Unsupported option: ${name}`);
-  }
+
+// pdf-lib's ByteStream position: line and column count from 0, lines end at \n.
+function bytePosition(bytes, offset) {
+  let line = 0;
+  let lineStart = 0;
+  for (let index = 0; index < offset; index++) if (bytes[index] === 10) { line++; lineStart = index + 1; }
+  return { line, column: offset - lineStart, offset };
 }
 
 class PDFFont {
@@ -388,7 +385,6 @@ class PDFFont {
     return state ? state.width(text, finite(size, 'Font size')) : binding.fontWidth(standardFontIds.get(this), text, finite(size, 'Font size'));
   }
   heightAtSize(size, options = {}) {
-    supported(options, ['descender']);
     if (options.descender !== undefined && typeof options.descender !== 'boolean') throw new TypeError('Expected a boolean descender option');
     return customFontStates.has(this) ? this.doc._native.customFontHeight(this.id, finite(size, 'Font size'), options.descender ?? true) : binding.fontHeight(standardFontIds.get(this), finite(size, 'Font size'), options.descender ?? true);
   }
@@ -461,7 +457,6 @@ class PDFPage {
   setLineHeight(height) { this.#lineHeight = finite(height, 'Line height'); }
   drawText(text, options = {}) {
     if (typeof text !== 'string') throw new TypeError('Text must be a string');
-    supported(options, ['x', 'y', 'size', 'font', 'color', 'lineHeight', 'maxWidth', 'wordBreaks', ...transformNames, 'opacity', 'blendMode']);
     if (options.size !== undefined) finite(options.size, 'Font size');
     if (options.lineHeight !== undefined) finite(options.lineHeight, 'Line height');
     const font = options.font ?? this.#font;
@@ -509,18 +504,15 @@ class PDFPage {
     else this.doc._native.drawTextPacked(this.#id, text, packed, breaks);
     return true;
   }
-  // Hot shape calls check option names only on the object path: the packed
-  // path reads known names alone (pdf-lib ignores unknown options too).
+  // Options pdf-lib does not know are ignored, as pdf-lib does.
   drawRectangle(options = {}) {
     const count = nativeState.packedDrawing === false ? -1 : packShape(options, this, options.width, options.height);
     if (count >= 0) drawPacked(this.doc._native, this.#id, 0, count);
     else {
-      supported(options, rectangleOptionNames);
       this.doc._native.drawRectangle(this.#id, nativeShape(options, this));
     }
   }
   drawSquare(options = {}) {
-    supported(options, [...shapeNames, ...transformNames, 'size']);
     const { size = 100, ...rest } = options;
     this.drawRectangle({ ...rest, width: size, height: size });
   }
@@ -528,7 +520,6 @@ class PDFPage {
     const count = nativeState.packedDrawing === false || options === null || typeof options !== 'object' ? -1 : packLine(options);
     if (count >= 0) drawPacked(this.doc._native, this.#id, 2, count);
     else {
-      supported(options, lineOptionNames);
       this.doc._native.drawLine(this.#id, { ...options, color: colorOptions(options.color) });
     }
   }
@@ -538,19 +529,16 @@ class PDFPage {
     const count = nativeState.packedDrawing === false ? -1 : packShape(options, this, xScale, yScale);
     if (count >= 0) drawPacked(this.doc._native, this.#id, 1, count);
     else {
-      supported(options, ellipseOptionNames);
       const { xScale: _x, yScale: _y, ...rest } = options;
       this.doc._native.drawEllipse(this.#id, { ...nativeShape(rest, this), width: xScale, height: yScale });
     }
   }
   drawCircle(options = {}) {
-    supported(options, [...shapeNames, 'size']);
     const { size = 100, ...rest } = options;
     this.drawEllipse({ ...rest, xScale: size, yScale: size });
   }
   drawSvgPath(path, options = {}) {
     if (typeof path !== 'string') throw new TypeError('Expected an SVG path string');
-    supported(options, [...shapeNames, 'rotate', 'scale']);
     const { scale = 1, ...style } = options;
     if (!('color' in options) && !('borderColor' in options)) style.borderColor = rgb(0, 0, 0);
     this.doc._native.drawSvgPath(this.#id, path, nativeShape(style, this), finite(scale, 'Scale'));
@@ -568,7 +556,6 @@ class PDFPage {
   }
   drawImage(image, options = {}) {
     if (!(image instanceof PDFImage) || image.doc !== this.doc) throw new TypeError('Image belongs to another document');
-    supported(options, ['x', 'y', 'width', 'height', ...transformNames, 'opacity', 'blendMode']);
     this.doc._native.drawImage(this.#id, imageIds.get(image), {
       ...options, x: options.x ?? this.getX(), y: options.y ?? this.getY(),
       width: options.width ?? image.width, height: options.height ?? image.height,
@@ -577,7 +564,6 @@ class PDFPage {
   }
   drawPage(embeddedPage, options = {}) {
     if (!(embeddedPage instanceof PDFEmbeddedPage) || embeddedPage.doc !== this.doc) throw new TypeError('Embedded page belongs to another document');
-    supported(options, ['x', 'y', 'width', 'height', 'xScale', 'yScale', ...transformNames, 'opacity', 'blendMode']);
     for (const name of ['width', 'height', 'xScale', 'yScale']) if (options[name] !== undefined) finite(options[name], name);
     this.doc._native.drawPage(this.#id, embeddedPageIds.get(embeddedPage), {
       x: options.x ?? this.getX(), y: options.y ?? this.getY(),
@@ -626,25 +612,32 @@ class PDFDocument {
     return undefined;
   }
   static async create(options = {}) {
-    supported(options, ['updateMetadata']);
     const document = new PDFDocument();
     if (options.updateMetadata === undefined || options.updateMetadata) document.#updateInfo();
     return document;
   }
   static async load(input, options = {}) {
-    supported(options, ['updateMetadata', 'ignoreEncryption', 'parseSpeed', 'throwOnInvalidObject', 'capNumbers']);
     const { ignoreEncryption = false, parseSpeed = 100, throwOnInvalidObject = false, capNumbers = false } = options;
     assertPrimitive(ignoreEncryption, 'ignoreEncryption', 'boolean');
     // parseSpeed only sets how often pdf-lib's parser yields; parsing here is
     // native and synchronous, so any number is accepted.
     assertPrimitive(parseSpeed, 'parseSpeed', 'number');
     assertPrimitive(throwOnInvalidObject, 'throwOnInvalidObject', 'boolean');
-    if (throwOnInvalidObject) throw new Error('Unsupported option value: throwOnInvalidObject: true');
-    if (capNumbers) throw new Error('Unsupported option value: capNumbers: true');
     if (typeof input === 'string') {
       input = Buffer.from(input.replace(/^data:application\/pdf;base64,/, ''), 'base64');
     } else if (input instanceof ArrayBuffer) input = new Uint8Array(input);
     if (!(input instanceof Uint8Array)) throw new TypeError('Expected PDF bytes, an ArrayBuffer or base64');
+    if (throwOnInvalidObject) {
+      // pdf-lib parses every object while loading; bm-pdf parses lazily, so
+      // this option scans the file once the way pdf-lib's parser does.
+      const offset = NativeDocument.firstInvalidObject(input);
+      if (offset !== null) throw new Error(`Trying to parse invalid object: ${JSON.stringify(bytePosition(input, offset))})`);
+    }
+    if (capNumbers) {
+      // Numbers above Number.MAX_SAFE_INTEGER read (and save) as that value.
+      const capped = binding.capLargeNumbers(input);
+      if (capped !== null) input = capped;
+    }
     let native;
     try {
       native = ignoreEncryption ? NativeDocument.loadWithOptions(input, true) : NativeDocument.load(input);
@@ -715,7 +708,6 @@ class PDFDocument {
   }
   _fieldWidgetOptions(page, options, width, height = 50) {
     if (!(page instanceof PDFPage) || page.doc !== this) throw new TypeError('Widget page belongs to another document');
-    supported(options, ['x', 'y', 'width', 'height', 'textColor', 'backgroundColor', 'borderColor', 'borderWidth', 'rotate', 'hidden', 'font']);
     if (options.font !== undefined && !(options.font instanceof PDFFont)) throw new TypeError('Expected a font');
     if (options.hidden !== undefined && typeof options.hidden !== 'boolean') throw new TypeError('Expected hidden boolean');
     let rotate = 0;
@@ -804,7 +796,6 @@ class PDFDocument {
     return document;
   }
   async embedFont(name, options = {}) {
-    supported(options, ['subset', 'customName', 'features']);
     if (options.subset !== undefined && typeof options.subset !== 'boolean') throw new TypeError('Expected subset boolean');
     if (options.customName !== undefined && typeof options.customName !== 'string') throw new TypeError('Expected custom font name');
     const id = fontNames.indexOf(name);
@@ -906,7 +897,6 @@ class PDFDocument {
   }
   setTitle(value, options = {}) {
     options ??= {};
-    supported(options, ['showInWindowTitleBar']);
     this._native.setMetadata(0, value);
     if (options.showInWindowTitleBar) this._native.displayDocumentTitle();
   }
@@ -939,7 +929,6 @@ class PDFDocument {
     this._native.setLanguage(Buffer.from(operators.PDFString.of(value).asBytes()));
   }
   async save(options = {}) {
-    supported(options, ['useObjectStreams', 'addDefaultPage', 'objectsPerTick', 'updateFieldAppearances']);
     if (options.updateFieldAppearances !== undefined && typeof options.updateFieldAppearances !== 'boolean') throw new TypeError('Expected updateFieldAppearances boolean');
     // objectsPerTick only sets how often pdf-lib's writer yields; native
     // serialization is synchronous.

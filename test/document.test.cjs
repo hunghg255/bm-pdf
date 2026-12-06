@@ -65,8 +65,7 @@ test('drawing validates unsupported features and document ownership', async () =
   const page = document.addPage();
   const foreign = await other.embedFont(StandardFonts.Courier);
   assert.throws(() => page.drawText('bad', { font: foreign }), /another document/);
-  assert.throws(() => page.drawText('bad', { unsupported: true }), /Unsupported option/);
-  assert.throws(() => page.drawText('你好'), /CharacterNotInWinAnsi/);
+  assert.throws(() => page.drawText('你好'), error => error.code === 'CharacterNotInWinAnsi');
   assert.throws(() => rgb(2, 0, 0));
   await assert.rejects(document.embedFont('Unsupported-Font'), /fontkit/);
   await assert.rejects(PDFDocument.load(Buffer.from('invalid')), /InvalidPdfHeader/);
@@ -79,4 +78,34 @@ test('base64 output and default page behavior', async () => {
   assert.ok(base64.startsWith('data:application/pdf;base64,JVBER'));
   assert.equal(document.getPageCount(), 1);
   assert.equal(document.getAuthor(), undefined);
+});
+
+test('options pdf-lib does not have are ignored, on the packed and the object drawing paths', async () => {
+  const nativeState = require('../native-state.js');
+  const draw = async () => {
+    const document = await PDFDocument.create({ updateMetadata: false });
+    const page = document.addPage();
+    const font = await document.embedFont(StandardFonts.Helvetica);
+    const extra = { notAnOption: true, another: [1, 2] };
+    page.drawText('text', { x: 10, y: 10, font, ...extra });
+    page.drawRectangle({ x: 1, y: 1, width: 5, height: 5, ...extra });
+    page.drawSquare({ x: 1, y: 1, size: 5, ...extra });
+    page.drawEllipse({ x: 50, y: 50, ...extra });
+    page.drawCircle({ x: 50, y: 50, ...extra });
+    page.drawLine({ start: { x: 0, y: 0 }, end: { x: 5, y: 5 }, ...extra });
+    page.drawSvgPath('M 0 0 L 5 5', { ...extra });
+    await document.embedFont(StandardFonts.Courier, { ...extra });
+    document.setTitle('t', { ...extra });
+    const bytes = await document.save({ ...extra });
+    await PDFDocument.load(bytes, { ...extra });
+    return Buffer.from(bytes);
+  };
+  const packed = await draw();
+  const previous = nativeState.packedDrawing;
+  nativeState.packedDrawing = false;
+  try {
+    assert.deepEqual(await draw(), packed);
+  } finally {
+    nativeState.packedDrawing = previous;
+  }
 });

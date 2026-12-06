@@ -116,8 +116,8 @@ await init(wasmUrl);`,
 const differences = [
   'In browsers the engine loads asynchronously: <code>await init()</code> before the first call. In Node.js nothing changes.',
   'Content you draw is written to the page uncompressed, so new pages are larger than pdf-lib\'s (loaded content keeps its compression). Images, fonts and embedded pages are compressed as in pdf-lib.',
-  '<code>PDFDocument.load</code> rejects <code>throwOnInvalidObject: true</code> and <code>capNumbers: true</code> with an error rather than ignoring them.',
-  'Options pdf-lib does not have are rejected with <code>Unsupported option: name</code> instead of being ignored, so typos surface.',
+  'Errors from the engine have a readable message and the engine\'s error name in <code>error.code</code> (for example <code>InvalidPdfHeader</code>). Where pdf-lib throws one of its error classes, bm-pdf throws the same class with the same message.',
+  'pdf-lib prints <code>console.warn</code> messages while parsing damaged files; bm-pdf repairs them without printing.',
   'Errors are real subclasses (<code>instanceof EncryptedPDFError</code> works); pdf-lib 1.17.1\'s compiled classes return plain <code>Error</code> objects.',
 ];
 

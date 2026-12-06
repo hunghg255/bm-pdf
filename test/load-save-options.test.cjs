@@ -80,3 +80,54 @@ test('useObjectStreams writes object and cross-reference streams readable by bot
     assert.equal((await upstream.PDFDocument.load(again)).getPageCount(), document.getPageCount());
   }
 });
+
+const upstreamPdfs = path.join(__dirname, '..', 'reference', 'pdf-lib', 'assets', 'pdfs');
+
+test('throwOnInvalidObject rejects the same files as pdf-lib, at the same offset', { skip: !require('node:fs').existsSync(upstreamPdfs) && 'needs reference/pdf-lib' }, async () => {
+  const warn = console.warn;
+  console.warn = () => {};
+  try {
+    for (const name of require('node:fs').readdirSync(upstreamPdfs).filter(file => file.endsWith('.pdf'))) {
+      const bytes = readFileSync(path.join(upstreamPdfs, name));
+      const offsetOf = async L => {
+        try {
+          await L.PDFDocument.load(bytes, { throwOnInvalidObject: true, ignoreEncryption: true, updateMetadata: false });
+          return null;
+        } catch (error) {
+          const match = /^Trying to parse invalid object: (\{.*\})\)$/.exec(error.message);
+          return match ? JSON.parse(match[1]).offset : `other: ${error.message}`;
+        }
+      };
+      assert.equal(await offsetOf(native), await offsetOf(upstream), name);
+    }
+  } finally {
+    console.warn = warn;
+  }
+});
+
+test('capNumbers reads and saves numbers above Number.MAX_SAFE_INTEGER as that value, like pdf-lib', async () => {
+  const bytes = Buffer.from([
+    '%PDF-1.4',
+    '1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj',
+    '2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj',
+    '3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 99999999999999999999 792] /Note (99999999999999999999) >>\nendobj',
+    'trailer\n<< /Root 1 0 R >>',
+    '',
+  ].join('\n'));
+  const warn = console.warn;
+  console.warn = () => {};
+  try {
+    for (const capNumbers of [false, true]) {
+      const ours = await native.PDFDocument.load(bytes, { capNumbers });
+      const theirs = await upstream.PDFDocument.load(bytes, { capNumbers });
+      assert.equal(ours.getPage(0).getWidth(), theirs.getPage(0).getWidth());
+      const saved = Buffer.from(await ours.save()).toString('latin1');
+      assert.equal(saved.includes('9007199254740991'), capNumbers);
+      assert.ok(saved.includes('(99999999999999999999)'), 'strings are not numbers');
+      const reloaded = await upstream.PDFDocument.load(Buffer.from(saved, 'latin1'));
+      assert.equal(reloaded.getPage(0).getWidth(), capNumbers ? Number.MAX_SAFE_INTEGER : 1e20);
+    }
+  } finally {
+    console.warn = warn;
+  }
+});

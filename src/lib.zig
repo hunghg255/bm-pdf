@@ -154,6 +154,13 @@ pub fn encodePdfXrefEntries(allocator: std.mem.Allocator, rows: []const []const 
     return .{ .data = try @import("xref_stream.zig").encode(allocator, rows, sizes, widths) };
 }
 
+/// A copy of `input` with oversized numbers capped (pdf-lib's `capNumbers`),
+/// or null when it has none.
+pub fn capLargeNumbers(allocator: std.mem.Allocator, input: napi.Buffer) !?napi.Buffer {
+    const capped = try @import("parser.zig").capLargeNumbers(allocator, input.data) orelse return null;
+    return .{ .data = capped };
+}
+
 pub fn deflatePdfBytes(allocator: std.mem.Allocator, contents: napi.Buffer) !napi.Buffer {
     return .{ .data = try @import("filters.zig").compress(allocator, allocator, contents.data) };
 }
@@ -344,6 +351,12 @@ pub const NativeDocument = struct {
 
     pub fn loadWithOptions(input: napi.Buffer, ignore_encryption: bool) !NativeDocument {
         return .{ ._document = try pdf.Document.loadWithOptions(napi.allocator, input.data, .{ .ignore_encryption = ignore_encryption }) };
+    }
+
+    /// Offset of the first object pdf-lib's parser would reject, or null.
+    pub fn firstInvalidObject(input: napi.Buffer) !?f64 {
+        const offset = try @import("parser.zig").firstInvalidObject(napi.allocator, input.data) orelse return null;
+        return @floatFromInt(offset);
     }
 
     pub fn isEncrypted(self: *NativeDocument) bool {

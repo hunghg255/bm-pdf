@@ -1323,6 +1323,157 @@ test "ByteFinder finds every occurrence" {
     try std.testing.expect(empty.next() == null);
 }
 
+/// pdf-lib's `throwOnInvalidObject`: scans the objects in file order, as
+/// pdf-lib's parser does, and returns the offset of the first object whose
+/// value does not parse ("N G obj" followed by something that is not a PDF
+/// object). Stream lengths and missing `endobj` keywords are tolerated, as
+/// pdf-lib tolerates them.
+pub fn firstInvalidObject(allocator: Allocator, data: []const u8) !?usize {
+    var source = Source{ .arena = .init(allocator), .data = data };
+    defer source.arena.deinit();
+    const header = std.mem.indexOf(u8, data, "%PDF-") orelse return error.InvalidPdfHeader;
+    var consumed: usize = header;
+    var search: usize = header;
+    while (std.mem.indexOfPos(u8, data, search, "obj")) |keyword_at| {
+        search = keyword_at + 3;
+        if (search < data.len and !objects.delimiter(data[search])) continue;
+        const start = objectHeaderStart(data, keyword_at) orelse continue;
+        if (start < consumed) continue;
+        const found = source.readObjectLenient(start) catch |failure| switch (failure) {
+            error.OutOfMemory => return failure,
+            else => return start,
+        };
+        consumed = found.end;
+        search = found.end;
+        // pdf-lib also parses the objects inside object streams here; one
+        // it cannot decode or parse (e.g. encrypted) makes the stream invalid.
+        if (found.value == .stream) if (found.value.get("Type")) |kind| if (kind == .name and std.mem.eql(u8, kind.name, "ObjStm")) {
+            if (!(objectStreamParses(&source, found) catch |failure| return failure)) return start;
+        };
+    }
+    return null;
+}
+
+/// pdf-lib's `capNumbers`: a copy of `data` in which every number greater
+/// than JavaScript's Number.MAX_SAFE_INTEGER in an object's syntax (not in
+/// stream data, strings or comments) reads 9007199254740991, or null when the
+/// file has none. Replacements are padded with spaces to the original
+/// length, so cross-reference offsets stay valid.
+pub fn capLargeNumbers(allocator: Allocator, data: []const u8) !?[]u8 {
+    var source = Source{ .arena = .init(allocator), .data = data };
+    defer source.arena.deinit();
+    const header = std.mem.indexOf(u8, data, "%PDF-") orelse return error.InvalidPdfHeader;
+    var copy: ?[]u8 = null;
+    errdefer if (copy) |bytes| allocator.free(bytes);
+    var consumed: usize = header;
+    var search: usize = header;
+    while (std.mem.indexOfPos(u8, data, search, "obj")) |keyword_at| {
+        search = keyword_at + 3;
+        if (search < data.len and !objects.delimiter(data[search])) continue;
+        const start = objectHeaderStart(data, keyword_at) orelse continue;
+        if (start < consumed) continue;
+        const found = source.readObjectLenient(start) catch |failure| switch (failure) {
+            error.OutOfMemory => return failure,
+            else => continue,
+        };
+        // Skip the "N G obj" header: its numbers are object numbers.
+        const body = keyword_at + 3;
+        if (found.value == .stream) {
+            const stream_start = @intFromPtr(found.value.stream.data.ptr) - @intFromPtr(data.ptr);
+            try capRange(allocator, data, &copy, body, stream_start);
+            try capRange(allocator, data, &copy, stream_start + found.value.stream.data.len, found.end);
+        } else try capRange(allocator, data, &copy, body, found.end);
+        consumed = found.end;
+        search = found.end;
+    }
+    return copy;
+}
+
+const max_safe_integer = "9007199254740991";
+
+fn capRange(allocator: Allocator, data: []const u8, copy: *?[]u8, start: usize, end: usize) !void {
+    var position = start;
+    while (position < end) {
+        const byte = data[position];
+        switch (byte) {
+            '%' => while (position < end and data[position] != 10 and data[position] != 13) : (position += 1) {},
+            '(' => {
+                var depth: usize = 0;
+                while (position < end) : (position += 1) {
+                    switch (data[position]) {
+                        '\\' => position += 1,
+                        '(' => depth += 1,
+                        ')' => {
+                            depth -= 1;
+                            if (depth == 0) break;
+                        },
+                        else => {},
+                    }
+                }
+                position += 1;
+            },
+            '<' => {
+                if (position + 1 < end and data[position + 1] == '<') {
+                    position += 2;
+                } else {
+                    while (position < end and data[position] != '>') position += 1;
+                    position += 1;
+                }
+            },
+            '/' => {
+                position += 1;
+                while (position < end and !objects.delimiter(data[position]) and !objects.whitespace(data[position])) position += 1;
+            },
+            '0'...'9', '+', '-', '.' => {
+                const token_start = position;
+                position += 1;
+                while (position < end and (std.ascii.isDigit(data[position]) or data[position] == '.')) position += 1;
+                const token = data[token_start..position];
+                if (token[0] == '-') continue;
+                const value = std.fmt.parseFloat(f64, token) catch continue;
+                if (!(value > 9007199254740991.0) or token.len < max_safe_integer.len) continue;
+                if (copy.* == null) copy.* = try allocator.dupe(u8, data);
+                const target = copy.*.?[token_start..position];
+                @memcpy(target[0..max_safe_integer.len], max_safe_integer);
+                @memset(target[max_safe_integer.len..], ' ');
+            },
+            else => position += 1,
+        }
+    }
+}
+
+test "capLargeNumbers caps numbers in object syntax only, keeping offsets" {
+    const input = "%PDF-1.4\n1 0 obj\n<< /A 99999999999999999999 /B [1 -99999999999999999999 9007199254740991] /C (123456789012345678901) /D 12345678901234567.5 >>\nendobj\n2 0 obj\n<< /Length 20 >>\nstream\n99999999999999999999\nendstream\nendobj\n";
+    const capped = (try capLargeNumbers(std.testing.allocator, input)).?;
+    defer std.testing.allocator.free(capped);
+    const expected = "%PDF-1.4\n1 0 obj\n<< /A 9007199254740991     /B [1 -99999999999999999999 9007199254740991] /C (123456789012345678901) /D 9007199254740991    >>\nendobj\n2 0 obj\n<< /Length 20 >>\nstream\n99999999999999999999\nendstream\nendobj\n";
+    try std.testing.expectEqualStrings(expected, capped);
+    try std.testing.expectEqual(@as(?[]u8, null), try capLargeNumbers(std.testing.allocator, "%PDF-1.4\n1 0 obj\n<< /A 1 >>\nendobj\n"));
+}
+
+fn objectStreamParses(source: *Source, found: Source.Recovered) !bool {
+    const owned = source.arena.allocator();
+    try source.entries.put(owned, found.reference.id, .{ .offset = 0, .generation = found.reference.generation, .active = true, .value = found.value });
+    const container = source.objectStream(found.reference.id, 0) catch |failure| return if (failure == error.OutOfMemory) failure else false;
+    for (container.offsets, 0..) |offset, index| {
+        const begin = container.first + offset;
+        const end = if (index + 1 < container.ids.len) container.first + container.offsets[index + 1] else container.data.len;
+        if (begin > end or end > container.data.len) return false;
+        var parser = Parser{ .allocator = owned, .data = container.data[begin..end], .string_formats = &source.string_formats, .borrow = true };
+        parser.skip();
+        _ = parser.value(0) catch |failure| return if (failure == error.OutOfMemory) failure else false;
+    }
+    return true;
+}
+
+test "firstInvalidObject finds the object pdf-lib rejects" {
+    const valid = "%PDF-1.4\n1 0 obj\n<< /Type /Catalog >>\nendobj\n2 0 obj\n(text obj) endobj\n3 0 obj\n<< /Length 3 >>\nstream\n9 0 obj\nendstream\nendobj\n";
+    try std.testing.expectEqual(@as(?usize, null), try firstInvalidObject(std.testing.allocator, valid));
+    const invalid = "%PDF-1.4\n1 0 obj\n<< /Type /Catalog >>\nendobj\n\n3 0 obj\n<<\n/Producer ## 0 R\n>>\nendobj\n";
+    try std.testing.expectEqual(@as(?usize, 46), try firstInvalidObject(std.testing.allocator, invalid));
+    try std.testing.expectError(error.InvalidPdfHeader, firstInvalidObject(std.testing.allocator, "no header"));
+}
+
 fn objectHeaderStart(data: []const u8, keyword_at: usize) ?usize {
     var position = keyword_at;
     const backOverWhitespace = struct {
