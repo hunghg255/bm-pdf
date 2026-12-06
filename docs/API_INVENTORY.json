@@ -38166,6 +38166,7 @@
       "test/fonts.test.cjs",
       "test/form-creation.test.cjs",
       "test/form-lifecycle.test.cjs",
+      "test/form-listing-cache.test.cjs",
       "test/forms.test.cjs",
       "test/images.test.cjs",
       "test/load-save-options.test.cjs",

@@ -24,6 +24,7 @@ test {
     _ = @import("parser.zig");
     _ = @import("huge_pages.zig");
     _ = @import("filters.zig");
+    _ = @import("inflate.zig");
     _ = @import("svg.zig");
     _ = @import("number_format.zig");
     _ = @import("standard_fonts.zig");

@@ -71,15 +71,7 @@ pub fn decode(allocator: Allocator, stream: Object) ![]const u8 {
         if (item != .name) return error.InvalidStreamFilter;
         const params = if (parameters == .array) parameters.array[index] else parameters;
         if (named(item.name, "FlateDecode", "Fl")) {
-            var input = std.Io.Reader.fixed(data);
-            var window: [std.compress.flate.max_window_len]u8 = undefined;
-            var decompress = std.compress.flate.Decompress.init(&input, .zlib, &window);
-            data = decompress.reader.allocRemaining(temporary, .limited(max_decoded_size)) catch |failure| switch (failure) {
-                error.StreamTooLong => return error.DecodedStreamTooLarge,
-                error.ReadFailed => return error.InvalidFlateStream,
-                else => return failure,
-            };
-            if (std.hash.Adler32.hash(data) != decompress.container_metadata.zlib.adler) return error.InvalidFlateChecksum;
+            data = try inflate(temporary, data);
             data = try unpredict(temporary, data, params);
         } else if (named(item.name, "ASCIIHexDecode", "AHx")) {
             data = try asciiHex(temporary, data);
@@ -97,6 +89,24 @@ pub fn decode(allocator: Allocator, stream: Object) ![]const u8 {
         decoded_total += data.len;
     }
     return allocator.dupe(u8, data);
+}
+
+fn inflate(allocator: Allocator, data: []const u8) ![]const u8 {
+    // The direct decoder handles well-formed streams; whatever it rejects is
+    // decoded by std's decoder, which then decides the error.
+    if (@import("inflate.zig").zlib(allocator, data, max_decoded_size)) |decoded| return decoded else |failure| {
+        if (failure == error.OutOfMemory) return error.OutOfMemory;
+    }
+    var input = std.Io.Reader.fixed(data);
+    var window: [std.compress.flate.max_window_len]u8 = undefined;
+    var decompress = std.compress.flate.Decompress.init(&input, .zlib, &window);
+    const decoded = decompress.reader.allocRemaining(allocator, .limited(max_decoded_size)) catch |failure| switch (failure) {
+        error.StreamTooLong => return error.DecodedStreamTooLarge,
+        error.ReadFailed => return error.InvalidFlateStream,
+        else => return failure,
+    };
+    if (std.hash.Adler32.hash(decoded) != decompress.container_metadata.zlib.adler) return error.InvalidFlateChecksum;
+    return decoded;
 }
 
 fn named(value: []const u8, full: []const u8, abbreviation: []const u8) bool {

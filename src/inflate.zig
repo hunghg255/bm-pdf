@@ -1,0 +1,377 @@
+//! A table-driven zlib/DEFLATE decoder that writes straight into one output
+//! buffer. std.compress.flate streams through std.Io readers a few bits per
+//! call; PDF streams are decoded whole, so a direct decoder is several times
+//! faster. Callers fall back to std.compress.flate when this one reports an
+//! error, so its error cases only need to be conservative, not identical.
+const std = @import("std");
+const Allocator = std.mem.Allocator;
+
+pub const Error = error{ InvalidFlateStream, DecodedStreamTooLarge, OutOfMemory };
+
+const primary_bits = 10;
+const distance_primary_bits = 8;
+// Entry layout: bits 0..15 symbol (or subtable offset), 16..23 code length
+// (or subtable index bits), bit 24 subtable link, bit 25 valid.
+const valid_flag: u32 = 1 << 25;
+const link_flag: u32 = 1 << 24;
+
+fn Table(comptime first_bits: comptime_int, comptime capacity: comptime_int) type {
+    return struct {
+        entries: [capacity]u32 = undefined,
+
+        const Self = @This();
+
+        /// Builds the decoding table of a canonical code; rejects
+        /// over-subscribed codes. Unused (incomplete) slots stay invalid.
+        fn build(self: *Self, lengths: []const u8) Error!void {
+            var counts: [16]u16 = @splat(0);
+            for (lengths) |length| counts[length] += 1;
+            counts[0] = 0;
+            var left: i32 = 1;
+            for (1..16) |length| {
+                left = (left << 1) - counts[length];
+                if (left < 0) return error.InvalidFlateStream;
+            }
+            var next: [16]u16 = @splat(0);
+            var code: u16 = 0;
+            for (1..16) |length| {
+                next[length] = code;
+                code = (code + counts[length]) << 1;
+            }
+            // Widest code under each first-level prefix, to size subtables.
+            var widest: [1 << first_bits]u8 = @splat(0);
+            var codes: [320]u16 = undefined;
+            {
+                var scratch = next;
+                for (lengths, 0..) |length, symbol| {
+                    if (length == 0) continue;
+                    const reversed = reverse(scratch[length], length);
+                    scratch[length] += 1;
+                    codes[symbol] = reversed;
+                    if (length > first_bits) {
+                        const prefix = reversed & ((1 << first_bits) - 1);
+                        widest[prefix] = @max(widest[prefix], length);
+                    }
+                }
+            }
+            @memset(self.entries[0 .. 1 << first_bits], 0);
+            var used: usize = 1 << first_bits;
+            for (widest, 0..) |width, prefix| {
+                if (width == 0) continue;
+                const bits = width - first_bits;
+                const size = @as(usize, 1) << @intCast(bits);
+                if (used + size > capacity) return error.InvalidFlateStream;
+                @memset(self.entries[used .. used + size], 0);
+                self.entries[prefix] = valid_flag | link_flag | (@as(u32, bits) << 16) | @as(u32, @intCast(used));
+                used += size;
+            }
+            for (lengths, 0..) |length, symbol| {
+                if (length == 0) continue;
+                const reversed: usize = codes[symbol];
+                const entry = valid_flag | (@as(u32, length) << 16) | @as(u32, @intCast(symbol));
+                if (length <= first_bits) {
+                    var slot = reversed;
+                    while (slot < (1 << first_bits)) : (slot += @as(usize, 1) << @intCast(length)) self.entries[slot] = entry;
+                } else {
+                    const link = self.entries[reversed & ((1 << first_bits) - 1)];
+                    const base: usize = link & 0xffff;
+                    const bits: u5 = @intCast((link >> 16) & 0xff);
+                    const sub_length: u5 = @intCast(length - first_bits);
+                    var slot = reversed >> first_bits;
+                    while (slot < (@as(usize, 1) << bits)) : (slot += @as(usize, 1) << sub_length) self.entries[base + slot] = entry;
+                }
+            }
+        }
+    };
+}
+
+fn reverse(code: u16, length: u8) u16 {
+    return @bitReverse(code) >> @intCast(16 - @as(u5, @intCast(length)));
+}
+
+// Complete codes fit (zlib's bounds are 1332 and 402); larger incomplete
+// ones are rejected, and the caller falls back to std's decoder.
+const LiteralTable = Table(primary_bits, 2048);
+const DistanceTable = Table(distance_primary_bits, 1024);
+
+const length_base = [29]u16{ 3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 15, 17, 19, 23, 27, 31, 35, 43, 51, 59, 67, 83, 99, 115, 131, 163, 195, 227, 258 };
+const length_extra = [29]u8{ 0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2, 3, 3, 3, 3, 4, 4, 4, 4, 5, 5, 5, 5, 0 };
+const distance_base = [30]u16{ 1, 2, 3, 4, 5, 7, 9, 13, 17, 25, 33, 49, 65, 97, 129, 193, 257, 385, 513, 769, 1025, 1537, 2049, 3073, 4097, 6145, 8193, 12289, 16385, 24577 };
+const distance_extra = [30]u8{ 0, 0, 0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6, 7, 7, 8, 8, 9, 9, 10, 10, 11, 11, 12, 12, 13, 13 };
+
+const Bits = struct {
+    input: []const u8,
+    position: usize = 0,
+    buffer: u64 = 0,
+    count: u32 = 0,
+    /// Zero bytes supplied past the end of the input.
+    overrun: usize = 0,
+
+    inline fn refill(self: *Bits) void {
+        if (self.count > 56) return;
+        if (self.position + 8 <= self.input.len) {
+            const word = std.mem.readInt(u64, self.input[self.position..][0..8], .little);
+            self.buffer |= word << @intCast(self.count);
+            self.position += (63 - self.count) >> 3;
+            self.count |= 56;
+            return;
+        }
+        while (self.count <= 56) {
+            const byte: u64 = if (self.position < self.input.len) self.input[self.position] else blk: {
+                self.overrun += 1;
+                break :blk 0;
+            };
+            self.position += 1;
+            self.buffer |= byte << @intCast(self.count);
+            self.count += 8;
+        }
+    }
+
+    inline fn peek(self: *Bits, comptime width: u6) u64 {
+        return self.buffer & ((@as(u64, 1) << width) - 1);
+    }
+
+    inline fn drop(self: *Bits, width: u32) void {
+        self.buffer >>= @intCast(width);
+        self.count -= width;
+    }
+
+    inline fn take(self: *Bits, width: u32) u32 {
+        const value: u32 = @intCast(self.buffer & ((@as(u64, 1) << @intCast(width)) - 1));
+        self.drop(width);
+        return value;
+    }
+
+    /// Discards the bits up to the next byte boundary and hands the unread
+    /// whole bytes back to the input, so `position` is the next byte.
+    fn toByte(self: *Bits) Error!void {
+        self.drop(self.count & 7);
+        const pending = self.count / 8;
+        // Zero bytes supplied past the end must all still be unread.
+        if (self.overrun > pending) return error.InvalidFlateStream;
+        self.position -= pending;
+        self.overrun = 0;
+        self.buffer = 0;
+        self.count = 0;
+    }
+
+    fn exhausted(self: *const Bits) bool {
+        // Supplied zero bytes that were consumed mean the input ran out.
+        return self.overrun * 8 > self.count;
+    }
+};
+
+inline fn decodeSymbol(bits: *Bits, entries: []const u32, comptime first: u6) Error!u32 {
+    var entry = entries[@intCast(bits.peek(first))];
+    if (entry & link_flag != 0) {
+        bits.drop(first);
+        const width: u6 = @intCast((entry >> 16) & 0xff);
+        const index = bits.buffer & ((@as(u64, 1) << width) - 1);
+        entry = entries[(entry & 0xffff) + @as(usize, @intCast(index))];
+        if (entry & valid_flag == 0) return error.InvalidFlateStream;
+        bits.drop(((entry >> 16) & 0xff) - first);
+        return entry & 0xffff;
+    }
+    if (entry & valid_flag == 0) return error.InvalidFlateStream;
+    bits.drop((entry >> 16) & 0xff);
+    return entry & 0xffff;
+}
+
+const Tables = struct {
+    literals: LiteralTable,
+    distances: DistanceTable,
+};
+
+var fixed_tables: Tables = undefined;
+var fixed_state = std.atomic.Value(u8).init(0);
+
+fn fixedTables() *const Tables {
+    if (fixed_state.load(.acquire) == 2) return &fixed_tables;
+    // Racing builders write identical bytes; the flag only says "built".
+    var lengths: [320]u8 = undefined;
+    @memset(lengths[0..144], 8);
+    @memset(lengths[144..256], 9);
+    @memset(lengths[256..280], 7);
+    @memset(lengths[280..288], 8);
+    var tables: Tables = undefined;
+    tables.literals.build(lengths[0..288]) catch unreachable;
+    @memset(lengths[0..30], 5);
+    tables.distances.build(lengths[0..30]) catch unreachable;
+    if (fixed_state.cmpxchgStrong(0, 1, .acq_rel, .acquire) == null) {
+        fixed_tables = tables;
+        fixed_state.store(2, .release);
+        return &fixed_tables;
+    }
+    while (fixed_state.load(.acquire) != 2) std.atomic.spinLoopHint();
+    return &fixed_tables;
+}
+
+/// Decodes a zlib stream (header, DEFLATE data, Adler-32 trailer) into a
+/// new buffer of at most `limit` bytes owned by `allocator`.
+pub fn zlib(allocator: Allocator, input: []const u8, limit: usize) Error![]u8 {
+    if (input.len < 2) return error.InvalidFlateStream;
+    if (input[0] & 0x0f != 8 or input[0] >> 4 > 7) return error.InvalidFlateStream;
+    var output: std.ArrayList(u8) = .empty;
+    errdefer output.deinit(allocator);
+    try output.ensureTotalCapacity(allocator, @min(limit, @max(input.len * 4, 1024)));
+    var dynamic_tables: Tables = undefined;
+    const dynamic = &dynamic_tables;
+    var bits = Bits{ .input = input, .position = 2 };
+    while (true) {
+        bits.refill();
+        const final = bits.take(1);
+        const kind = bits.take(2);
+        switch (kind) {
+            0 => {
+                try bits.toByte();
+                if (input.len - bits.position < 4) return error.InvalidFlateStream;
+                const length = std.mem.readInt(u16, input[bits.position..][0..2], .little);
+                const complement = std.mem.readInt(u16, input[bits.position + 2 ..][0..2], .little);
+                if (length != ~complement) return error.InvalidFlateStream;
+                bits.position += 4;
+                if (input.len - bits.position < length) return error.InvalidFlateStream;
+                if (length > limit - output.items.len) return error.DecodedStreamTooLarge;
+                try output.appendSlice(allocator, input[bits.position..][0..length]);
+                bits.position += length;
+            },
+            1 => try block(allocator, &output, &bits, fixedTables(), limit),
+            2 => {
+                try readDynamic(&bits, dynamic);
+                try block(allocator, &output, &bits, dynamic, limit);
+            },
+            else => return error.InvalidFlateStream,
+        }
+        if (bits.exhausted()) return error.InvalidFlateStream;
+        if (final == 1) break;
+    }
+    try bits.toByte();
+    if (input.len - bits.position < 4) return error.InvalidFlateStream;
+    const expected = std.mem.readInt(u32, input[bits.position..][0..4], .big);
+    if (std.hash.Adler32.hash(output.items) != expected) return error.InvalidFlateStream;
+    return output.toOwnedSlice(allocator);
+}
+
+const code_length_order = [19]u8{ 16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15 };
+
+fn readDynamic(bits: *Bits, tables: *Tables) Error!void {
+    bits.refill();
+    const literal_count = bits.take(5) + 257;
+    const distance_count = bits.take(5) + 1;
+    const length_count = bits.take(4) + 4;
+    if (literal_count > 286 or distance_count > 30) return error.InvalidFlateStream;
+    var code_lengths: [19]u8 = @splat(0);
+    for (code_length_order[0..length_count]) |symbol| {
+        bits.refill();
+        code_lengths[symbol] = @intCast(bits.take(3));
+    }
+    var length_table: Table(7, 128) = undefined;
+    try length_table.build(&code_lengths);
+    var lengths: [320]u8 = @splat(0);
+    var index: usize = 0;
+    const total = literal_count + distance_count;
+    while (index < total) {
+        bits.refill();
+        const symbol = try decodeSymbol(bits, &length_table.entries, 7);
+        switch (symbol) {
+            0...15 => {
+                lengths[index] = @intCast(symbol);
+                index += 1;
+            },
+            16, 17, 18 => {
+                const repeat: usize, const value: u8 = switch (symbol) {
+                    16 => blk: {
+                        if (index == 0) return error.InvalidFlateStream;
+                        break :blk .{ 3 + bits.take(2), lengths[index - 1] };
+                    },
+                    17 => .{ 3 + bits.take(3), 0 },
+                    else => .{ 11 + bits.take(7), 0 },
+                };
+                if (repeat > total - index) return error.InvalidFlateStream;
+                @memset(lengths[index .. index + repeat], value);
+                index += repeat;
+            },
+            else => return error.InvalidFlateStream,
+        }
+        if (bits.exhausted()) return error.InvalidFlateStream;
+    }
+    if (lengths[256] == 0) return error.InvalidFlateStream;
+    try tables.literals.build(lengths[0..literal_count]);
+    try tables.distances.build(lengths[literal_count..total]);
+}
+
+fn block(allocator: Allocator, output: *std.ArrayList(u8), bits: *Bits, tables: *const Tables, limit: usize) Error!void {
+    const literals: []const u32 = &tables.literals.entries;
+    const distances: []const u32 = &tables.distances.entries;
+    while (true) {
+        bits.refill();
+        const symbol = try decodeSymbol(bits, literals, primary_bits);
+        if (symbol < 256) {
+            if (output.items.len == limit) return error.DecodedStreamTooLarge;
+            if (output.items.len == output.capacity) try output.ensureUnusedCapacity(allocator, 1);
+            output.appendAssumeCapacity(@intCast(symbol));
+            continue;
+        }
+        if (symbol == 256) return;
+        const code = symbol - 257;
+        if (code >= 29) return error.InvalidFlateStream;
+        const length = length_base[code] + bits.take(length_extra[code]);
+        bits.refill();
+        const distance_code = try decodeSymbol(bits, distances, distance_primary_bits);
+        if (distance_code >= 30) return error.InvalidFlateStream;
+        const distance = distance_base[distance_code] + bits.take(distance_extra[distance_code]);
+        if (bits.exhausted()) return error.InvalidFlateStream;
+        const start = output.items.len;
+        if (distance > start) return error.InvalidFlateStream;
+        if (length > limit - start) return error.DecodedStreamTooLarge;
+        try output.ensureUnusedCapacity(allocator, length);
+        output.items.len = start + length;
+        const buffer = output.items;
+        if (distance >= length) {
+            @memcpy(buffer[start..][0..length], buffer[start - distance ..][0..length]);
+        } else {
+            for (start..start + length) |at| buffer[at] = buffer[at - distance];
+        }
+    }
+}
+
+fn roundTrip(data: []const u8, fast: bool) !void {
+    const allocator = std.testing.allocator;
+    const filters = @import("filters.zig");
+    const compressed = if (fast) try filters.compressFast(allocator, allocator, data) else try filters.compress(allocator, allocator, data);
+    defer allocator.free(compressed);
+    const decoded = try zlib(allocator, compressed, data.len);
+    defer allocator.free(decoded);
+    try std.testing.expectEqualSlices(u8, data, decoded);
+    try std.testing.expectError(error.DecodedStreamTooLarge, zlib(allocator, compressed, data.len -| 1));
+    // Every truncation fails cleanly.
+    for (0..compressed.len) |end| {
+        if (zlib(allocator, compressed[0..end], data.len)) |result| {
+            allocator.free(result);
+            return error.TestUnexpectedResult;
+        } else |_| {}
+    }
+}
+
+test "inflate round-trips std's deflate output (fixed, dynamic and stored blocks)" {
+    var prng = std.Random.DefaultPrng.init(7);
+    const random = prng.random();
+    var text: [20000]u8 = undefined;
+    for (&text, 0..) |*byte, index| byte.* = "the quick brown fox jumps over the lazy dog "[index % 44] ^ @as(u8, if (random.uintLessThan(u8, 20) == 0) 1 else 0);
+    try roundTrip(&text, false);
+    try roundTrip(&text, true);
+    try roundTrip("a", false);
+    var noise: [3000]u8 = undefined;
+    random.bytes(&noise);
+    try roundTrip(&noise, false);
+    const stored = [_]u8{ 0x78, 0x01, 0x01, 0x03, 0x00, 0xfc, 0xff, 'a', 'b', 'c', 0x02, 0x4d, 0x01, 0x27 };
+    const decoded = try zlib(std.testing.allocator, &stored, 16);
+    defer std.testing.allocator.free(decoded);
+    try std.testing.expectEqualStrings("abc", decoded);
+}
+
+test "inflate rejects bad headers, checksums and codes" {
+    const allocator = std.testing.allocator;
+    try std.testing.expectError(error.InvalidFlateStream, zlib(allocator, &.{ 0x79, 0x9c, 0x03, 0x00 }, 16));
+    try std.testing.expectError(error.InvalidFlateStream, zlib(allocator, &.{ 0x78, 0x01, 0x01, 0x03, 0x00, 0xfc, 0xff, 'a', 'b', 'c', 0x02, 0x4d, 0x01, 0x28 }, 16));
+    try std.testing.expectError(error.InvalidFlateStream, zlib(allocator, &.{ 0x78, 0x01, 0x07, 0x00 }, 16));
+}
