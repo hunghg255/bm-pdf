@@ -358,6 +358,11 @@ fn free(_: *anyopaque, memory: []u8, alignment: std.mem.Alignment, return_addres
         ready[class][ready_count[class]] = block;
         ready_count[class] += 1;
         reserve_bytes += size;
+    } else if (target[class] > 0) {
+        // Freed blocks of this size are more than the reserve holds: the
+        // thread need not prepare as many (the garbage collector frees
+        // documents in bursts that refill the reserve).
+        target[class] -= 1;
     }
     release();
     evicted.retire();
