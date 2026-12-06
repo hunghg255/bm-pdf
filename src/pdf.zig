@@ -283,14 +283,26 @@ pub const Document = struct {
     // content streams, unreserved fonts) are numbered from here, away from
     // the numbers the JS context allocates.
     synthetic_base: u32 = 0,
+    /// Where pages' content bytes live, freed with the document. Pages are
+    /// mostly drawn one after another, so the growing list is the arena's
+    /// last allocation and grows in place; the arena's chunks come from
+    /// `allocator` in blocks large enough for the warm pool (warm_pool.zig)
+    /// to hand out pages already faulted in, instead of the many small
+    /// buffers whose fresh pages each cost a fault on the caller's thread.
+    content_arena: @import("arena.zig").Arena,
 
     pub fn init(allocator: Allocator) Document {
-        return .{ .allocator = allocator };
+        return .{ .allocator = allocator, .content_arena = .init(allocator) };
+    }
+
+    fn contentAllocator(self: *Document) Allocator {
+        return self.content_arena.allocator();
     }
 
     pub fn deinit(self: *Document) void {
+        defer self.content_arena.deinit();
         for (self.registry.items) |page| {
-            page.contents.deinit(self.allocator);
+            page.contents.deinit(self.contentAllocator());
             page.states.deinit(self.allocator);
             page.boundaries.deinit(self.allocator);
             page.transforms.deinit(self.allocator);
@@ -522,7 +534,7 @@ pub const Document = struct {
 
     fn dropPages(self: *Document) void {
         for (self.registry.items) |page| {
-            page.contents.deinit(self.allocator);
+            page.contents.deinit(self.contentAllocator());
             page.states.deinit(self.allocator);
             page.boundaries.deinit(self.allocator);
             page.transforms.deinit(self.allocator);
@@ -1623,7 +1635,7 @@ pub const Document = struct {
             try snapshot.remove(reference.id);
         }
         var iterator = plans.valueIterator();
-        while (iterator.next()) |plan| try plan.page.contents.ensureUnusedCapacity(self.allocator, plan.contents.items.len);
+        while (iterator.next()) |plan| try plan.page.contents.ensureUnusedCapacity(self.contentAllocator(), plan.contents.items.len);
         try self.commitWidgetBatch(batch, &overrides);
         iterator = plans.valueIterator();
         while (iterator.next()) |plan| {
@@ -2237,7 +2249,7 @@ pub const Document = struct {
     /// Starts a drawing written straight onto a page's content through an
     /// Emitter; `endEmit` keeps it, an error before then drops it.
     fn emitter(self: *Document, page: *Page) graphics.Emitter {
-        return .{ .list = &page.contents, .allocator = self.allocator };
+        return .{ .list = &page.contents, .allocator = self.contentAllocator() };
     }
 
     fn emitBegin(e: graphics.Emitter, page: *const Page, state: graphics.State) !void {
@@ -2304,7 +2316,7 @@ pub const Document = struct {
 
     pub fn pushOperators(self: *Document, id: u32, bytes: []const u8) !void {
         const page = try self.findPage(id);
-        try page.contents.appendSlice(self.allocator, bytes);
+        try page.contents.appendSlice(self.contentAllocator(), bytes);
     }
 
     pub fn embedImage(self: *Document, input: []const u8, as_jpeg: bool) !ImageInfo {
@@ -2412,7 +2424,7 @@ pub const Document = struct {
 
     fn startDrawing(self: *Document, page: *Page) Drawing {
         const mark = page.contents.items.len;
-        return .{ .output = .fromArrayList(self.allocator, &page.contents), .page = page, .mark = mark };
+        return .{ .output = .fromArrayList(self.contentAllocator(), &page.contents), .page = page, .mark = mark };
     }
 
     pub fn save(self: *const Document, allocator: Allocator) ![]u8 {
