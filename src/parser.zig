@@ -467,13 +467,15 @@ pub const Source = struct {
             const first = try sections.array[section].unsigned();
             const count = try sections.array[section + 1].unsigned();
             if (first > total_size or count > total_size - first or count > (data.len - position) / row_size) return error.InvalidXrefStream;
+            try self.entries.ensureUnusedCapacity(allocator, @intCast(@min(count, std.math.maxInt(u32))));
             for (0..count) |index| {
-                var fields: [3]u64 = @splat(0);
-                for (sizes, &fields) |width, *field| {
-                    for (data[position..][0..width]) |byte| field.* = (field.* << 8) | byte;
-                    position += width;
-                }
-                if (sizes[0] == 0) fields[0] = 1;
+                const row = data[position..][0..row_size];
+                position += row_size;
+                const fields = [3]u64{
+                    if (sizes[0] == 0) 1 else xrefField(row[0..sizes[0]]),
+                    xrefField(row[sizes[0]..][0..sizes[1]]),
+                    xrefField(row[sizes[0] + sizes[1] ..][0..sizes[2]]),
+                };
                 var entry = Indirect{ .offset = 0, .generation = 0, .active = fields[0] != 0, .revision = self.revision };
                 switch (fields[0]) {
                     0, 1 => {
@@ -486,13 +488,28 @@ pub const Source = struct {
                     },
                     else => return error.InvalidXrefEntry,
                 }
-                const id: u32 = @intCast(first + index);
-                const previous = self.entries.get(id);
-                if (previous == null or (override and previous.?.revision == self.revision)) try self.entries.put(allocator, id, entry);
+                const slot = try self.entries.getOrPut(allocator, @intCast(first + index));
+                if (!slot.found_existing or (override and slot.value_ptr.revision == self.revision)) slot.value_ptr.* = entry;
             }
         }
         if (position != data.len) return error.InvalidXrefStream;
         return omit(allocator, .{ .dictionary = stream.stream.dictionary }, &.{ "Type", "W", "Index", "Length", "Filter", "DecodeParms" });
+    }
+
+    /// A big-endian cross-reference stream field of up to 8 bytes.
+    inline fn xrefField(bytes: []const u8) u64 {
+        return switch (bytes.len) {
+            0 => 0,
+            1 => bytes[0],
+            2 => std.mem.readInt(u16, bytes[0..2], .big),
+            3 => std.mem.readInt(u24, bytes[0..3], .big),
+            4 => std.mem.readInt(u32, bytes[0..4], .big),
+            else => blk: {
+                var value: u64 = 0;
+                for (bytes) |byte| value = (value << 8) | byte;
+                break :blk value;
+            },
+        };
     }
 
     fn objectStream(self: *Source, id: u32, depth: usize) anyerror!ObjectStream {

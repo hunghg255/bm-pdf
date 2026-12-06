@@ -32,6 +32,98 @@ fn Table(comptime first_bits: comptime_int, comptime capacity: comptime_int) typ
                 left = (left << 1) - counts[length];
                 if (left < 0) return error.InvalidFlateStream;
             }
+            if (left == 0) return self.buildComplete(lengths, &counts);
+            return self.buildAny(lengths, &counts, left);
+        }
+
+        /// `build` for a complete code (every first-level slot used), the
+        /// usual case: symbols sorted by code length take codes in order,
+        /// so the first level is filled by doubling its filled part, and
+        /// each subtable is filled as its prefix comes up (as in
+        /// libdeflate). Building is most of the cost of a small stream.
+        fn buildComplete(self: *Self, lengths: []const u8, counts: *const [16]u16) Error!void {
+            var next: [16]u16 = undefined;
+            next[1] = 0;
+            for (1..15) |length| next[length + 1] = next[length] + counts[length];
+            var sorted: [320]u16 = undefined;
+            for (lengths, 0..) |length, symbol| if (length != 0) {
+                sorted[next[length]] = @intCast(symbol);
+                next[length] += 1;
+            };
+            const entries = &self.entries;
+            var length: usize = 1;
+            while (counts[length] == 0) length += 1;
+            var count: usize = counts[length];
+            var index: usize = 0;
+            // The next code, bit-reversed (the order the decoder reads it).
+            var code: usize = 0;
+            var end: usize = @as(usize, 1) << @intCast(length);
+            if (length <= first_bits) while (true) {
+                entries[code] = valid_flag | (@as(u32, @intCast(length)) << 16) | sorted[index];
+                index += 1;
+                if (code == end - 1) {
+                    // The last code: copy the filled part up to every
+                    // remaining first-level slot.
+                    while (length < first_bits) : (length += 1) {
+                        @memcpy(entries[end .. 2 * end], entries[0..end]);
+                        end *= 2;
+                    }
+                    return;
+                }
+                code = nextCode(code, end);
+                count -= 1;
+                if (count == 0) {
+                    while (true) {
+                        length += 1;
+                        if (length <= first_bits) {
+                            @memcpy(entries[end .. 2 * end], entries[0..end]);
+                            end *= 2;
+                        }
+                        if (length > 15) return error.InvalidFlateStream;
+                        count = counts[length];
+                        if (count != 0) break;
+                    }
+                    if (length > first_bits) break;
+                }
+            };
+            // Longer codes, through subtables under their first-level prefix.
+            end = 1 << first_bits;
+            var prefix: usize = std.math.maxInt(usize);
+            var start: usize = 0;
+            while (true) {
+                if (code & ((1 << first_bits) - 1) != prefix) {
+                    prefix = code & ((1 << first_bits) - 1);
+                    start = end;
+                    // Wide enough for every code left under this prefix.
+                    var bits = length - first_bits;
+                    var remainder = count;
+                    while (remainder < (@as(usize, 1) << @intCast(bits))) {
+                        bits += 1;
+                        if (first_bits + bits > 15) return error.InvalidFlateStream;
+                        remainder = (remainder << 1) + counts[first_bits + bits];
+                    }
+                    end = start + (@as(usize, 1) << @intCast(bits));
+                    if (end > capacity) return error.InvalidFlateStream;
+                    entries[prefix] = valid_flag | link_flag | (@as(u32, @intCast(bits)) << 16) | @as(u32, @intCast(start));
+                }
+                const entry = valid_flag | (@as(u32, @intCast(length)) << 16) | sorted[index];
+                index += 1;
+                var slot = start + (code >> first_bits);
+                const stride = @as(usize, 1) << @intCast(length - first_bits);
+                while (slot < end) : (slot += stride) entries[slot] = entry;
+                if (code == (@as(usize, 1) << @intCast(length)) - 1) return;
+                code = nextCode(code, @as(usize, 1) << @intCast(length));
+                count -= 1;
+                while (count == 0) {
+                    length += 1;
+                    if (length > 15) return error.InvalidFlateStream;
+                    count = counts[length];
+                }
+            }
+        }
+
+        /// `build` for any code, complete or not.
+        fn buildAny(self: *Self, lengths: []const u8, counts: *const [16]u16, left: i32) Error!void {
             var next: [16]u16 = @splat(0);
             var code: u16 = 0;
             for (1..16) |length| {
@@ -87,6 +179,13 @@ fn Table(comptime first_bits: comptime_int, comptime capacity: comptime_int) typ
             }
         }
     };
+}
+
+/// The bit-reversed code after `code` among codes of `end` = 2^length:
+/// one added to the reversed value.
+inline fn nextCode(code: usize, end: usize) usize {
+    const bit = @as(usize, 1) << @intCast(std.math.log2_int(usize, code ^ (end - 1)));
+    return (code & (bit - 1)) | bit;
 }
 
 fn reverse(code: u16, length: u8) u16 {
@@ -305,7 +404,12 @@ fn readDynamic(bits: *Bits, tables: *Tables) Error!void {
     try tables.distances.build(lengths[literal_count..total]);
 }
 
-fn block(allocator: Allocator, output: *std.ArrayList(u8), bits: *Bits, tables: *const Tables, limit: usize) Error!void {
+fn block(allocator: Allocator, output: *std.ArrayList(u8), reader: *Bits, tables: *const Tables, limit: usize) Error!void {
+    // A local copy, so the compiler can keep it in registers: through the
+    // pointer, every output write could alias it.
+    var local = reader.*;
+    defer reader.* = local;
+    const bits = &local;
     // The hot loop of every inflate, audited instead of checked: table
     // indexes are below 2^bits (first level) or inside the subtable `build`
     // sized and bounds-checked; writes stay below `room`, which keeps a
@@ -455,4 +559,73 @@ test "adler32 matches the standard library at every length" {
     }
     @memset(&data, 255);
     try std.testing.expectEqual(std.hash.Adler32.hash(&data), adler32(&data));
+}
+
+/// The symbol and code length the table gives for the next 15 input bits.
+fn lookup(entries: []const u32, comptime first: u6, pattern: u64) ?[2]u32 {
+    var entry = entries[@intCast(pattern & ((@as(u64, 1) << first) - 1))];
+    if (entry & valid_flag == 0) return null;
+    if (entry & link_flag != 0) {
+        const width: u6 = @intCast((entry >> 16) & 0xff);
+        entry = entries[(entry & 0xffff) + @as(usize, @intCast((pattern >> first) & ((@as(u64, 1) << width) - 1)))];
+        if (entry & valid_flag == 0) return null;
+    }
+    return .{ entry & 0xffff, (entry >> 16) & 0xff };
+}
+
+test "complete-code tables decode like the general builder" {
+    var prng = std.Random.DefaultPrng.init(11);
+    const random = prng.random();
+    for (0..400) |round| {
+        // A random complete code: split random leaves of a full binary tree.
+        const symbols: usize = if (round % 3 == 0) 30 else 288;
+        const target = 2 + random.uintLessThan(usize, symbols - 1);
+        var depths: [288]u8 = undefined;
+        depths[0] = 0;
+        var leaves: usize = 1;
+        while (leaves < target) {
+            const pick = random.uintLessThan(usize, leaves);
+            if (depths[pick] >= 15) continue;
+            depths[pick] += 1;
+            depths[leaves] = depths[pick];
+            leaves += 1;
+        }
+        var lengths: [288]u8 = @splat(0);
+        var order: [288]u16 = undefined;
+        for (&order, 0..) |*slot, index| slot.* = @intCast(index);
+        random.shuffle(u16, order[0..symbols]);
+        for (depths[0..leaves], 0..) |depth, index| lengths[order[index]] = depth;
+        if (symbols == 30) {
+            var general: DistanceTable = undefined;
+            var complete: DistanceTable = undefined;
+            try compareBuilders(DistanceTable, distance_primary_bits, &general, &complete, lengths[0..30]);
+        } else {
+            var general: LiteralTable = undefined;
+            var complete: LiteralTable = undefined;
+            compareBuilders(LiteralTable, primary_bits, &general, &complete, lengths[0..288]) catch |err| {
+                // Codes too long for the table's capacity fail in both.
+                if (err != error.InvalidFlateStream) return err;
+            };
+        }
+    }
+}
+
+fn compareBuilders(comptime T: type, comptime first: u6, general: *T, complete: *T, lengths: []const u8) !void {
+    var counts: [16]u16 = @splat(0);
+    for (lengths) |length| counts[length] += 1;
+    counts[0] = 0;
+    const any = general.buildAny(lengths, &counts, 0);
+    const fast = complete.buildComplete(lengths, &counts);
+    if (any) |_| {} else |err| {
+        try std.testing.expectError(err, fast);
+        return err;
+    }
+    try fast;
+    var pattern: u64 = 0;
+    while (pattern < 1 << 15) : (pattern += 1) {
+        const expected = lookup(&general.entries, first, pattern);
+        const actual = lookup(&complete.entries, first, pattern);
+        try std.testing.expectEqual(expected, actual);
+        try std.testing.expect(expected != null);
+    }
 }

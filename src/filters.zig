@@ -313,7 +313,14 @@ pub fn unpredict(allocator: Allocator, data: []const u8, parameters: Object) ![]
     // Every byte is written below: no safety fill.
     const output_size = rows * row_size;
     const output: []u8 = if (output_size == 0) &.{} else (allocator.rawAlloc(output_size, .of(u8), @returnAddress()) orelse return error.OutOfMemory)[0..output_size];
-    for (0..rows) |row| {
+    // Rows of up to eight bytes (cross-reference streams) with the None or
+    // Up filter, the usual case, add a whole row at once (bytewise, in a
+    // word: the low seven bits of each byte, then the top bit).
+    const fast_rows = switch (row_size) {
+        inline 1...8 => |size| upRows(size, data, output, rows),
+        else => 0,
+    };
+    for (fast_rows..rows) |row| {
         const input = data[row * (row_size + 1) ..][0 .. row_size + 1];
         const samples = input[1..];
         const target = output[row * row_size ..][0..row_size];
@@ -346,6 +353,27 @@ pub fn unpredict(allocator: Allocator, data: []const u8, parameters: Object) ![]
         }
     }
     return output;
+}
+
+/// Reconstructs leading None and Up rows of `size` bytes a word at a time
+/// (bytewise sums: the low seven bits of each byte, then the top bit);
+/// returns how many rows it did.
+fn upRows(comptime size: usize, data: []const u8, output: []u8, rows: usize) usize {
+    const low: u64 = 0x7f7f7f7f7f7f7f7f;
+    var above: u64 = 0;
+    var row: usize = 0;
+    while (row < rows) : (row += 1) {
+        const input = data[row * (size + 1) ..][0 .. size + 1];
+        if (input[0] != 0 and input[0] != 2) break;
+        var word: [8]u8 = @splat(0);
+        word[0..size].* = input[1..].*;
+        const samples = std.mem.readInt(u64, &word, .little);
+        const value = if (input[0] == 0) samples else ((samples & low) +% (above & low)) ^ ((samples ^ above) & ~low);
+        std.mem.writeInt(u64, &word, value, .little);
+        output[row * size ..][0..size].* = word[0..size].*;
+        above = value;
+    }
+    return row;
 }
 
 fn readSample(row: []const u8, index: usize, bits: usize) u16 {
@@ -460,4 +488,41 @@ fn exerciseFilters(allocator: Allocator) !void {
         .{ .key = "BitsPerComponent", .value = .{ .integer = 4 } },
     }) };
     _ = try unpredict(temporary, &.{ 0x32, 0x4f }, parameters);
+}
+
+test "PNG None and Up rows of up to eight bytes match bytewise reconstruction" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    var prng = std.Random.DefaultPrng.init(5);
+    const random = prng.random();
+    for (1..11) |columns| {
+        var parameters_entries = [_]@import("objects.zig").Entry{ .{ .key = "Predictor", .value = .{ .integer = 12 } }, .{ .key = "Columns", .value = .{ .integer = @intCast(columns) } } };
+        const parameters = Object{ .dictionary = &parameters_entries };
+        var data: [40 * 11]u8 = undefined;
+        const rows = 40;
+        const input = data[0 .. rows * (columns + 1)];
+        random.bytes(input);
+        for (0..rows) |row| {
+            // Mostly None and Up, then a Sub or Average row midway.
+            input[row * (columns + 1)] = if (row == 30) 3 else if (row == 20) 1 else random.uintLessThan(u8, 3) & 2;
+        }
+        const output = try unpredict(arena.allocator(), input, parameters);
+        var expected: [40 * 10]u8 = undefined;
+        for (0..rows) |row| {
+            const samples = input[row * (columns + 1) + 1 ..][0..columns];
+            const target = expected[row * columns ..][0..columns];
+            for (target, samples, 0..) |*byte, sample, column| {
+                const up: u8 = if (row > 0) expected[(row - 1) * columns + column] else 0;
+                const left: u8 = if (column > 0) target[column - 1] else 0;
+                byte.* = switch (input[row * (columns + 1)]) {
+                    0 => sample,
+                    1 => sample +% left,
+                    2 => sample +% up,
+                    3 => sample +% @as(u8, @intCast((@as(u16, left) + up) / 2)),
+                    else => unreachable,
+                };
+            }
+        }
+        try std.testing.expectEqualSlices(u8, expected[0 .. rows * columns], output);
+    }
 }
