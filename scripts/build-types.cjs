@@ -58,7 +58,20 @@ export * from './pdf-lib/index';
  * build loads its WebAssembly module here (see ./browser.d.ts); in Node.js
  * the engine is ready on import and this resolves at once.
  */
-export declare function init(input?: string | URL | Response | BufferSource | WebAssembly.Module): Promise<typeof import('./index')>;
+export declare function init(input?: string | URL | Response | BufferSource | WebAssembly.Module, options?: InitOptions): Promise<typeof import('./index')>;
+
+export interface InitOptions {
+  /** Browser build: also load the low-level API (see loadLowLevel). */
+  lowLevel?: boolean;
+}
+
+/**
+ * The browser build loads pdf-lib's low-level modules (PDFParser, the
+ * embedders, PDFPageLeaf, the PDFAcro* classes, decode streams, utilities)
+ * on demand: call this once before using them. The document API does not
+ * need it. In Node.js they load on first use and this resolves at once.
+ */
+export declare function loadLowLevel(): Promise<typeof import('./index')>;
 `);
 fs.writeFileSync(path.join(out, 'browser.d.mts'), `// The browser build (an ES module): the same exports, usable once init()
 // has resolved.
@@ -69,8 +82,8 @@ export * from './index.js';
  * \`input\`: the URL of bm-pdf.wasm (default: next to the module), a fetch
  * Response, the module's bytes or a compiled WebAssembly.Module.
  */
-import { init } from './index.js';
-export { init };
+import { init, loadLowLevel } from './index.js';
+export { init, loadLowLevel };
 export default init;
 `);
 

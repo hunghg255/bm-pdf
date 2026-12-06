@@ -115,6 +115,7 @@ await init(wasmUrl);`,
 
 const differences = [
   'In browsers the engine loads asynchronously: <code>await init()</code> before the first call. In Node.js nothing changes.',
+  'In browsers, pdf-lib\'s low-level classes (<code>PDFParser</code>, embedders, <code>PDFPageLeaf</code>, <code>PDFAcro*</code>, …) need <code>await loadLowLevel()</code> first; see <a href="#low-level">Browsers and bundlers</a>.',
   'In browsers, page content you draw is Flate-compressed as in pdf-lib, and files are about as small as pdf-lib\'s or smaller. In Node.js it is saved uncompressed by default, which is faster but makes files with a lot of drawn text often 5–8 times larger. <code>save({ compress: true })</code> or <code>{ compress: false }</code> chooses explicitly. Loaded content keeps its compression; images, fonts and embedded pages are always compressed.',
   'Errors from the engine have a readable message and the engine\'s error name in <code>error.code</code> (for example <code>InvalidPdfHeader</code>). Where pdf-lib throws one of its error classes, bm-pdf throws the same class with the same message.',
   'pdf-lib prints <code>console.warn</code> messages while parsing damaged files; bm-pdf repairs them without printing.',
@@ -179,6 +180,12 @@ async function main() {
 
   fs.copyFileSync(path.join(dist, 'bm-pdf.browser.min.mjs'), path.join(out, 'lib', 'bm-pdf.mjs'));
   fs.copyFileSync(path.join(dist, 'bm-pdf.wasm'), path.join(out, 'lib', 'bm-pdf.wasm'));
+  // The module imports its chunks (shared code, and the low-level API that
+  // loadLowLevel() fetches) from ./chunks/.
+  fs.mkdirSync(path.join(out, 'lib', 'chunks'));
+  for (const chunk of fs.readdirSync(path.join(dist, 'chunks')).filter(file => file.includes('.min-') && !file.endsWith('.map'))) {
+    fs.copyFileSync(path.join(dist, 'chunks', chunk), path.join(out, 'lib', 'chunks', chunk));
+  }
   for (const legal of fs.readdirSync(dist).filter(file => file.startsWith('bm-pdf.browser.min.mjs') && file.endsWith('.LEGAL.txt'))) {
     fs.copyFileSync(path.join(dist, legal), path.join(out, 'lib', 'bm-pdf.mjs.LEGAL.txt'));
   }

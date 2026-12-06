@@ -88,6 +88,7 @@
     "dist/bm-pdf.browser.min.mjs",
     "dist/bm-pdf.browser.min.mjs.map",
     "dist/*.LEGAL.txt",
+    "dist/chunks/",
     "browser/*.mjs",
     "browser/*.cjs",
     "!browser/entry.generated.mjs",

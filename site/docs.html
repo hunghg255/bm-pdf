@@ -63,6 +63,7 @@
     <p><code>init()</code> also accepts a <code>Response</code>, the module's bytes or a compiled <code>WebAssembly.Module</code>. Without a bundler, import the module straight from a CDN or your own server:</p>
 {{CODE:cdn}}
     <p>For custom fonts, load <code>@pdf-lib/fontkit</code> as you would with pdf-lib and pass it to <code>registerFontkit</code>.</p>
+    <p id="low-level">The browser build downloads only what the document API needs (about 86 KB of JavaScript and 278 KB of WebAssembly, gzipped). pdf-lib's low-level modules (<code>PDFParser</code>, the embedders, <code>PDFPageLeaf</code>, the <code>PDFAcro*</code> classes, decode streams and utilities, 150 KB gzipped) load on demand: call <code>await loadLowLevel()</code> once before using them, or <code>await init(wasmUrl, { lowLevel: true })</code>. Until then they throw an error that says so. <code>context.obj</code>, <code>register</code>, <code>lookup</code> and <code>page.node</code> work without them; <code>page.node</code> is then a plain <code>PDFDict</code>. In Node.js everything is available without this step.</p>
 
     <h2 id="migrating">Moving from pdf-lib<a class="anchor" href="#migrating">#</a></h2>
     <ol>
@@ -94,6 +95,7 @@
       <thead><tr><th>Name</th><th>Where</th><th>What it does</th></tr></thead>
       <tbody>
         <tr><td><code>init(input?)</code></td><td>browser build (default and named export); Node.js (named export)</td><td>Loads the WebAssembly engine once and resolves to the library namespace. <code>input</code>: URL, <code>Response</code>, bytes or <code>WebAssembly.Module</code>. In Node.js the engine is ready on import and <code>init()</code> resolves at once, so code that calls it runs in both.</td></tr>
+        <tr><td><code>loadLowLevel()</code></td><td>browser build; Node.js (resolves at once)</td><td>Loads pdf-lib's low-level modules on demand (see <a href="#low-level">above</a>). Also <code>init(input, { lowLevel: true })</code>.</td></tr>
         <tr><td><code>save({ compress })</code></td><td><code>PDFDocument.save</code>, <code>saveAsBase64</code></td><td>Flate-compresses the page content drawn with bm-pdf, as pdf-lib does: smaller files, slightly slower saves. Default: on in browsers, off in Node.js.</td></tr>
         <tr><td><code>BM_PDF_WASM</code>, <code>BM_PDF_WASM_PATH</code></td><td>Node.js environment</td><td>Choose the engine; see <a href="#engine">Which engine runs</a>.</td></tr>
       </tbody>

@@ -38216,6 +38216,7 @@
     "TransformationMatrix",
     "createCmap",
     "init",
+    "loadLowLevel",
     "svgPathToOperators"
   ]
 }

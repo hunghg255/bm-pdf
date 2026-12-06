@@ -21,6 +21,14 @@ execFileSync(npm, ['install', '--no-audit', '--no-fund', tarball], { cwd: projec
 for (const file of ['types/index.d.ts', 'types/browser.d.mts', 'types/pdf-lib/index.d.ts']) {
   if (!fs.existsSync(path.join(project, 'node_modules', 'bm-pdf', file))) throw new Error(`The package is missing ${file}`);
 }
+// The browser build's chunks: every relative import in dist/ must resolve.
+const distDirectory = path.join(project, 'node_modules', 'bm-pdf', 'dist');
+for (const file of ['bm-pdf.browser.mjs', 'bm-pdf.browser.min.mjs', ...fs.readdirSync(path.join(distDirectory, 'chunks')).filter(name => name.endsWith('.mjs')).map(name => `chunks/${name}`)]) {
+  const text = fs.readFileSync(path.join(distDirectory, file), 'utf8');
+  for (const [, specifier] of text.matchAll(/(?:from|import\()\s*["'](\.{1,2}\/[^"']+)["']/g)) {
+    if (!fs.existsSync(path.join(path.dirname(path.join(distDirectory, file)), specifier))) throw new Error(`dist/${file} imports ${specifier}, which the package is missing`);
+  }
+}
 
 const script = `
 const assert = require('node:assert/strict');

@@ -1024,8 +1024,12 @@ function setStrokingColor(color) {
 // Node.js the engine is ready when this module loads, so init() resolves at
 // once: code calling it runs unchanged in both.
 async function init() { return module.exports; }
+// The browser build loads pdf-lib's low-level modules (parsers, embedders,
+// page tree classes, ...) on demand; in Node.js they load on first use, so
+// this only resolves.
+async function loadLowLevel() { return module.exports; }
 
-module.exports = { init, ...operators, ...collections, ...streamObjects, ...documentStructures, ...writerStreams, ...writers, ...errors, ...enums, ...cacheObjects, ...contextObjects, ...streamDecoders, ...forms, ...(({ DocumentCatalog, ViewerPreferences, ...rest }) => rest)(viewerPreferences), ...textUtils, layoutSinglelineText, layoutMultilineText, layoutCombedText, CombedTextLayoutError, PDFDocument, PDFPage, PDFFont, PDFImage, PDFEmbeddedPage, StandardFonts, StandardFontValues: Object.values(StandardFonts), RotationTypes, AFRelationship, PageSizes, rgb, grayscale, cmyk, ColorTypes, BlendMode, LineCapStyle, colorToComponents, componentsToColor, setFillingColor, setStrokingColor, degrees, radians };
+module.exports = { init, loadLowLevel, ...operators, ...collections, ...streamObjects, ...documentStructures, ...writerStreams, ...writers, ...errors, ...enums, ...cacheObjects, ...contextObjects, ...streamDecoders, ...forms, ...(({ DocumentCatalog, ViewerPreferences, ...rest }) => rest)(viewerPreferences), ...textUtils, layoutSinglelineText, layoutMultilineText, layoutCombedText, CombedTextLayoutError, PDFDocument, PDFPage, PDFFont, PDFImage, PDFEmbeddedPage, StandardFonts, StandardFontValues: Object.values(StandardFonts), RotationTypes, AFRelationship, PageSizes, rgb, grayscale, cmyk, ColorTypes, BlendMode, LineCapStyle, colorToComponents, componentsToColor, setFillingColor, setStrokingColor, degrees, radians };
 
 // pdf-lib's low-level modules bm-pdf has no engine-backed version of (parsers,
 // decode streams, embedders, page tree nodes, utilities), compiled from

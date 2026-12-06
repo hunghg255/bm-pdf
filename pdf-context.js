@@ -61,6 +61,8 @@ function typedDictionary(map, context) {
   const type = map.get(PDFName.of('Type'));
   if (type === PDFName.of('Page') || type === PDFName.of('Pages') || type === PDFName.of('Catalog')) {
     const compat = require('./compat.js');
+    // Browser build before loadLowLevel(): plain dictionaries.
+    if (compat.__available === false) return PDFDict.fromMapWithContext(map, context);
     if (type === PDFName.of('Page')) return compat.PDFPageLeaf.fromMapWithContext(map, context, false);
     if (type === PDFName.of('Pages')) return compat.PDFPageTree.fromMapWithContext(map, context);
     return compat.PDFCatalog.fromMapWithContext(map, context);
