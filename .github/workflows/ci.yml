@@ -108,7 +108,7 @@ jobs:
           - { name: linux-x64 (Node 20), os: ubuntu-latest, node: 20 }
           - { name: linux-arm64, os: ubuntu-24.04-arm, node: 22, tests: true }
           - { name: darwin-arm64, os: macos-latest, node: 22, tests: true }
-          - { name: darwin-x64, os: macos-13, node: 22, tests: true }
+          - { name: darwin-x64, os: macos-15-intel, node: 22, tests: true }
           - { name: win32-x64, os: windows-latest, node: 22, tests: true }
           - { name: win32-arm64, os: windows-11-arm, node: 22, tests: true }
     steps:
