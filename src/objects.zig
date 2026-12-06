@@ -174,6 +174,82 @@ const byte_classes = blk: {
     break :blk table;
 };
 
+const powers_of_ten = blk: {
+    var table: [23]f64 = undefined;
+    var power: f64 = 1;
+    for (&table) |*entry| {
+        entry.* = power;
+        power *= 10;
+    }
+    break :blk table;
+};
+
+/// The common PDF numbers (an optional sign, up to 18 digits, at most one
+/// point) without std's general parsers; null for anything else, which the
+/// caller parses as before. A real whose digits fit in 2^53 with at most 22
+/// after the point is one correctly rounded division of two exact values,
+/// so it equals what `parseFloat` returns.
+fn fastNumber(text: []const u8) ?union(enum) { integer: i64, real: f64 } {
+    var index: usize = 0;
+    var negative = false;
+    if (text.len > 0 and (text[0] == '-' or text[0] == '+')) {
+        negative = text[0] == '-';
+        index = 1;
+    }
+    if (text.len - index == 0 or text.len - index > 19) return null;
+    var mantissa: u64 = 0;
+    var digits: usize = 0;
+    var point: ?usize = null;
+    while (index < text.len) : (index += 1) {
+        const byte = text[index];
+        if (byte >= '0' and byte <= '9') {
+            mantissa = mantissa * 10 + (byte - '0');
+            digits += 1;
+        } else if (byte == '.' and point == null) {
+            point = digits;
+        } else return null;
+    }
+    if (digits == 0 or digits > 18) return null;
+    if (point) |at| {
+        const decimals = digits - at;
+        if (mantissa > (1 << 53) or decimals >= powers_of_ten.len) return null;
+        const magnitude = @as(f64, @floatFromInt(mantissa)) / powers_of_ten[decimals];
+        return .{ .real = if (negative) -magnitude else magnitude };
+    }
+    const magnitude: i64 = @intCast(mantissa);
+    return .{ .integer = if (negative) -magnitude else magnitude };
+}
+
+test "fast number parsing matches std's parsers" {
+    const cases = [_][]const u8{ "0", "-0", "+7", "42", "-42", "999999999999999999", "1.5", "-.5", ".25", "3.", "-3.", "0.1", "612.000", "1.23456789012345678", "0.000000000000000000001", "123456789.123456789", "+.0", "9007199254740993.5", "1e5", "1.2.3", "-", ".", "", "12a", "--1", "1234567890123456789" };
+    for (cases) |text| {
+        const fast = fastNumber(text) orelse continue;
+        switch (fast) {
+            .integer => |integer| try std.testing.expectEqual(try std.fmt.parseInt(i64, text, 10), integer),
+            .real => |real| {
+                const expected = try std.fmt.parseFloat(f64, text);
+                try std.testing.expectEqual(@as(u64, @bitCast(expected)), @as(u64, @bitCast(real)));
+            },
+        }
+    }
+    try std.testing.expect(fastNumber("1e5") == null);
+    try std.testing.expect(fastNumber("1.2.3") == null);
+    try std.testing.expect(fastNumber(".") == null);
+    try std.testing.expect(fastNumber("1234567890123456789") == null);
+    var state: u64 = 12345;
+    var buffer: [40]u8 = undefined;
+    for (0..20000) |_| {
+        state = state *% 6364136223846793005 +% 1442695040888963407;
+        const whole = (state >> 20) % 100000000;
+        const fraction = (state >> 8) % 1000000;
+        const width: usize = @intCast((state >> 50) % 7);
+        const text = std.fmt.bufPrint(&buffer, "{s}{d}.{d:0>[3]}", .{ if (state & 1 == 0) "-" else "", whole, fraction % std.math.pow(u64, 10, width), width }) catch unreachable;
+        const fast = fastNumber(text) orelse continue;
+        const expected = try std.fmt.parseFloat(f64, text);
+        try std.testing.expectEqual(@as(u64, @bitCast(expected)), @as(u64, @bitCast(fast.real)));
+    }
+}
+
 pub fn writeInteger(writer: *std.Io.Writer, value: i64) std.Io.Writer.Error!void {
     // Room for 19 digits and a sign: written straight into the buffer.
     if (writer.buffer.len - writer.end < 20) {
@@ -322,6 +398,21 @@ pub const Parser = struct {
         if (self.keyword("true")) return .{ .boolean = true };
         if (self.keyword("false")) return .{ .boolean = false };
         const numeric = try self.token();
+        if (fastNumber(numeric)) |number| switch (number) {
+            .real => |real| return .{ .real = real },
+            .integer => |integer| {
+                const after_number = self.position;
+                if (integer >= 0 and integer <= std.math.maxInt(u32)) {
+                    const generation = self.readUnsigned(u16) catch {
+                        self.position = after_number;
+                        return .{ .integer = integer };
+                    };
+                    if (self.keyword("R")) return .{ .reference = .{ .id = @intCast(integer), .generation = generation } };
+                }
+                self.position = after_number;
+                return .{ .integer = integer };
+            },
+        };
         var digits: usize = 0;
         var dots: usize = 0;
         for (numeric, 0..) |byte, index| {
