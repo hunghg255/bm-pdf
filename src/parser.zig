@@ -39,6 +39,9 @@ pub const Source = struct {
     /// Cross-reference and object-stream containers: not copied on save.
     structural: std.AutoHashMapUnmanaged(u32, void) = .empty,
     max_id: u32 = 0,
+    /// Offsets of every uncompressed object, ascending, then the input
+    /// length: built on first use by `rawText`.
+    object_offsets: ?[]const usize = null,
 
     pub const LoadOptions = struct {
         ignore_encryption: bool = false,
@@ -573,6 +576,7 @@ pub const Source = struct {
         if (found_id != id or found_generation != entry.generation or !parser.keyword("obj")) return null;
         parser.skip();
         const start = parser.position;
+        if (try self.plainValueEnd(entry.offset, start)) |end| return .{ .text = data[start..end], .stream = false };
         var length_text: ?[]const u8 = null;
         parser.skipValue(0, &length_text) catch return null;
         const value_end = parser.position;
@@ -598,6 +602,69 @@ pub const Source = struct {
         parser.position += length;
         if (!parser.keyword("endstream")) return null;
         return .{ .text = data[start..parser.position], .stream = true, .length_span = length_span, .length = length };
+    }
+
+    /// The end of a non-stream object's value (starting at `start`, the
+    /// object at `offset`) without tokenizing it: its text runs up to the
+    /// last `endobj` before the next object in the file. Null (the caller
+    /// tokenizes) for streams, and whenever that stretch holds more than one
+    /// `endobj` (an object the cross-reference data does not list, or an
+    /// `endobj` inside a string or comment).
+    fn plainValueEnd(self: *Source, offset: usize, start: usize) !?usize {
+        const data = self.data;
+        const offsets = self.object_offsets orelse try self.sortObjectOffsets();
+        // The first offset greater than this object's.
+        var low: usize = 0;
+        var high: usize = offsets.len;
+        while (low < high) {
+            const middle = (low + high) / 2;
+            if (offsets[middle] <= offset) low = middle + 1 else high = middle;
+        }
+        if (low == offsets.len) return null;
+        const next = offsets[low];
+        if (next <= start) return null;
+        const region = data[start..next];
+        const last = lastEndobj(region) orelse return null;
+        if (start + last + 6 < data.len and !objects.delimiter(data[start + last + 6])) return null;
+        var end = start + last;
+        while (end > start and objects.whitespace(data[end - 1])) end -= 1;
+        if (end == start) return null;
+        if (std.mem.endsWith(u8, data[start..end], "endstream")) return null;
+        // One pass over the value: no other `endobj`, and no `stream`
+        // keyword (a stream whose data lacks `endstream`).
+        if (containsWord(data[start..end], 'j', "endobj") or containsWord(data[start..end], 'm', "stream")) return null;
+        return end;
+    }
+
+    /// Whether `word` (ending in `last`) occurs in `text`.
+    fn containsWord(text: []const u8, comptime last: u8, comptime word: []const u8) bool {
+        var from: usize = 0;
+        while (std.mem.indexOfScalarPos(u8, text, from, last)) |at| {
+            if (at + 1 >= word.len and std.mem.eql(u8, text[at + 1 - word.len ..][0..word.len], word)) return true;
+            from = at + 1;
+        }
+        return false;
+    }
+
+    fn lastEndobj(region: []const u8) ?usize {
+        var end = region.len;
+        while (std.mem.lastIndexOfScalar(u8, region[0..end], 'j')) |j| {
+            if (j >= 5 and std.mem.eql(u8, region[j - 5 ..][0..6], "endobj")) return j - 5;
+            end = j;
+        }
+        return null;
+    }
+
+    fn sortObjectOffsets(self: *Source) ![]const usize {
+        const allocator = self.arena.allocator();
+        var offsets: std.ArrayList(usize) = .empty;
+        try offsets.ensureTotalCapacity(allocator, self.entries.count() + 1);
+        var iterator = self.entries.valueIterator();
+        while (iterator.next()) |entry| if (entry.compressed == null and entry.offset < self.data.len) offsets.appendAssumeCapacity(entry.offset);
+        try radixSort(allocator, offsets.items);
+        offsets.appendAssumeCapacity(self.data.len);
+        self.object_offsets = offsets.items;
+        return offsets.items;
     }
 
     /// Like pdf-lib's `maybeRecoverRoot`: when /Root does not name a catalog
@@ -688,6 +755,40 @@ test "recovery rebuilds objects, trailers and catalogs from damaged files" {
 /// `base` source, every other active source object (minus `removed`) is
 /// part of the graph too, read and parsed only when looked up and copied
 /// verbatim when saved.
+/// Sorts byte offsets ascending: least-significant-digit radix sort, one
+/// pass per byte the largest value needs.
+fn radixSort(allocator: Allocator, items: []usize) !void {
+    if (items.len < 64) return std.mem.sortUnstable(usize, items, {}, std.sort.asc(usize));
+    var max: usize = 0;
+    for (items) |item| max = @max(max, item);
+    const scratch = try allocator.alloc(usize, items.len);
+    defer allocator.free(scratch);
+    var source = items;
+    var target = scratch;
+    var shift: u6 = 0;
+    while (true) {
+        var counts: [257]usize = @splat(0);
+        for (source) |item| counts[(@as(usize, @truncate(item >> shift)) & 0xff) + 1] += 1;
+        for (1..counts.len) |index| counts[index] += counts[index - 1];
+        for (source) |item| {
+            const slot = &counts[@as(usize, @truncate(item >> shift)) & 0xff];
+            target[slot.*] = item;
+            slot.* += 1;
+        }
+        std.mem.swap([]usize, &source, &target);
+        if (shift >= 56 or max >> (shift + 8) == 0) break;
+        shift += 8;
+    }
+    if (source.ptr != items.ptr) @memcpy(items, source);
+}
+
+test "radixSort orders offsets" {
+    var values: [500]usize = undefined;
+    for (&values, 0..) |*value, index| value.* = (index * 2654435761) % 10_000_019;
+    try radixSort(std.testing.allocator, &values);
+    for (values[1..], values[0 .. values.len - 1]) |later, earlier| try std.testing.expect(earlier <= later);
+}
+
 /// Sorts `items` by object number. Object numbers are nearly always dense,
 /// so a counting sort (linear) replaces the comparison sort when the largest
 /// number is within a few times the item count.
@@ -1189,3 +1290,33 @@ fn exerciseCompressedLoad(allocator: Allocator, bytes: []const u8) !void {
     try std.testing.expectEqualStrings("Catalog", root.get("Type").?.name);
 }
 
+
+test "unmodified objects keep exactly their value text, whatever lies between them" {
+    const allocator = std.testing.allocator;
+    var file: std.ArrayList(u8) = .empty;
+    defer file.deinit(allocator);
+    try file.appendSlice(allocator, "%PDF-1.4\n");
+    var offsets: [5]usize = undefined;
+    const bodies = [_][]const u8{
+        "1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n",
+        "2 0 obj\n<< /Type /Pages /Kids [] /Count 0 >>\nendobj\n% an unlisted older revision follows\n4 0 obj\n(old) endobj\n",
+        "3 0 obj\n(a string with endobj inside) \nendobj\n",
+        "4 0 obj\n[1 2 3]\n  endobj\n",
+        "5 0 obj\n<< /Length 6 >>\nstream\nendobj\nendstream\nendobj\n",
+    };
+    for (bodies, &offsets) |body, *offset| {
+        offset.* = file.items.len;
+        try file.appendSlice(allocator, body);
+    }
+    const xref = file.items.len;
+    try file.appendSlice(allocator, "xref\n0 6\n0000000000 65535 f \n");
+    for (offsets) |offset| try file.print(allocator, "{d:0>10} 00000 n \n", .{offset});
+    try file.print(allocator, "trailer\n<< /Size 6 /Root 1 0 R >>\nstartxref\n{d}\n%%EOF\n", .{xref});
+    const source = try Source.load(allocator, file.items);
+    defer source.deinit(allocator);
+    try std.testing.expectEqualStrings("<< /Type /Pages /Kids [] /Count 0 >>", (try source.rawText(2)).?.text);
+    try std.testing.expectEqualStrings("(a string with endobj inside)", (try source.rawText(3)).?.text);
+    try std.testing.expectEqualStrings("[1 2 3]", (try source.rawText(4)).?.text);
+    const stream = (try source.rawText(5)).?;
+    try std.testing.expect(stream.stream);
+}
