@@ -282,6 +282,10 @@ pub const NativeDocument = struct {
         return ids;
     }
 
+    pub fn getPageCount(self: *NativeDocument) u32 {
+        return @intCast(self._document.pages.items.len);
+    }
+
     pub fn getSize(self: *NativeDocument, id: u32) !pdf.Size {
         return self._document.getSize(id);
     }

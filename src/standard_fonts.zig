@@ -32,6 +32,37 @@ const encodings = [_][]const u8{
     &decode(@embedFile("font-data/encoding-ZapfDingbats.b64")),
 };
 
+/// Encoded byte for each ASCII code point, per encoding (-1: not encoded).
+const ascii_codes = block: {
+    @setEvalBranchQuota(1000000);
+    var tables: [encodings.len][128]i16 = undefined;
+    for (encodings, 0..) |data, index| {
+        tables[index] = @splat(-1);
+        const count = std.mem.readInt(u16, data[0..2], .little);
+        for (0..count) |entry| {
+            const point = std.mem.readInt(u32, data[2 + entry * 5 ..][0..4], .little);
+            if (point < 128) tables[index][point] = data[2 + entry * 5 + 4];
+        }
+    }
+    break :block tables;
+};
+
+/// Where each left glyph's kerning pairs start in the sorted pair table
+/// (`kerning_starts[font][left]..kerning_starts[font][left + 1]`).
+const kerning_starts = block: {
+    @setEvalBranchQuota(10000000);
+    var tables: [names.len][257]u16 = undefined;
+    for (metrics, 0..) |data, font| {
+        const count = std.mem.readInt(u16, data[518..520], .little);
+        var entry: usize = 0;
+        for (0..257) |left| {
+            while (entry < count and std.mem.readInt(u16, data[520 + entry * 4 ..][0..2], .little) >> 8 < left) entry += 1;
+            tables[font][left] = entry;
+        }
+    }
+    break :block tables;
+};
+
 fn fontData(font: u32) ![]const u8 {
     if (font >= names.len) return error.InvalidFont;
     return metrics[font];
@@ -44,6 +75,10 @@ fn encodingData(font: u32) ![]const u8 {
 
 pub fn encodePoint(font: u32, point: u21) !u8 {
     const data = try encodingData(font);
+    if (point < 128) {
+        const code = ascii_codes[if (font < 12) 0 else font - 11][point];
+        if (code >= 0) return @intCast(code);
+    }
     var start: usize = 0;
     var end: usize = std.mem.readInt(u16, data[0..2], .little);
     while (start < end) {
@@ -64,11 +99,58 @@ pub fn characterSet(allocator: Allocator, font: u32) ![]u32 {
     return points;
 }
 
+fn isAscii(text: []const u8) bool {
+    const Vector = @Vector(16, u8);
+    var index: usize = 0;
+    while (index + 16 <= text.len) : (index += 16) {
+        const chunk: Vector = text[index..][0..16].*;
+        if (@reduce(.Or, chunk) >= 0x80) return false;
+    }
+    for (text[index..]) |byte| if (byte >= 0x80) return false;
+    return true;
+}
+
+/// Iterates the code points of text already known to be valid UTF-8, with
+/// ASCII bytes taken directly.
+const Points = struct {
+    text: []const u8,
+    index: usize = 0,
+
+    fn init(text: []const u8) !Points {
+        if (!isAscii(text) and !std.unicode.utf8ValidateSlice(text)) return error.InvalidUtf8;
+        return .{ .text = text };
+    }
+
+    inline fn next(self: *Points) ?u21 {
+        if (self.index >= self.text.len) return null;
+        const first = self.text[self.index];
+        if (first < 0x80) {
+            self.index += 1;
+            return first;
+        }
+        const length = std.unicode.utf8ByteSequenceLength(first) catch unreachable;
+        defer self.index += length;
+        return std.unicode.utf8Decode(self.text[self.index..][0..length]) catch unreachable;
+    }
+};
+
 pub fn writeEncoded(writer: *std.Io.Writer, font: u32, text: []const u8) !void {
     _ = try fontData(font);
-    var iterator = (try std.unicode.Utf8View.init(text)).iterator();
+    var points = try Points.init(text);
     try writer.writeByte('<');
-    while (iterator.nextCodepoint()) |point| try writer.print("{X:0>2}", .{try encodePoint(font, point)});
+    var buffer: [256]u8 = undefined;
+    var used: usize = 0;
+    while (points.next()) |point| {
+        const code = try encodePoint(font, point);
+        buffer[used] = "0123456789ABCDEF"[code >> 4];
+        buffer[used + 1] = "0123456789ABCDEF"[code & 15];
+        used += 2;
+        if (used == buffer.len) {
+            try writer.writeAll(&buffer);
+            used = 0;
+        }
+    }
+    try writer.writeAll(buffer[0..used]);
     try writer.writeByte('>');
 }
 
@@ -80,10 +162,10 @@ pub fn encodeHex(allocator: Allocator, font: u32, text: []const u8) ![]u8 {
     return allocator.dupe(u8, bytes[1 .. bytes.len - 1]);
 }
 
-fn kerning(data: []const u8, left: u8, right: u8) i16 {
+fn kerning(font: u32, data: []const u8, left: u8, right: u8) i16 {
     const key = (@as(u16, left) << 8) | right;
-    var start: usize = 0;
-    var end: usize = std.mem.readInt(u16, data[518..520], .little);
+    var start: usize = kerning_starts[font][left];
+    var end: usize = kerning_starts[font][@as(usize, left) + 1];
     while (start < end) {
         const middle = start + (end - start) / 2;
         const offset = 520 + middle * 4;
@@ -97,13 +179,13 @@ fn kerning(data: []const u8, left: u8, right: u8) i16 {
 pub fn width(font: u32, text: []const u8, size: f64) !f64 {
     if (!std.math.isFinite(size)) return error.NonFiniteNumber;
     const data = try fontData(font);
-    var iterator = (try std.unicode.Utf8View.init(text)).iterator();
+    var points = try Points.init(text);
     var total: f64 = 0;
     var previous: ?u8 = null;
-    while (iterator.nextCodepoint()) |point| {
+    while (points.next()) |point| {
         const code = try encodePoint(font, point);
         total += @floatFromInt(std.mem.readInt(u16, data[6 + @as(usize, code) * 2 ..][0..2], .little));
-        if (previous) |left| total += @floatFromInt(kerning(data, left, code));
+        if (previous) |left| total += @floatFromInt(kerning(font, data, left, code));
         previous = code;
     }
     const result = total * (size / 1000);
@@ -143,6 +225,8 @@ pub const Layout = struct {
 };
 
 pub fn cleanText(allocator: Allocator, text: []const u8) ![]u8 {
+    // Common case: ASCII without tabs, backspaces or vertical tabs.
+    if (isAscii(text) and std.mem.indexOfAny(u8, text, "\x08\x09\x0b") == null) return allocator.dupe(u8, text);
     var output: std.Io.Writer.Allocating = .init(allocator);
     defer output.deinit();
     var position: usize = 0;

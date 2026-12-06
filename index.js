@@ -25,7 +25,7 @@ const standardFontIds = new WeakMap();
 // it and advances the document's version, which invalidates JS-side caches
 // (form field listings). Unknown methods count as mutating, so a missing
 // entry costs speed, never correctness.
-const readOnlyNativeMethods = new Set(['getPageIds', 'getSize', 'getBox', 'getRotation', 'getMetadata', 'hasViewerPreferences', 'getViewerPreference', 'contextObjectLimit', 'contextHeaderVersion', 'contextObjectState', 'contextObjectIsStream', 'readContextScalar', 'readContextObject', 'findAnnotationPage', 'customFontWidth', 'customFontHeight', 'customFontSizeAtHeight', 'validateTextOptions', 'formFields', 'formHasXFA', 'buttonCaptions', 'textWidgetInfos', 'isEncrypted']);
+const readOnlyNativeMethods = new Set(['getPageIds', 'getPageCount', 'getSize', 'getBox', 'getRotation', 'getMetadata', 'hasViewerPreferences', 'getViewerPreference', 'contextObjectLimit', 'contextHeaderVersion', 'contextObjectState', 'contextObjectIsStream', 'readContextScalar', 'readContextObject', 'findAnnotationPage', 'customFontWidth', 'customFontHeight', 'customFontSizeAtHeight', 'validateTextOptions', 'formFields', 'formHasXFA', 'buttonCaptions', 'textWidgetInfos', 'isEncrypted']);
 const nativeVersions = nativeState.versions;
 function trackNative(native) {
   const state = { version: 0 };
@@ -506,7 +506,7 @@ class PDFDocument {
     if (this._native.getMetadata(4) == null) this.setCreator(producer);
     if (this._native.getMetadata(6) == null) this.setCreationDate(now);
   }
-  getPageCount() { return this._native.getPageIds().length; }
+  getPageCount() { return this._native.getPageCount(); }
   getForm() {
     this.#form ??= new forms.PDFForm(this);
     if (this.#form.hasXFA()) {
