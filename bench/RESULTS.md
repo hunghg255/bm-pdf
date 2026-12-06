@@ -15,6 +15,8 @@ Every scenario runs repeatedly in one process, so caches that a real application
 
 Four runs of `node bench/compare.cjs 15` back to back on the same build (the latest commit on this branch). In three of them every scenario was above 30x; the lowest speedups were 30.6x (normal.pdf), 30.8x (flatten), 33.7x (copyPages) and 34.1x (text). In the fourth, while the machine was busy, three short scenarios dropped below 30x: shapes 29.3x, fancy_fields 29.4x and flatten 24.9x. The third and fourth runs are shown in full.
 
+Later builds (helper thread off by default, page content in a per-document arena) were run four more times back to back, alternating `BM_PDF_PREFAULT=1` and `=0`. The same build gave copyPages 21.7x and 32.3x, fancy_fields 21.7x and 31.4x, and flatten 17.9x and 35.0x in two of those runs, with pdf-lib's own times changing far less than bm-pdf's. On this machine the sub-millisecond scenarios swing by up to 2x between runs, so a single run cannot show whether they are above 30x.
+
 Run 3 (quiet):
 
 | Scenario | pdf-lib | bm-pdf native | bm-pdf wasm | native speedup | wasm speedup | size pdf-lib / bm-pdf |
