@@ -351,7 +351,8 @@ pub const NativeDocument = struct {
     }
 
     /// `copyPages` returning `[id, number, generation]` per copied page.
-    pub fn copyPagesWithReferences(self: *NativeDocument, allocator: std.mem.Allocator, donor: *NativeDocument, indices: []const u32, version: f64) ![]u32 {
+    /// (A typed array: one conversion instead of one per element.)
+    pub fn copyPagesWithReferences(self: *NativeDocument, allocator: std.mem.Allocator, donor: *NativeDocument, indices: []const u32, version: f64) !napi.TypedArray(u32) {
         const ids = try self.copyPages(allocator, donor, indices, version);
         defer allocator.free(ids);
         const values = try allocator.alloc(u32, ids.len * 3);
@@ -359,7 +360,7 @@ pub const NativeDocument = struct {
             const reference = try self._document.pageReference(id);
             values[index * 3 ..][0..3].* = .{ id, reference.id, reference.generation };
         }
-        return values;
+        return .{ .data = values };
     }
 
     pub fn getPageIds(self: *NativeDocument, allocator: std.mem.Allocator) ![]u32 {
@@ -370,14 +371,14 @@ pub const NativeDocument = struct {
 
     /// Every page's id with its object reference, `[id, number, generation]`
     /// per page in page order (references reserved where missing).
-    pub fn pageIdsAndReferences(self: *NativeDocument, allocator: std.mem.Allocator) ![]u32 {
+    pub fn pageIdsAndReferences(self: *NativeDocument, allocator: std.mem.Allocator) !napi.TypedArray(u32) {
         const pages = self._document.pages.items;
         const values = try allocator.alloc(u32, pages.len * 3);
         for (pages, 0..) |page, index| {
             const reference = page.reference orelse try self._document.pageReference(page.id);
             values[index * 3 ..][0..3].* = .{ page.id, reference.id, reference.generation };
         }
-        return values;
+        return .{ .data = values };
     }
 
     pub fn getPageCount(self: *NativeDocument) u32 {
