@@ -910,8 +910,8 @@ class PDFDocument {
 // Native documents and saved buffers are released by finalizers, which the
 // runtime runs from its event loop. pdf-lib yields to the event loop while
 // parsing and writing; native load and save do not, so a loop that only
-// awaits them would hold every buffer until it ends. After every 128 MiB of
-// input or output, yield once.
+// awaits them would hold every buffer until it ends, filling fresh memory
+// that is not in cache. After every MiB of input or output, yield once.
 const settleThreshold = 1024 * 1024;
 let unsettledBytes = 0;
 async function settleNativeMemory(bytes) {
