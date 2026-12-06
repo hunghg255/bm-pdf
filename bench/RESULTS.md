@@ -13,43 +13,43 @@ Every scenario runs repeatedly in one process, so caches that a real application
 
 ## Node.js
 
-Two runs of `node bench/compare.cjs 15`, back to back on the same build, to show the noise.
+Two runs of `node bench/compare.cjs 15`, back to back on the same build, to show the noise: the first ran while the machine was busy (every engine slower, and the shortest scenarios hit hardest), the second while it was quiet.
 
 Run 1:
 
 | Scenario | pdf-lib | bm-pdf native | bm-pdf wasm | native speedup | wasm speedup | size pdf-lib / bm-pdf |
 |---|---|---|---|---|---|---|
-| create: 100 pages of text | 49.8 ms | 2.1 ms | 7.2 ms | 24.0x | 6.9x | 41 KB / 335 KB |
-| create: 50 pages x 300 shapes | 310 ms | 7.2 ms | 13.8 ms | 42.9x | 22.5x | 460 KB / 2317 KB |
-| images: JPG + PNG(alpha) on 20 pages | 96.0 ms | 1.1 ms | 3.1 ms | 84.8x | 31.2x | 585 KB / 623 KB |
-| custom font: TTF subset, 20 pages | 170 ms | 3.0 ms | 12.4 ms | 56.6x | 13.7x | 15 KB / 113 KB |
-| load + save: normal.pdf (78 KB) | 5.0 ms | 0.2 ms | 1.9 ms | 26.8x | 2.7x | 66 KB / 76 KB |
-| load + edit + save: bixby_guide.pdf (24 MB) | 1185 ms | 31.4 ms | 52.2 ms | 37.8x | 22.7x | 21913 KB / 22485 KB |
-| load + save: with_large_page_count.pdf (8.5 MB) | 563 ms | 15.4 ms | 22.9 ms | 36.5x | 24.6x | 7259 KB / 8557 KB |
-| copyPages: us_constitution x 3 into a new doc | 27.2 ms | 1.3 ms | 3.3 ms | 20.5x | 8.2x | 1082 KB / 1128 KB |
-| forms: fill every text field (fancy_fields) | 28.8 ms | 1.2 ms | 2.7 ms | 24.5x | 10.8x | 89 KB / 122 KB |
-| forms: load + save 726-field combed form | 53.4 ms | 1.0 ms | 1.6 ms | 56.1x | 33.8x | 207 KB / 568 KB |
-| forms: flatten (form_to_flatten) | 10.6 ms | 0.3 ms | 0.4 ms | 31.6x | 24.5x | 31 KB / 37 KB |
-| module load | 45.0 ms | 11.8 ms | 29.4 ms |  |  |  |
-| peak RSS | 512 MB | 540 MB | 694 MB |  |  |  |
+| create: 100 pages of text | 52.8 ms | 1.9 ms | 5.3 ms | 27.3x | 9.9x | 41 KB / 335 KB |
+| create: 50 pages x 300 shapes | 369 ms | 12.4 ms | 25.3 ms | 29.7x | 14.6x | 460 KB / 2317 KB |
+| images: JPG + PNG(alpha) on 20 pages | 122 ms | 0.6 ms | 3.4 ms | 188.4x | 35.8x | 585 KB / 623 KB |
+| custom font: TTF subset, 20 pages | 219 ms | 2.7 ms | 8.0 ms | 80.3x | 27.2x | 15 KB / 113 KB |
+| load + save: normal.pdf (78 KB) | 6.0 ms | 0.2 ms | 2.0 ms | 26.1x | 3.0x | 66 KB / 76 KB |
+| load + edit + save: bixby_guide.pdf (24 MB) | 1311 ms | 29.9 ms | 45.5 ms | 43.8x | 28.8x | 21913 KB / 22485 KB |
+| load + save: with_large_page_count.pdf (8.5 MB) | 673 ms | 18.0 ms | 26.5 ms | 37.3x | 25.4x | 7259 KB / 8557 KB |
+| copyPages: us_constitution x 3 into a new doc | 35.5 ms | 1.1 ms | 3.1 ms | 33.2x | 11.5x | 1082 KB / 1128 KB |
+| forms: fill every text field (fancy_fields) | 26.8 ms | 1.2 ms | 2.8 ms | 22.5x | 9.5x | 89 KB / 122 KB |
+| forms: load + save 726-field combed form | 64.9 ms | 1.0 ms | 2.0 ms | 67.7x | 32.2x | 207 KB / 568 KB |
+| forms: flatten (form_to_flatten) | 10.3 ms | 0.4 ms | 0.7 ms | 25.9x | 13.9x | 31 KB / 37 KB |
+| module load | 49.4 ms | 10.9 ms | 36.2 ms |  |  |  |
+| peak RSS | 527 MB | 567 MB | 695 MB |  |  |  |
 
 Run 2:
 
 | Scenario | pdf-lib | bm-pdf native | bm-pdf wasm | native speedup | wasm speedup | size pdf-lib / bm-pdf |
 |---|---|---|---|---|---|---|
-| create: 100 pages of text | 55.1 ms | 1.7 ms | 5.7 ms | 31.7x | 9.6x | 41 KB / 335 KB |
-| create: 50 pages x 300 shapes | 339 ms | 8.9 ms | 17.0 ms | 38.1x | 19.9x | 460 KB / 2317 KB |
-| images: JPG + PNG(alpha) on 20 pages | 119 ms | 1.0 ms | 3.1 ms | 115.9x | 37.7x | 585 KB / 623 KB |
-| custom font: TTF subset, 20 pages | 202 ms | 2.4 ms | 9.9 ms | 82.8x | 20.4x | 15 KB / 113 KB |
-| load + save: normal.pdf (78 KB) | 4.9 ms | 0.1 ms | 1.7 ms | 35.3x | 2.9x | 66 KB / 76 KB |
-| load + edit + save: bixby_guide.pdf (24 MB) | 1296 ms | 38.9 ms | 43.4 ms | 33.3x | 29.9x | 21913 KB / 22485 KB |
-| load + save: with_large_page_count.pdf (8.5 MB) | 560 ms | 13.8 ms | 25.3 ms | 40.6x | 22.2x | 7259 KB / 8557 KB |
-| copyPages: us_constitution x 3 into a new doc | 23.2 ms | 0.7 ms | 3.2 ms | 31.6x | 7.3x | 1082 KB / 1128 KB |
-| forms: fill every text field (fancy_fields) | 27.2 ms | 1.0 ms | 2.4 ms | 26.7x | 11.1x | 89 KB / 122 KB |
-| forms: load + save 726-field combed form | 47.9 ms | 0.8 ms | 1.6 ms | 58.3x | 30.7x | 207 KB / 568 KB |
-| forms: flatten (form_to_flatten) | 8.0 ms | 0.3 ms | 0.4 ms | 24.6x | 18.3x | 31 KB / 37 KB |
-| module load | 50.9 ms | 8.0 ms | 32.7 ms |  |  |  |
-| peak RSS | 509 MB | 547 MB | 676 MB |  |  |  |
+| create: 100 pages of text | 73.4 ms | 1.3 ms | 7.7 ms | 54.8x | 9.5x | 41 KB / 335 KB |
+| create: 50 pages x 300 shapes | 295 ms | 7.0 ms | 14.0 ms | 42.1x | 21.1x | 460 KB / 2317 KB |
+| images: JPG + PNG(alpha) on 20 pages | 96.8 ms | 0.3 ms | 2.5 ms | 281.4x | 38.9x | 585 KB / 623 KB |
+| custom font: TTF subset, 20 pages | 184 ms | 1.8 ms | 7.2 ms | 104.2x | 25.4x | 15 KB / 113 KB |
+| load + save: normal.pdf (78 KB) | 4.9 ms | 0.1 ms | 2.0 ms | 47.6x | 2.5x | 66 KB / 76 KB |
+| load + edit + save: bixby_guide.pdf (24 MB) | 1337 ms | 21.8 ms | 48.3 ms | 61.2x | 27.7x | 21913 KB / 22485 KB |
+| load + save: with_large_page_count.pdf (8.5 MB) | 642 ms | 12.2 ms | 32.9 ms | 52.6x | 19.5x | 7259 KB / 8557 KB |
+| copyPages: us_constitution x 3 into a new doc | 23.5 ms | 0.7 ms | 3.9 ms | 34.3x | 6.0x | 1082 KB / 1128 KB |
+| forms: fill every text field (fancy_fields) | 30.5 ms | 0.7 ms | 4.0 ms | 46.6x | 7.6x | 89 KB / 122 KB |
+| forms: load + save 726-field combed form | 68.7 ms | 1.0 ms | 3.4 ms | 67.0x | 20.0x | 207 KB / 568 KB |
+| forms: flatten (form_to_flatten) | 10.1 ms | 0.3 ms | 0.6 ms | 31.5x | 17.5x | 31 KB / 37 KB |
+| module load | 71.3 ms | 10.3 ms | 33.9 ms |  |  |  |
+| peak RSS | 528 MB | 575 MB | 669 MB |  |  |  |
 
 ## Browser
 
@@ -79,20 +79,23 @@ From an earlier build (before the changes listed under "Recent changes"); Chromi
 - Text field appearances for ASCII text in a standard font are laid out natively (src/text_layout.zig, a step-for-step port of text-layout.js; test/native-text-layout.test.cjs checks the saved bytes match). Other text and fonts use the JavaScript layout.
 - Blocks freed by the warm pool are unmapped on its own thread. On the main thread, munmap after a garbage-collection burst cost about 300 µs of kernel time per form-fill run (TLB shootdowns).
 - Object tables are sized from the cross-reference stream's /Size instead of doubling.
+- Object streams and cross-reference streams are inflated on a helper thread (src/prefetch.zig) while the caller goes on; a container the helper has not started is inflated by its reader as before. `BM_PDF_PREFETCH=0` turns it off; test/prefetch.test.cjs checks the saved bytes match.
+- The helper threads waited on their futexes with an uninitialized timeout argument (`futex_3arg`): the wait failed with EFAULT and the threads spun. Fixed.
+- ASCII words are measured with one table lookup per character (advance including kerning), and printable ASCII is hex-encoded 16 bytes at a time.
 
 ## Where the time goes, and the limits
 
-- **Below or near 30x (native)**: fill every field (24-28x), and in some runs 100 pages of text (24-32x), copyPages (20-34x), flatten (25-34x) and normal.pdf (27-40x). Each takes 0.3-1.7 ms, so the median of 15 runs moves by a few tenths of a millisecond with machine noise. Instruction counts (callgrind, native code only, per run) are steadier:
+- **Below or near 30x (native)**: none in quiet runs. In busy runs the shortest scenarios (fill every field, flatten, normal.pdf, 100 pages of text: 0.1-2 ms each) drop to 22-30x, because a fixed delay of a few tenths of a millisecond is a large share of their time. Native instruction counts (callgrind, per run) are steadier:
 
   | Scenario | Native instructions |
   |---|---|
   | copyPages | about 3.6M |
-  | fill every field | about 4.9M |
+  | fill every field | about 4.7M (about 1M of it inflating, now mostly on the helper thread) |
   | flatten | about 1.8M |
-  | 100 pages of text | about 10.8M |
+  | 100 pages of text | about 8.2M |
 
   This machine retires roughly 1-3.5 instructions per nanosecond on this code.
-- **Fill every field** spends about a quarter of its native work inflating: 14 object streams and 11 cross-reference streams per load, because the file has 11 incremental revisions. Most containers hold objects that a later revision replaced, so save must decode and rewrite them; keeping them would put stale objects back in the output. The inflater is table-driven at about 15 instructions per output byte. Small streams are dominated by building Huffman tables. Field listing, appearance layout (JavaScript, as in pdf-lib) and the Node-API conversions of field infos and layouts make up the rest.
+- **Fill every field** spends about a quarter of its native work inflating: 14 object streams and 11 cross-reference streams per load, because the file has 11 incremental revisions. Most containers hold objects that a later revision replaced, so save must decode and rewrite them; keeping them would put stale objects back in the output. The inflater is table-driven at about 15 instructions per output byte. Small streams are dominated by building Huffman tables. That inflating now runs mostly on the helper thread. Parsing objects (about 13%), field listing, appearance layout (native for ASCII text in standard fonts, JavaScript otherwise) and the Node-API conversions of field infos make up most of the rest.
 - **Memory**: each run allocates fresh native memory (the copied input, parsed objects, the output). That memory goes back to the allocator only when V8 finalizes the documents. Reporting it to V8 as external memory was tried: V8 then collects more often, and copyPages got slower (1.35-1.6 ms against 0.7-1.05 ms), so it is not done.
 - **The build is ReleaseSafe**, with bounds checks, because the parser reads untrusted input. Hot loops whose bounds are checked up front disable runtime safety locally, and allocations that are written in full skip the 0xAA fill.
 - **Input bytes are copied on load.** Referencing the caller's ArrayBuffer instead would save the copy, but a detached or transferred buffer would leave dangling pointers.
