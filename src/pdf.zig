@@ -617,15 +617,7 @@ pub const Document = struct {
             if (dictionary.get("Font")) |font| font_dictionary = try source.dereference(font);
         }
         var prefix: []const u8 = "BMF";
-        while (true) {
-            var collision = false;
-            for (0..fonts.len) |font| {
-                const name = try std.fmt.allocPrint(allocator, "{s}{d}", .{ prefix, font });
-                if (font_dictionary.get(name) != null) collision = true;
-            }
-            if (!collision) break;
-            prefix = try std.fmt.allocPrint(allocator, "_{s}", .{prefix});
-        }
+        while (hasIndexedKey(font_dictionary, prefix, fonts.len)) prefix = try std.fmt.allocPrint(allocator, "_{s}", .{prefix});
         page.font_prefix = prefix;
         var state_dictionary: parser.Object = .null;
         if (node.get("Resources")) |resource_value| {
@@ -660,6 +652,40 @@ pub const Document = struct {
         }
         page.image_prefix = image_prefix;
         page.prefixes_pending = false;
+    }
+
+    /// Whether `dictionary` has a key `prefix` followed by an index below
+    /// `count`, as `{s}{d}` writes it (the names of fonts added to a page).
+    fn hasIndexedKey(dictionary: parser.Object, prefix: []const u8, count: usize) bool {
+        const entries = switch (dictionary) {
+            .dictionary => |entries| entries,
+            .stream => |stream| stream.dictionary,
+            else => return false,
+        };
+        for (entries) |entry| {
+            if (!std.mem.startsWith(u8, entry.key, prefix)) continue;
+            const digits = entry.key[prefix.len..];
+            if (digits.len == 0 or digits.len > 9 or (digits.len > 1 and digits[0] == '0')) continue;
+            var index: usize = 0;
+            for (digits) |digit| {
+                if (digit < '0' or digit > '9') break;
+                index = index * 10 + (digit - '0');
+            } else if (index < count) return true;
+        }
+        return false;
+    }
+
+    test hasIndexedKey {
+        const entries = [_]parser.objects.Entry{
+            .{ .key = "BMF", .value = .null },  .{ .key = "BMF01", .value = .null }, .{ .key = "BMF14", .value = .null },
+            .{ .key = "BMFx", .value = .null }, .{ .key = "F3", .value = .null },
+        };
+        const dictionary = parser.Object{ .dictionary = @constCast(&entries) };
+        try std.testing.expect(!hasIndexedKey(dictionary, "BMF", 14));
+        try std.testing.expect(hasIndexedKey(dictionary, "BMF", 15));
+        try std.testing.expect(hasIndexedKey(dictionary, "F", 4));
+        try std.testing.expect(!hasIndexedKey(dictionary, "F", 3));
+        try std.testing.expect(!hasIndexedKey(.null, "F", 3));
     }
 
     /// A page's memory, for the caller to fill with `page.* = .{...}`.
@@ -814,6 +840,11 @@ pub const Document = struct {
         defer if (recording) {
             copier.source.record_templates = false;
         };
+        // Room for what a copy usually reaches (pages, contents, resources),
+        // up to the whole source, so the maps rarely grow while copying.
+        const expected: u32 = @intCast(@min(@as(u64, copier.source.entries.count()) + indices.len, @as(u64, indices.len) * 16 + 64));
+        try copier.references.ensureTotalCapacity(owned, expected);
+        try batch.graph.entries.ensureTotalCapacity(owned, expected);
         const targets = try owned.alloc(parser.Object, indices.len);
         for (indices, targets) |index, *target| {
             target.* = try batch.graph.add(.null);
