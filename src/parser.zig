@@ -127,6 +127,23 @@ pub fn IdTable(comptime V: type) type {
             (try self.getOrPut(allocator, id)).value_ptr.* = value;
         }
 
+        /// Whether every id up to `last` now has a slot in the array, for
+        /// `getOrPutDense`.
+        pub fn reserveDense(self: *Self, allocator: Allocator, last: u32) !bool {
+            return self.grow(allocator, last);
+        }
+
+        /// `getOrPut` for an id `reserveDense` covered.
+        pub inline fn getOrPutDense(self: *Self, id: u32) GetOrPutResult {
+            const slot = &self.dense[id];
+            const found = slot.present;
+            if (!found) {
+                slot.present = true;
+                self.dense_count += 1;
+            }
+            return .{ .found_existing = found, .value_ptr = &slot.value };
+        }
+
         pub const Entry = struct { key_ptr: *const u32, value_ptr: *V };
 
         pub const Iterator = struct {
@@ -164,6 +181,27 @@ pub fn IdTable(comptime V: type) type {
             return .{ .inner = self.iterator() };
         }
     };
+}
+
+test "id tables reserve dense ranges, moving sparse entries in" {
+    const allocator = std.testing.allocator;
+    var table: IdTable(u32) = .empty;
+    defer table.deinit(allocator);
+    // Beyond the array while the table is empty: kept in the map.
+    try table.put(allocator, 4500, 1);
+    try table.put(allocator, 0x7000_0000, 2);
+    for (0..300) |id| try table.put(allocator, @intCast(id), 0);
+    try std.testing.expect(try table.reserveDense(allocator, 4600));
+    try std.testing.expect(!try table.reserveDense(allocator, 0x7000_0000));
+    const moved = table.getOrPutDense(4500);
+    try std.testing.expect(moved.found_existing);
+    try std.testing.expectEqual(@as(u32, 1), moved.value_ptr.*);
+    const fresh = table.getOrPutDense(4600);
+    try std.testing.expect(!fresh.found_existing);
+    fresh.value_ptr.* = 3;
+    try std.testing.expectEqual(@as(u32, 303), table.count());
+    try std.testing.expectEqual(@as(u32, 3), table.get(4600).?);
+    try std.testing.expectEqual(@as(u32, 2), table.get(0x7000_0000).?);
 }
 
 test "id tables keep dense and sparse numbers apart and together" {
@@ -214,10 +252,30 @@ test "id tables keep dense and sparse numbers apart and together" {
 /// `id generation obj` and a newline (std's formatted print costs several
 /// times more per object).
 fn writeObjectHeader(writer: *std.Io.Writer, id: u32, generation: u16) !void {
+    // Generation 0 (nearly every object) straight into the buffer: an id
+    // takes at most 10 bytes.
+    if (generation == 0 and writer.buffer.len - writer.end >= 20 + 7) {
+        try objects.writeInteger(writer, id);
+        writer.buffer[writer.end..][0..7].* = " 0 obj\n".*;
+        writer.end += 7;
+        return;
+    }
     try objects.writeInteger(writer, id);
     try writer.writeByte(' ');
     try objects.writeInteger(writer, generation);
     try writer.writeAll(" obj\n");
+}
+
+test "object headers read the same through either path" {
+    var roomy: [64]u8 = undefined;
+    var writer = std.Io.Writer.fixed(&roomy);
+    try writeObjectHeader(&writer, 4294967295, 0);
+    try writeObjectHeader(&writer, 7, 3);
+    try std.testing.expectEqualStrings("4294967295 0 obj\n7 3 obj\n", writer.buffered());
+    var tight: [12]u8 = undefined;
+    writer = std.Io.Writer.fixed(&tight);
+    try writeObjectHeader(&writer, 12345, 0);
+    try std.testing.expectEqualStrings("12345 0 obj\n", writer.buffered());
 }
 
 /// A one-entry classic cross-reference subsection:
@@ -383,6 +441,7 @@ pub const Source = struct {
             const count = try parser.readUnsigned(u32);
             if (count > self.data.len or @as(u64, first) + count > @as(u64, std.math.maxInt(u32)) + 1) return error.InvalidXrefSubsection;
             try self.entries.ensureUnusedCapacity(allocator, @intCast(@min(count, self.data.len / 20 + 1)));
+            const dense = count > 0 and try self.entries.reserveDense(allocator, first + (count - 1));
             parser.skip();
             for (0..count) |index| {
                 // Fast path for the standard fixed-width row "oooooooooo ggggg n".
@@ -390,7 +449,7 @@ pub const Source = struct {
                     parser.position += 18;
                     parser.skip();
                     const id: u32 = first + @as(u32, @intCast(index));
-                    const slot = try self.entries.getOrPut(allocator, id);
+                    const slot = if (dense) self.entries.getOrPutDense(id) else try self.entries.getOrPut(allocator, id);
                     if (!slot.found_existing) slot.value_ptr.* = .{ .offset = row.offset, .generation = row.generation, .active = row.active, .revision = self.revision };
                     continue;
                 }
@@ -472,6 +531,7 @@ pub const Source = struct {
             const count = try sections.array[section + 1].unsigned();
             if (first > total_size or count > total_size - first or count > (data.len - position) / row_size) return error.InvalidXrefStream;
             try self.entries.ensureUnusedCapacity(allocator, @intCast(@min(count, std.math.maxInt(u32))));
+            const dense = count > 0 and try self.entries.reserveDense(allocator, @intCast(first + count - 1));
             for (0..count) |index| {
                 const row = data[position..][0..row_size];
                 position += row_size;
@@ -492,7 +552,8 @@ pub const Source = struct {
                     },
                     else => return error.InvalidXrefEntry,
                 }
-                const slot = try self.entries.getOrPut(allocator, @intCast(first + index));
+                const id: u32 = @intCast(first + index);
+                const slot = if (dense) self.entries.getOrPutDense(id) else try self.entries.getOrPut(allocator, id);
                 if (!slot.found_existing or (override and slot.value_ptr.revision == self.revision)) slot.value_ptr.* = entry;
             }
         }
@@ -595,9 +656,13 @@ pub const Source = struct {
         if (offset >= self.data.len) return error.InvalidObjectOffset;
         var spans: std.ArrayList(objects.ReferenceSpan) = .empty;
         var parser = Parser{ .allocator = self.arena.allocator(), .data = self.data, .position = offset, .string_formats = &self.string_formats, .borrow = true };
-        const id = try parser.readUnsigned(u32);
-        const generation = try parser.readUnsigned(u16);
-        if (id != reference.id or generation != reference.generation or !parser.keyword("obj")) return error.InvalidObjectHeader;
+        if (objects.plainObjectHeaderEnd(self.data, offset, reference.id, reference.generation)) |end| {
+            parser.position = end;
+        } else {
+            const id = try parser.readUnsigned(u32);
+            const generation = try parser.readUnsigned(u16);
+            if (id != reference.id or generation != reference.generation or !parser.keyword("obj")) return error.InvalidObjectHeader;
+        }
         parser.skip();
         const value_start = parser.position;
         if (self.record_templates) parser.references = &spans;
@@ -630,7 +695,7 @@ pub const Source = struct {
             value = .{ .stream = .{ .dictionary = dictionary, .data = bytes } };
         }
         if (!parser.keyword("endobj")) return error.MissingEndObject;
-        if (self.record_templates and direct_length) try self.keepTemplate(id, self.data[value_start..value_end], value_start, value == .stream, &parser, &spans);
+        if (self.record_templates and direct_length) try self.keepTemplate(reference.id, self.data[value_start..value_end], value_start, value == .stream, &parser, &spans);
         return value;
     }
 
@@ -810,6 +875,7 @@ pub const Source = struct {
 
     fn headerMatches(data: []const u8, offset: usize, id: u32, generation: u16) bool {
         if (offset >= data.len) return false;
+        if (objects.plainObjectHeaderEnd(data, offset, id, generation) != null) return true;
         var parser = Parser{ .allocator = undefined, .data = data, .position = offset };
         const found_id = parser.readUnsigned(u32) catch return false;
         const found_generation = parser.readUnsigned(u16) catch return false;
@@ -849,9 +915,13 @@ pub const Source = struct {
         }
         const data = self.data;
         var parser = Parser{ .allocator = self.arena.allocator(), .data = data, .position = entry.offset };
-        const found_id = parser.readUnsigned(u32) catch return null;
-        const found_generation = parser.readUnsigned(u16) catch return null;
-        if (found_id != id or found_generation != entry.generation or !parser.keyword("obj")) return null;
+        if (objects.plainObjectHeaderEnd(data, entry.offset, id, entry.generation)) |end| {
+            parser.position = end;
+        } else {
+            const found_id = parser.readUnsigned(u32) catch return null;
+            const found_generation = parser.readUnsigned(u16) catch return null;
+            if (found_id != id or found_generation != entry.generation or !parser.keyword("obj")) return null;
+        }
         parser.skip();
         const start = parser.position;
         if (try self.plainValueEnd(entry.offset, start)) |end| return .{ .text = data[start..end], .stream = false };
@@ -864,7 +934,7 @@ pub const Source = struct {
         if (!parser.keyword("stream")) return .{ .text = data[start..value_end], .stream = false };
         const length_bytes = length_text orelse return null;
         var length_parser = Parser{ .allocator = self.arena.allocator(), .data = length_bytes, .borrow = true };
-        const length_value = length_parser.value(0) catch return null;
+        const length_value = objects.plainLengthValue(length_bytes) orelse (length_parser.value(0) catch return null);
         var length_span: ?[2]usize = null;
         const length = switch (length_value) {
             .reference => |reference| blk: {
@@ -965,7 +1035,12 @@ pub const Source = struct {
         try offsets.ensureTotalCapacity(allocator, self.entries.count() + 1);
         var iterator = self.entries.valueIterator();
         while (iterator.next()) |entry| if (entry.compressed == null and entry.offset < self.data.len) offsets.appendAssumeCapacity(entry.offset);
-        try radixSort(allocator, offsets.items);
+        // Where objects are no sparser than one per KiB on average, a bit
+        // per byte of the file orders them in fewer steps than sorting
+        // (duplicates fold: the lookups only need each offset once).
+        if (self.data.len / 1024 <= offsets.items.len) {
+            offsets.items.len = try sortByBitset(allocator, offsets.items, self.data.len);
+        } else try radixSort(allocator, offsets.items);
         offsets.appendAssumeCapacity(self.data.len);
         self.object_offsets = offsets.items;
         return offsets.items;
@@ -1061,6 +1136,32 @@ test "recovery rebuilds objects, trailers and catalogs from damaged files" {
 /// verbatim when saved.
 /// Sorts byte offsets ascending: least-significant-digit radix sort, one
 /// pass per byte the largest value needs.
+/// Sorts `items`, each below `limit`, removing duplicates; returns how many
+/// remain (at the front of `items`).
+fn sortByBitset(allocator: Allocator, items: []usize, limit: usize) !usize {
+    const words = try allocator.alloc(u64, limit / 64 + 1);
+    defer allocator.free(words);
+    @memset(words, 0);
+    for (items) |item| words[item / 64] |= @as(u64, 1) << @intCast(item % 64);
+    var count: usize = 0;
+    for (words, 0..) |word, index| {
+        var bits = word;
+        while (bits != 0) : (bits &= bits - 1) {
+            items[count] = index * 64 + @ctz(bits);
+            count += 1;
+        }
+    }
+    return count;
+}
+
+test "sortByBitset orders and folds duplicates" {
+    var values = [_]usize{ 900, 3, 64, 63, 900, 0, 128, 129, 1000 };
+    const count = try sortByBitset(std.testing.allocator, &values, 1001);
+    try std.testing.expectEqualSlices(usize, &.{ 0, 3, 63, 64, 128, 129, 900, 1000 }, values[0..count]);
+    var none: [0]usize = .{};
+    try std.testing.expectEqual(@as(usize, 0), try sortByBitset(std.testing.allocator, &none, 0));
+}
+
 fn radixSort(allocator: Allocator, items: []usize) !void {
     if (items.len < 64) return std.mem.sortUnstable(usize, items, {}, std.sort.asc(usize));
     var max: usize = 0;

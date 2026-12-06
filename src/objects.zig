@@ -1082,6 +1082,90 @@ pub fn scanStreamDictionary(data: []const u8, start: usize) ?ScannedDictionary {
     }
 }
 
+/// The position after `id generation obj` at `offset`, when the text there
+/// is exactly that in its plain form (digits separated by whitespace, no
+/// comments): null otherwise, for the caller to read it the general way.
+pub fn plainObjectHeaderEnd(data: []const u8, offset: usize, id: u32, generation: u16) ?usize {
+    var at = offset;
+    while (at < data.len and whitespace(data[at])) at += 1;
+    const found_id = plainUnsigned(data, &at, 10) orelse return null;
+    const found_generation = plainUnsigned(data, &at, 5) orelse return null;
+    if (found_id != id or found_generation != generation) return null;
+    if (data.len - at < 3 or !std.mem.eql(u8, data[at..][0..3], "obj")) return null;
+    at += 3;
+    if (at < data.len and !delimiter(data[at])) return null;
+    return at;
+}
+
+/// At most `limit` digits followed by whitespace, which is skipped (null
+/// before a comment).
+fn plainUnsigned(data: []const u8, at: *usize, comptime limit: usize) ?u64 {
+    const start = at.*;
+    var value: u64 = 0;
+    var end = start;
+    while (end < data.len and end - start < limit and data[end] >= '0' and data[end] <= '9') : (end += 1) value = value * 10 + (data[end] - '0');
+    if (end == start or end == data.len or !whitespace(data[end])) return null;
+    while (end < data.len and whitespace(data[end])) end += 1;
+    if (end < data.len and data[end] == '%') return null;
+    at.* = end;
+    return value;
+}
+
+test "plainObjectHeaderEnd reads plain headers and leaves the rest to the parser" {
+    try std.testing.expectEqual(@as(?usize, 8), plainObjectHeaderEnd("12 0 obj<<>>", 0, 12, 0));
+    try std.testing.expectEqual(@as(?usize, 14), plainObjectHeaderEnd("\n 0012\r\n3  obj\n", 0, 12, 3));
+    try std.testing.expectEqual(@as(?usize, 13), plainObjectHeaderEnd("x 7 65535 obj", 2, 7, 65535));
+    try std.testing.expectEqual(@as(?usize, null), plainObjectHeaderEnd("12 0 obj", 0, 13, 0));
+    try std.testing.expectEqual(@as(?usize, null), plainObjectHeaderEnd("12 1 obj", 0, 12, 0));
+    try std.testing.expectEqual(@as(?usize, null), plainObjectHeaderEnd("12 0 objx", 0, 12, 0));
+    try std.testing.expectEqual(@as(?usize, null), plainObjectHeaderEnd("12 %c\n0 obj", 0, 12, 0));
+    try std.testing.expectEqual(@as(?usize, null), plainObjectHeaderEnd("12/0 obj", 0, 12, 0));
+    try std.testing.expectEqual(@as(?usize, null), plainObjectHeaderEnd("12 0 ob", 0, 12, 0));
+    try std.testing.expectEqual(@as(?usize, null), plainObjectHeaderEnd("99999999999 0 obj", 0, 12, 0));
+    try std.testing.expectEqual(@as(?usize, null), plainObjectHeaderEnd("12", 0, 12, 0));
+}
+
+/// The value of a /Length text `scanStreamDictionary` returned: `N` or
+/// `N G R` in plain digits and whitespace. Null for any other text.
+pub fn plainLengthValue(text: []const u8) ?Object {
+    var at: usize = 0;
+    var first: u64 = 0;
+    while (at < text.len and text[at] >= '0' and text[at] <= '9') : (at += 1) {
+        if (at == 18) return null;
+        first = first * 10 + (text[at] - '0');
+    }
+    if (at == 0) return null;
+    if (at == text.len) return .{ .integer = @intCast(first) };
+    while (at < text.len and whitespace(text[at])) at += 1;
+    const second_start = at;
+    var second: u64 = 0;
+    while (at < text.len and text[at] >= '0' and text[at] <= '9') : (at += 1) {
+        if (at - second_start == 5) return null;
+        second = second * 10 + (text[at] - '0');
+    }
+    if (at == second_start) return null;
+    while (at < text.len and whitespace(text[at])) at += 1;
+    if (at + 1 != text.len or text[at] != 'R') return null;
+    const id = std.math.cast(u32, first) orelse return null;
+    const generation = std.math.cast(u16, second) orelse return null;
+    return .{ .reference = .{ .id = id, .generation = generation } };
+}
+
+test "plainLengthValue reads integers and references" {
+    try std.testing.expectEqual(@as(i64, 52), plainLengthValue("52").?.integer);
+    const reference = plainLengthValue("12 0 R").?.reference;
+    try std.testing.expectEqual(@as(u32, 12), reference.id);
+    try std.testing.expectEqual(@as(u16, 0), reference.generation);
+    try std.testing.expectEqual(@as(u16, 7), plainLengthValue("3\n7\rR").?.reference.generation);
+    try std.testing.expect(plainLengthValue("") == null);
+    try std.testing.expect(plainLengthValue("12 0") == null);
+    try std.testing.expect(plainLengthValue("12 0 R x") == null);
+    try std.testing.expect(plainLengthValue("1.5") == null);
+    try std.testing.expect(plainLengthValue("99999999999 0 R") == null);
+    try std.testing.expect(plainLengthValue("1 99999 R") == null);
+    try std.testing.expect(plainLengthValue("1234567890123456789") == null);
+}
+
 /// The end of the unsigned integer at `at` (digits followed by a
 /// delimiter), or null.
 fn digitsEnd(data: []const u8, at: usize) ?usize {
