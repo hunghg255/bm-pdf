@@ -21,12 +21,13 @@ pub fn main(init: std.process.Init) !void {
     for (0..iterations) |_| {
         const t0 = std.Io.Clock.awake.now(io);
         var document = try pdf.Document.load(allocator, bytes);
-        defer document.deinit();
         const t1 = std.Io.Clock.awake.now(io);
         const output = try document.save(allocator);
-        defer allocator.free(output);
         const t2 = std.Io.Clock.awake.now(io);
-        std.debug.print("load {d:.1} ms  save {d:.1} ms  out {d}\n", .{ ms(t0, t1), ms(t1, t2), output.len });
+        allocator.free(output);
+        document.deinit();
+        const t3 = std.Io.Clock.awake.now(io);
+        std.debug.print("load {d:.1} ms  save {d:.1} ms  free {d:.1} ms  out {d}\n", .{ ms(t0, t1), ms(t1, t2), ms(t2, t3), output.len });
     }
 }
 

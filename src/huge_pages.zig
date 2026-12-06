@@ -18,21 +18,90 @@ pub const Buffer = struct {
     mapping: []align(std.heap.page_size_min) u8,
 
     pub fn deinit(self: Buffer) void {
-        if (supported) std.posix.munmap(self.mapping);
+        if (supported) release(self.mapping);
     }
 };
+
+/// Freed mappings kept for reuse. Where huge pages are not granted, filling
+/// fresh memory costs a fault per 4 KiB page (a 24 MB copy takes several
+/// times longer than into memory already touched), so loading or saving one
+/// large document after another reuses the previous mappings.
+const Mapping = []align(std.heap.page_size_min) u8;
+const cache_slots = 8;
+const cache_limit = 256 * 1024 * 1024;
+var cache: [cache_slots]?Mapping = @splat(null);
+var cache_lock = std.atomic.Value(bool).init(false);
+
+fn lockCache() void {
+    while (cache_lock.cmpxchgWeak(false, true, .acquire, .monotonic) != null) std.atomic.spinLoopHint();
+}
+
+fn unlockCache() void {
+    cache_lock.store(false, .release);
+}
+
+/// A mapping of at least `total` bytes: a cached one of up to twice that
+/// size, else a new one.
+fn obtain(total: usize) ?Mapping {
+    lockCache();
+    var best: ?usize = null;
+    for (cache, 0..) |slot, index| if (slot) |mapping| {
+        if (mapping.len < total or mapping.len / 2 > total) continue;
+        if (best == null or mapping.len < cache[best.?].?.len) best = index;
+    };
+    if (best) |index| {
+        const mapping = cache[index].?;
+        cache[index] = null;
+        unlockCache();
+        return mapping;
+    }
+    unlockCache();
+    return std.posix.mmap(null, total, .{ .READ = true, .WRITE = true }, .{ .TYPE = .PRIVATE, .ANONYMOUS = true }, -1, 0) catch null;
+}
+
+fn release(mapping: Mapping) void {
+    if (mapping.len <= cache_limit) {
+        lockCache();
+        var cached: usize = 0;
+        var free_slot: ?usize = null;
+        var smallest: ?usize = null;
+        for (cache, 0..) |slot, index| {
+            if (slot) |held| {
+                cached += held.len;
+                if (smallest == null or held.len < cache[smallest.?].?.len) smallest = index;
+            } else if (free_slot == null) free_slot = index;
+        }
+        // Keep the newest mapping, evicting the smallest one when full.
+        var evicted: ?Mapping = null;
+        if (free_slot == null and smallest != null and cache[smallest.?].?.len < mapping.len) {
+            evicted = cache[smallest.?];
+            cached -= evicted.?.len;
+            cache[smallest.?] = null;
+            free_slot = smallest;
+        }
+        if (free_slot != null and cached + mapping.len <= cache_limit) {
+            cache[free_slot.?] = mapping;
+            unlockCache();
+            if (evicted) |old| std.posix.munmap(old);
+            return;
+        }
+        if (evicted) |old| cache[free_slot.?] = old;
+        unlockCache();
+    }
+    std.posix.munmap(mapping);
+}
 
 /// A buffer of `length` bytes, or null where huge pages are not available
 /// (callers then use their allocator).
 pub fn alloc(length: usize) ?Buffer {
     if (!supported or length < threshold) return null;
     const total = std.math.add(usize, length, huge_page) catch return null;
-    const mapping = std.posix.mmap(null, total, .{ .READ = true, .WRITE = true }, .{ .TYPE = .PRIVATE, .ANONYMOUS = true }, -1, 0) catch return null;
+    const mapping = obtain(total) orelse return null;
     const start = std.mem.alignForward(usize, @intFromPtr(mapping.ptr), huge_page);
     const aligned: [*]align(std.heap.page_size_min) u8 = @ptrFromInt(start);
     const usable = std.mem.alignForward(usize, length, huge_page);
-    if (start + usable > @intFromPtr(mapping.ptr) + total) {
-        std.posix.madvise(mapping.ptr, total, std.posix.MADV.HUGEPAGE) catch {};
+    if (start + usable > @intFromPtr(mapping.ptr) + mapping.len) {
+        std.posix.madvise(mapping.ptr, mapping.len, std.posix.MADV.HUGEPAGE) catch {};
     } else std.posix.madvise(aligned, usable, std.posix.MADV.HUGEPAGE) catch {};
     return .{ .bytes = aligned[0..length], .mapping = mapping };
 }
@@ -67,12 +136,12 @@ fn allocLarge(_: *anyopaque, length: usize, alignment: std.mem.Alignment, return
     if (length < large or alignment.toByteUnits() > std.heap.page_size_min) return backing.rawAlloc(length, alignment, return_address);
     const rounded = std.mem.alignForward(usize, length, huge_page);
     const total = std.math.add(usize, rounded, huge_page + std.heap.page_size_min) catch return null;
-    const mapping = std.posix.mmap(null, total, .{ .READ = true, .WRITE = true }, .{ .TYPE = .PRIVATE, .ANONYMOUS = true }, -1, 0) catch return null;
+    const mapping = obtain(total) orelse return null;
     const start = std.mem.alignForward(usize, @intFromPtr(mapping.ptr) + std.heap.page_size_min, huge_page);
-    const capacity = @intFromPtr(mapping.ptr) + total - start;
+    const capacity = @intFromPtr(mapping.ptr) + mapping.len - start;
     const block: [*]align(std.heap.page_size_min) u8 = @ptrFromInt(start);
     std.posix.madvise(block, std.mem.alignBackward(usize, capacity, huge_page), std.posix.MADV.HUGEPAGE) catch {};
-    header(block).* = .{ .mapping = mapping.ptr, .total = total, .capacity = capacity };
+    header(block).* = .{ .mapping = mapping.ptr, .total = mapping.len, .capacity = capacity };
     return block;
 }
 
@@ -90,7 +159,7 @@ fn remapLarge(context: *anyopaque, memory: []u8, alignment: std.mem.Alignment, n
 fn freeLarge(_: *anyopaque, memory: []u8, alignment: std.mem.Alignment, return_address: usize) void {
     if (memory.len >= large and alignment.toByteUnits() <= std.heap.page_size_min) {
         const info = header(memory.ptr).*;
-        std.posix.munmap(info.mapping[0..info.total]);
+        release(info.mapping[0..info.total]);
     } else backing.rawFree(memory, alignment, return_address);
 }
 

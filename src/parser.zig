@@ -688,6 +688,50 @@ test "recovery rebuilds objects, trailers and catalogs from damaged files" {
 /// `base` source, every other active source object (minus `removed`) is
 /// part of the graph too, read and parsed only when looked up and copied
 /// verbatim when saved.
+/// Sorts `items` by object number. Object numbers are nearly always dense,
+/// so a counting sort (linear) replaces the comparison sort when the largest
+/// number is within a few times the item count.
+fn sortById(comptime T: type, allocator: Allocator, items: []T, comptime idOf: fn (T) u32) !void {
+    const Order = struct {
+        fn less(_: void, a: T, b: T) bool {
+            return idOf(a) < idOf(b);
+        }
+    };
+    var max: u32 = 0;
+    for (items) |item| max = @max(max, idOf(item));
+    if (items.len < 64 or max / 4 > items.len + 1024) return std.mem.sortUnstable(T, items, {}, Order.less);
+    const counts = try allocator.alloc(u32, @as(usize, max) + 2);
+    defer allocator.free(counts);
+    @memset(counts, 0);
+    for (items) |item| counts[@as(usize, idOf(item)) + 1] += 1;
+    for (1..counts.len) |index| counts[index] += counts[index - 1];
+    const sorted = try allocator.alloc(T, items.len);
+    defer allocator.free(sorted);
+    for (items) |item| {
+        const slot = &counts[idOf(item)];
+        sorted[slot.*] = item;
+        slot.* += 1;
+    }
+    @memcpy(items, sorted);
+}
+
+test "sortById orders dense and sparse object numbers" {
+    const allocator = std.testing.allocator;
+    const id = struct {
+        fn id(value: u32) u32 {
+            return value;
+        }
+    }.id;
+    var dense: [200]u32 = undefined;
+    for (&dense, 0..) |*value, index| value.* = @intCast((index * 7919) % 200 + 1);
+    try sortById(u32, allocator, &dense, id);
+    for (dense, 1..) |value, expected| try std.testing.expectEqual(@as(u32, @intCast(expected)), value);
+    var sparse: [100]u32 = undefined;
+    for (&sparse, 0..) |*value, index| value.* = @intCast(((index * 7919) % 100) * 1_000_000);
+    try sortById(u32, allocator, &sparse, id);
+    for (sparse[1..], sparse[0 .. sparse.len - 1]) |later, earlier| try std.testing.expect(earlier < later);
+}
+
 pub const Snapshot = struct {
     allocator: Allocator,
     entries: std.AutoHashMapUnmanaged(u32, Entry) = .empty,
@@ -748,7 +792,11 @@ pub const Snapshot = struct {
                 if (!self.entries.contains(id) and self.baseEntry(id) != null) ids.appendAssumeCapacity(id);
             }
         }
-        std.mem.sortUnstable(u32, ids.items, {}, std.sort.asc(u32));
+        try sortById(u32, allocator, ids.items, struct {
+            fn id(value: u32) u32 {
+                return value;
+            }
+        }.id);
         return ids.items;
     }
 
@@ -1010,11 +1058,11 @@ pub const Snapshot = struct {
         const xref_offset = output.written().len;
         try rows.append(temporary, .{ .id = xref_id, .kind = 1, .second = xref_offset, .third = 0 });
         try rows.append(temporary, .{ .id = 0, .kind = 0, .second = 0, .third = 65535 });
-        std.mem.sortUnstable(Row, rows.items, {}, struct {
-            fn less(_: void, a: Row, b: Row) bool {
-                return a.id < b.id;
+        try sortById(Row, temporary, rows.items, struct {
+            fn id(row: Row) u32 {
+                return row.id;
             }
-        }.less);
+        }.id);
         var max_second: u64 = 0;
         var max_third: u64 = 0;
         for (rows.items) |row| {
