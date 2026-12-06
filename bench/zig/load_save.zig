@@ -1,6 +1,7 @@
 //! Native core benchmark without JS: load + save a PDF N times.
 //! zig build bench -- <file.pdf> [iterations]
 //! zig build bench -- --text   (text layout + drawing)
+//! zig build bench -- --png <file.png>
 const std = @import("std");
 const pdf = @import("pdf");
 
@@ -9,6 +10,7 @@ pub fn main(init: std.process.Init) !void {
     const args = try init.minimal.args.toSlice(init.arena.allocator());
     const path = args[1];
     if (std.mem.eql(u8, path, "--text")) return text(allocator, init.io);
+    if (std.mem.eql(u8, path, "--png")) return png(allocator, init.io, args[2]);
     const iterations = if (args.len > 2) try std.fmt.parseInt(usize, args[2], 10) else 5;
     const io = init.io;
     const bytes = try std.Io.Dir.cwd().readFileAlloc(io, path, allocator, .unlimited);
@@ -49,5 +51,18 @@ fn text(allocator: std.mem.Allocator, io: std.Io) !void {
         defer allocator.free(output);
         const t2 = std.Io.Clock.awake.now(io);
         std.debug.print("draw {d:.2} ms  save {d:.2} ms  out {d}\n", .{ ms(t0, t1), ms(t1, t2), output.len });
+    }
+}
+
+/// `--png <file.png>`: decode and re-encode a PNG for embedding.
+fn png(allocator: std.mem.Allocator, io: std.Io, path: []const u8) !void {
+    const bytes = try std.Io.Dir.cwd().readFileAlloc(io, path, allocator, .unlimited);
+    defer allocator.free(bytes);
+    for (0..5) |_| {
+        const t0 = std.Io.Clock.awake.now(io);
+        const image = try pdf.image_codec.png(allocator, bytes);
+        defer image.deinit(allocator);
+        const t1 = std.Io.Clock.awake.now(io);
+        std.debug.print("png {d:.2} ms  {d}x{d} data {d} alpha {d}\n", .{ ms(t0, t1), image.width, image.height, image.data.len, if (image.alpha) |alpha| alpha.len else 0 });
     }
 }

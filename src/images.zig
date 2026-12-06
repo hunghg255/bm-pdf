@@ -180,6 +180,16 @@ pub fn png(allocator: Allocator, input: []const u8) !*Image {
         };
         const rows = try filters.unpredict(temporary, decoded[position..][0..bytes], .{ .dictionary = @constCast(&parameters) });
         position += bytes;
+        if (depth == 8 and !interlaced and (color == 2 or color == 6) and (color == 6 or transparency == null)) {
+            // Common case: 8-bit RGB/RGBA rows map straight onto the planes.
+            if (color == 2) {
+                @memcpy(rgb, rows[0 .. pixels * 3]);
+            } else for (0..pixels) |pixel| {
+                rgb[pixel * 3 ..][0..3].* = rows[pixel * 4 ..][0..3].*;
+                alpha[pixel] = rows[pixel * 4 + 3];
+            }
+            continue;
+        }
         for (0..pass_height) |row_index| {
             const row = rows[row_index * row_size ..][0..row_size];
             for (0..pass_width) |column| {
@@ -226,10 +236,13 @@ pub fn png(allocator: Allocator, input: []const u8) !*Image {
     errdefer image.deinit(allocator);
     image.width = width;
     image.height = height;
-    image.data = try filters.compress(image.arena.allocator(), temporary, rgb);
+    // Decoded pixels are recompressed at the fastest level: deflate of the
+    // full-size planes dominates embedding time, and level 6 costs about
+    // twice as long for image data roughly 8% smaller.
+    image.data = try filters.compressFast(image.arena.allocator(), temporary, rgb);
     for (alpha) |value| {
         if (value != 255) {
-            image.alpha = try filters.compress(image.arena.allocator(), temporary, alpha);
+            image.alpha = try filters.compressFast(image.arena.allocator(), temporary, alpha);
             break;
         }
     }
