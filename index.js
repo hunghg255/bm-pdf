@@ -41,6 +41,7 @@ function trackNative(native) {
         configurable: true,
         writable: true,
         value(...args) {
+          if (queued) flushQueue();
           state.hooks?.before(name);
           return method.apply(this, args);
         },
@@ -51,6 +52,7 @@ function trackNative(native) {
       configurable: true,
       writable: true,
       value(...args) {
+        if (queued) flushQueue();
         const hooks = state.hooks;
         if (hooks) hooks.before(name);
         state.version++;
@@ -210,11 +212,57 @@ const blendModeIndexes = new Map(['Normal', 'Multiply', 'Screen', 'Overlay', 'Da
 // Natively a JS Float64Array is passed as is; under wasm the array is a view
 // on linear memory (recreated when memory grows), which emnapi passes
 // without copying.
-const packedLength = 64;
+const packedLength = 32768;
 const wasmMemory = binding.wasmMemory;
 const packedAddress = wasmMemory ? binding.packedScratchAddress() : 0;
 let packed = wasmMemory ? new Float64Array(wasmMemory.buffer, packedAddress, packedLength) : new Float64Array(packedLength);
+// Drawing calls whose numbers are all in range (so drawing cannot fail) are
+// queued, each as [page id, kind, count, numbers], and drawn in one native
+// call right before the next native call of any kind. Others flush the
+// queue and draw at once, so their errors surface where they are made.
+let queued = 0;
+let queuedNative;
+let o = 0; // where the call being packed starts
+function flushQueue() {
+  if (!queued) return;
+  const native = queuedNative;
+  const count = queued;
+  queued = 0;
+  queuedNative = undefined;
+  if (wasmMemory) native.drawPackedScratchBatch(count);
+  else native.drawPackedBatch(packed, count);
+  refreshPacked();
+}
+function reserveQueue() {
+  refreshPacked();
+  if (queued + 3 + 64 > packedLength) flushQueue();
+  o = queued + 3;
+}
+function queueable(kind, count) {
+  const v = packed;
+  const b = o;
+  for (let index = b; index < b + count; index++) if (!Number.isFinite(v[index])) return false;
+  if (kind === 2) return v[b + 4] >= 0 && (v[b + 10] === 0 || (v[b + 11] >= 0 && v[b + 11] <= 1)) && v[b + 13] >= 0 && v[b + 14] <= 2 && v[b + 15] === 0;
+  return Math.abs(v[b + 2]) < 1e300 && Math.abs(v[b + 3]) < 1e300 && v[b + 14] >= 0
+    && (v[b + 18] === 0 || (v[b + 19] >= 0 && v[b + 19] <= 1)) && (v[b + 20] === 0 || (v[b + 21] >= 0 && v[b + 21] <= 1))
+    && v[b + 23] >= 0 && v[b + 24] <= 2 && v[b + 25] === 0;
+}
 function drawPacked(native, id, kind, count) {
+  if (queueable(kind, count)) {
+    if (queued && queuedNative !== native) {
+      const start = o;
+      flushQueue();
+      packed.copyWithin(3, start, start + count);
+      o = 3;
+    }
+    packed[queued] = id; packed[queued + 1] = kind; packed[queued + 2] = count;
+    queuedNative = native;
+    queued += 3 + count;
+    return;
+  }
+  const start = o;
+  flushQueue();
+  if (start) packed.copyWithin(0, start, start + count);
   if (wasmMemory) native.drawPackedScratch(id, kind, count);
   else native.drawPacked(id, kind, packed, count);
 }
@@ -226,49 +274,49 @@ const numberOr = (value, fallback) => value === undefined ? fallback : typeof va
 // Packs a user color, validated as colorOptions does; false when the
 // object path must handle (and reject) it.
 function packColor(at, color) {
-  if (color === undefined) { packed[at] = -1; return true; }
+  if (color === undefined) { packed[o + at] = -1; return true; }
   switch (color?.type) {
     case 'RGB': {
       const { red, green, blue } = color;
       colorComponent(red); colorComponent(green); colorComponent(blue);
-      packed[at] = 0; packed[at + 1] = red; packed[at + 2] = green; packed[at + 3] = blue; return true;
+      packed[o + at] = 0; packed[o + at + 1] = red; packed[o + at + 2] = green; packed[o + at + 3] = blue; return true;
     }
     case 'Grayscale': {
       const { gray } = color;
       colorComponent(gray);
-      packed[at] = 1; packed[at + 1] = gray; return true;
+      packed[o + at] = 1; packed[o + at + 1] = gray; return true;
     }
     case 'CMYK': {
       const { cyan, magenta, yellow, key } = color;
       colorComponent(cyan); colorComponent(magenta); colorComponent(yellow); colorComponent(key);
-      packed[at] = 2; packed[at + 1] = cyan; packed[at + 2] = magenta; packed[at + 3] = yellow; packed[at + 4] = key; return true;
+      packed[o + at] = 2; packed[o + at + 1] = cyan; packed[o + at + 2] = magenta; packed[o + at + 3] = yellow; packed[o + at + 4] = key; return true;
     }
     default: return false;
   }
 }
 function packOptional(at, value) {
-  if (value === undefined) { packed[at] = 0; return true; }
+  if (value === undefined) { packed[o + at] = 0; return true; }
   if (typeof value !== 'number') return false;
-  packed[at] = 1; packed[at + 1] = value; return true;
+  packed[o + at] = 1; packed[o + at + 1] = value; return true;
 }
 function packBlend(at, value) {
-  if (value === undefined) { packed[at] = -1; return true; }
+  if (value === undefined) { packed[o + at] = -1; return true; }
   const index = blendModeIndexes.get(value);
   if (index === undefined) return false;
-  packed[at] = index; return true;
+  packed[o + at] = index; return true;
 }
 function packLineCap(at, value) {
-  if (value === undefined) { packed[at] = -1; return true; }
+  if (value === undefined) { packed[o + at] = -1; return true; }
   if (!Number.isInteger(value) || value < 0 || value > 0xffffffff) return false;
-  packed[at] = value; return true;
+  packed[o + at] = value; return true;
 }
 function packDashes(at, dashes) {
-  if (dashes === undefined) { packed[at] = 0; return at + 1; }
+  if (dashes === undefined) { packed[o + at] = 0; return at + 1; }
   if (!Array.isArray(dashes) || dashes.length > maxPackedDashes) return -1;
-  packed[at] = dashes.length;
+  packed[o + at] = dashes.length;
   for (let index = 0; index < dashes.length; index++) {
     if (typeof dashes[index] !== 'number') return -1;
-    packed[at + 1 + index] = dashes[index];
+    packed[o + at + 1 + index] = dashes[index];
   }
   return at + 1 + dashes.length;
 }
@@ -277,29 +325,29 @@ const isNumberOrUndefined = value => value === undefined || typeof value === 'nu
 // `width`/`height` given). Returns the packed length, or -1 to use the
 // object path.
 function packShape(options, page, width, height) {
-  refreshPacked();
+  reserveQueue();
   const x = options.x ?? page.getX();
   const y = options.y ?? page.getY();
   if (typeof x !== 'number' || typeof y !== 'number' || !isNumberOrUndefined(width) || !isNumberOrUndefined(height)) return -1;
   if (!isNumberOrUndefined(options.borderWidth) || !isNumberOrUndefined(options.borderDashPhase)) return -1;
   if (!packColor(4, options.color) || !packColor(9, options.borderColor)) return -1;
-  packed[0] = x; packed[1] = y; packed[2] = numberOr(width, 150); packed[3] = numberOr(height, 100);
-  packed[14] = numberOr(options.borderWidth, 0);
-  packed[15] = toRadians(options.rotate); packed[16] = toRadians(options.xSkew); packed[17] = toRadians(options.ySkew);
+  packed[o + 0] = x; packed[o + 1] = y; packed[o + 2] = numberOr(width, 150); packed[o + 3] = numberOr(height, 100);
+  packed[o + 14] = numberOr(options.borderWidth, 0);
+  packed[o + 15] = toRadians(options.rotate); packed[o + 16] = toRadians(options.xSkew); packed[o + 17] = toRadians(options.ySkew);
   if (!packOptional(18, options.opacity) || !packOptional(20, options.borderOpacity) || !packBlend(22, options.blendMode) || !packLineCap(24, options.borderLineCap)) return -1;
-  packed[23] = numberOr(options.borderDashPhase, 0);
+  packed[o + 23] = numberOr(options.borderDashPhase, 0);
   return packDashes(25, options.borderDashArray);
 }
 function packLine(options) {
-  refreshPacked();
+  reserveQueue();
   const { start, end } = options;
   if (start === null || typeof start !== 'object' || end === null || typeof end !== 'object') return -1;
   if (typeof start.x !== 'number' || typeof start.y !== 'number' || typeof end.x !== 'number' || typeof end.y !== 'number') return -1;
   if (!isNumberOrUndefined(options.thickness) || !isNumberOrUndefined(options.dashPhase)) return -1;
   if (!packColor(5, options.color)) return -1;
-  packed[0] = start.x; packed[1] = start.y; packed[2] = end.x; packed[3] = end.y; packed[4] = numberOr(options.thickness, 1);
+  packed[o + 0] = start.x; packed[o + 1] = start.y; packed[o + 2] = end.x; packed[o + 3] = end.y; packed[o + 4] = numberOr(options.thickness, 1);
   if (!packOptional(10, options.opacity) || !packBlend(12, options.blendMode) || !packLineCap(14, options.lineCap)) return -1;
-  packed[13] = numberOr(options.dashPhase, 0);
+  packed[o + 13] = numberOr(options.dashPhase, 0);
   return packDashes(15, options.dashArray);
 }
 
@@ -430,11 +478,15 @@ class PDFPage {
       this.doc._native.drawGlyphLines(this.#id, lines, nativeOptions);
     } else this.doc._native.drawText(this.#id, text, nativeOptions);
   }
+  // Hot shape calls check option names only on the object path: the packed
+  // path reads known names alone (pdf-lib ignores unknown options too).
   drawRectangle(options = {}) {
-    supported(options, rectangleOptionNames);
     const count = nativeState.packedDrawing === false ? -1 : packShape(options, this, options.width, options.height);
     if (count >= 0) drawPacked(this.doc._native, this.#id, 0, count);
-    else this.doc._native.drawRectangle(this.#id, nativeShape(options, this));
+    else {
+      supported(options, rectangleOptionNames);
+      this.doc._native.drawRectangle(this.#id, nativeShape(options, this));
+    }
   }
   drawSquare(options = {}) {
     supported(options, [...shapeNames, ...transformNames, 'size']);
@@ -442,17 +494,23 @@ class PDFPage {
     this.drawRectangle({ ...rest, width: size, height: size });
   }
   drawLine(options) {
-    supported(options, lineOptionNames);
-    const count = nativeState.packedDrawing === false ? -1 : packLine(options);
+    const count = nativeState.packedDrawing === false || options === null || typeof options !== 'object' ? -1 : packLine(options);
     if (count >= 0) drawPacked(this.doc._native, this.#id, 2, count);
-    else this.doc._native.drawLine(this.#id, { ...options, color: colorOptions(options.color) });
+    else {
+      supported(options, lineOptionNames);
+      this.doc._native.drawLine(this.#id, { ...options, color: colorOptions(options.color) });
+    }
   }
   drawEllipse(options = {}) {
-    supported(options, ellipseOptionNames);
-    const { xScale = 100, yScale = 100, ...rest } = options;
-    const count = nativeState.packedDrawing === false ? -1 : packShape(rest, this, xScale, yScale);
+    const xScale = options.xScale === undefined ? 100 : options.xScale;
+    const yScale = options.yScale === undefined ? 100 : options.yScale;
+    const count = nativeState.packedDrawing === false ? -1 : packShape(options, this, xScale, yScale);
     if (count >= 0) drawPacked(this.doc._native, this.#id, 1, count);
-    else this.doc._native.drawEllipse(this.#id, { ...nativeShape(rest, this), width: xScale, height: yScale });
+    else {
+      supported(options, ellipseOptionNames);
+      const { xScale: _x, yScale: _y, ...rest } = options;
+      this.doc._native.drawEllipse(this.#id, { ...nativeShape(rest, this), width: xScale, height: yScale });
+    }
   }
   drawCircle(options = {}) {
     supported(options, [...shapeNames, 'size']);

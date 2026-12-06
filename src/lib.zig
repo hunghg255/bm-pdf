@@ -17,19 +17,23 @@ pub const panic = if (is_wasm) std.debug.no_panic else std.debug.FullPanic(std.d
 /// linear memory that a later memory.grow detaches, so wasm copies them out.
 const Saved = if (is_wasm) napi.Buffer else napi.OwnedBuffer;
 
+/// Large saved PDFs live in huge-page mappings (see huge_pages.zig).
+const saved_allocator = @import("huge_pages.zig").allocator;
+
 fn savedAllocator(call: std.mem.Allocator) std.mem.Allocator {
-    return if (is_wasm) call else napi.allocator;
+    return if (is_wasm) call else saved_allocator;
 }
 
 fn saved(bytes: []u8) Saved {
-    return if (is_wasm) .{ .data = bytes } else .{ .data = bytes, .allocator = napi.allocator };
+    return if (is_wasm) .{ .data = bytes } else .{ .data = bytes, .allocator = saved_allocator };
 }
 
 /// On wasm, JS writes drawPacked's numbers here through a Float64Array over
 /// linear memory: emnapi passes such views without copying, whereas a
 /// JS-heap typed array is copied into and back out of wasm memory per call.
 /// (Each wasm instance has its own memory, so one scratch area suffices.)
-var packed_scratch: [64]f64 = undefined;
+/// It also holds the queue of drawing calls JS batches into one call.
+var packed_scratch: [32768]f64 = undefined;
 
 /// Byte address of the packed-options scratch area in wasm linear memory
 /// (0 natively, where JS passes its own Float64Array).
@@ -552,6 +556,29 @@ pub const NativeDocument = struct {
     pub fn drawPackedScratch(self: *NativeDocument, id: u32, kind: u32, count: u32) !void {
         if (!is_wasm or count > packed_scratch.len) return error.InvalidPackedOptions;
         try self.drawPackedValues(id, kind, packed_scratch[0..count]);
+    }
+
+    /// Queued drawing calls, each `[page id, kind, n, n packed numbers]`,
+    /// drawn in order.
+    pub fn drawPackedBatch(self: *NativeDocument, values: napi.TypedArray(f64), count: u32) !void {
+        if (count > values.data.len) return error.InvalidPackedOptions;
+        try self.drawPackedQueue(values.data[0..count]);
+    }
+
+    pub fn drawPackedScratchBatch(self: *NativeDocument, count: u32) !void {
+        if (!is_wasm or count > packed_scratch.len) return error.InvalidPackedOptions;
+        try self.drawPackedQueue(packed_scratch[0..count]);
+    }
+
+    fn drawPackedQueue(self: *NativeDocument, v: []const f64) !void {
+        var index: usize = 0;
+        while (index < v.len) {
+            if (v.len - index < 3) return error.InvalidPackedOptions;
+            const count = packedInt(v[index + 2]);
+            if (count > v.len - index - 3) return error.InvalidPackedOptions;
+            try self.drawPackedValues(packedInt(v[index]), packedInt(v[index + 1]), v[index + 3 ..][0..count]);
+            index += 3 + count;
+        }
     }
 
     fn drawPackedValues(self: *NativeDocument, id: u32, kind: u32, v: []const f64) !void {

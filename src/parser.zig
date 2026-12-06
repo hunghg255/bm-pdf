@@ -814,7 +814,13 @@ pub const Snapshot = struct {
         errdefer output.deinit();
         // Unmodified source objects are copied, so the source size is a good
         // first estimate of the output size.
-        if (self.base) |base| try output.ensureUnusedCapacity(base.data.len + base.data.len / 16 + 4096);
+        if (self.base) |base| try output.ensureUnusedCapacity(base.data.len + base.data.len / 16 + 4096) else {
+            // New documents: mostly stream data.
+            var estimate: usize = 4096 + ids.len * 24;
+            var values = self.entries.valueIterator();
+            while (values.next()) |entry| estimate += 64 + if (entry.value == .stream) entry.value.stream.data.len else 0;
+            try output.ensureUnusedCapacity(estimate);
+        }
         const writer = &output.writer;
         try writer.writeAll("%PDF-1.7\n%\xe2\xe3\xcf\xd3\n");
         for (ids, offsets, generations) |id, *offset, *generation| {

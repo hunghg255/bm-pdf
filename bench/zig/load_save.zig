@@ -2,6 +2,7 @@
 //! zig build bench -- <file.pdf> [iterations]
 //! zig build bench -- --text   (text layout + drawing)
 //! zig build bench -- --png <file.png>
+//! zig build bench -- --shapes  (rectangles, ellipses and lines)
 const std = @import("std");
 const pdf = @import("pdf");
 
@@ -11,6 +12,7 @@ pub fn main(init: std.process.Init) !void {
     const path = args[1];
     if (std.mem.eql(u8, path, "--text")) return text(allocator, init.io);
     if (std.mem.eql(u8, path, "--png")) return png(allocator, init.io, args[2]);
+    if (std.mem.eql(u8, path, "--shapes")) return shapes(allocator, init.io);
     const iterations = if (args.len > 2) try std.fmt.parseInt(usize, args[2], 10) else 5;
     const io = init.io;
     const bytes = try std.Io.Dir.cwd().readFileAlloc(io, path, allocator, .unlimited);
@@ -45,6 +47,29 @@ fn text(allocator: std.mem.Allocator, io: std.Io) !void {
         for (0..100) |index| {
             const page = try document.insertPage(@intCast(index), 595.28, 841.89);
             try document.drawText(page, lorem, .{ .x = 40, .y = 750, .size = 10, .max_width = 520, .line_height = 13 });
+        }
+        const t1 = std.Io.Clock.awake.now(io);
+        const output = try document.save(allocator);
+        defer allocator.free(output);
+        const t2 = std.Io.Clock.awake.now(io);
+        std.debug.print("draw {d:.2} ms  save {d:.2} ms  out {d}\n", .{ ms(t0, t1), ms(t1, t2), output.len });
+    }
+}
+
+/// `--shapes`: 50 pages x 100 rectangles, ellipses and lines, then save.
+fn shapes(allocator: std.mem.Allocator, io: std.Io) !void {
+    for (0..5) |_| {
+        const t0 = std.Io.Clock.awake.now(io);
+        var document = pdf.Document.init(allocator);
+        defer document.deinit();
+        for (0..50) |index| {
+            const page = try document.insertPage(@intCast(index), 595.28, 841.89);
+            for (0..100) |i| {
+                const f: f64 = @floatFromInt(i);
+                try document.drawRectangle(page, .{ .x = @floatFromInt((i * 37) % 550), .y = @floatFromInt((i * 53) % 780), .width = 20, .height = 10, .color = .{ .red = f / 100, .green = 0.2, .blue = 0.5 }, .border_width = 1, .border_color = .{} });
+                try document.drawEllipse(page, .{ .x = @floatFromInt((i * 41) % 550), .y = @floatFromInt((i * 29) % 780), .width = 8, .height = 5, .color = .{ .red = 0.1, .green = f / 100, .blue = 0.3 }, .opacity = 0.5 });
+                try document.drawLine(page, .{ .start = .{ .x = 0, .y = f * 7 }, .end = .{ .x = 600, .y = 790 - f * 7 }, .thickness = 0.5, .color = .{ .red = 0.4, .green = 0.4, .blue = 0.4 } });
+            }
         }
         const t1 = std.Io.Clock.awake.now(io);
         const output = try document.save(allocator);

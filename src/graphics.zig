@@ -33,6 +33,47 @@ pub const Color = struct {
     }
 };
 
+pub const Emitter = @import("number_format.zig").Emitter;
+
+pub fn emitColor(color: Color, e: Emitter, stroke: bool) !void {
+    try color.validate();
+    switch (color.space) {
+        .rgb => if (stroke) try e.print("{} {} {} RG\n", .{ color.red, color.green, color.blue }) else try e.print("{} {} {} rg\n", .{ color.red, color.green, color.blue }),
+        .gray => if (stroke) try e.print("{} G\n", .{color.gray}) else try e.print("{} g\n", .{color.gray}),
+        .cmyk => if (stroke) try e.print("{} {} {} {} K\n", .{ color.cyan, color.magenta, color.yellow, color.key }) else try e.print("{} {} {} {} k\n", .{ color.cyan, color.magenta, color.yellow, color.key }),
+    }
+}
+
+/// `matrix` for shapes (not text), through an Emitter.
+pub fn emitMatrix(e: Emitter, x: f64, y: f64, rotation: f64, x_skew: f64, y_skew: f64) !void {
+    try finite(&.{ x, y, rotation, x_skew, y_skew });
+    const cosine = @cos(rotation);
+    const sine = @sin(rotation);
+    const tangent_x = @tan(x_skew);
+    const tangent_y = @tan(y_skew);
+    try finite(&.{ tangent_x, tangent_y });
+    try e.print("1 0 0 1 {} {} cm\n{} {} {} {} 0 0 cm\n1 {} {} 1 0 0 cm\n", .{ x, y, cosine, sine, -sine, cosine, tangent_x, tangent_y });
+}
+
+/// `dash` through an Emitter.
+pub fn emitDash(e: Emitter, values: []const f64, phase: f64, cap: ?u32) !void {
+    try finite(values);
+    try finite(&.{phase});
+    if ((cap != null and cap.? > 2) or phase < 0) return error.InvalidLineStyle;
+    var total: f64 = 0;
+    for (values) |value| {
+        if (value < 0) return error.InvalidDashPattern;
+        total += value;
+    }
+    if (values.len > 0 and (total == 0 or !std.math.isFinite(total))) return error.InvalidDashPattern;
+    if (cap) |value| if (value != 0) {
+        try e.print("{} J\n", .{value});
+    };
+    try e.raw("[");
+    for (values) |value| try e.print("{} ", .{value});
+    try e.print("] {} d\n", .{phase});
+}
+
 pub fn validateColor(color: Color) !void {
     try color.validate();
 }

@@ -7,38 +7,216 @@ const std = @import("std");
 const powers = [_]f64{ 1, 1e1, 1e2, 1e3, 1e4, 1e5, 1e6, 1e7, 1e8, 1e9 };
 const limit: f64 = 9007199254740992; // 2^53
 
+/// Longest text `format` can produce.
+pub const max_length = std.fmt.float.bufferSize(.decimal, f64);
+
 pub fn write(writer: *std.Io.Writer, value: f64) std.Io.Writer.Error!void {
-    if (value == 0 and !std.math.signbit(value)) return writer.writeByte('0');
-    if (!(@abs(value) < 1e15) or value == 0) return writer.print("{d}", .{value});
-    inline for (powers, 0..) |power, decimals| {
-        const scaled = @round(value * power);
-        if (@abs(scaled) < limit and scaled / power == value) return writeScaled(writer, scaled, decimals);
-    }
-    return writer.print("{d}", .{value});
+    var buffer: [max_length]u8 = undefined;
+    return writer.writeAll(buffer[0..format(&buffer, value)]);
 }
 
-fn writeScaled(writer: *std.Io.Writer, scaled: f64, comptime decimals: usize) std.Io.Writer.Error!void {
-    var digits: [24]u8 = undefined;
+/// Writes `value` as `{d}` would into `buffer`; returns the length.
+pub fn format(buffer: *[max_length]u8, value: f64) usize {
+    if (value == 0 and !std.math.signbit(value)) {
+        buffer[0] = '0';
+        return 1;
+    }
+    if (value == 0) {
+        @memcpy(buffer[0..2], "-0");
+        return 2;
+    }
+    if (!(@abs(value) < 1e15)) return (std.fmt.bufPrint(buffer, "{d}", .{value}) catch unreachable).len;
+    // Few decimals: exact by scaling. Otherwise the shortest round-trip
+    // digits, laid out as `{d}` lays them out.
+    inline for (powers[0..5], 0..) |power, decimals| {
+        const scaled = @round(value * power);
+        if (@abs(scaled) < limit and scaled / power == value) return formatScaled(buffer, scaled, decimals);
+    }
+    return formatShortest(buffer, value);
+}
+
+fn formatShortest(buffer: *[max_length]u8, value: f64) usize {
+    const float = std.fmt.float;
+    const decimal = float.binaryToDecimal(u64, @bitCast(value), std.math.floatMantissaBits(f64), std.math.floatExponentBits(f64), false, &float.Backend64_TablesFull);
+    var digits: [20]u8 = undefined;
+    const significant = digits[digitsBefore(&digits, digits.len, decimal.mantissa)..];
+    var index: usize = 0;
+    if (decimal.sign) {
+        buffer[0] = '-';
+        index = 1;
+    }
+    const point = decimal.exponent + @as(i32, @intCast(significant.len));
+    if (decimal.exponent >= 0) {
+        @memcpy(buffer[index..][0..significant.len], significant);
+        index += significant.len;
+        const zeros: usize = @intCast(decimal.exponent);
+        @memset(buffer[index..][0..zeros], '0');
+        return index + zeros;
+    }
+    if (point <= 0) {
+        const zeros: usize = @intCast(-point);
+        @memcpy(buffer[index..][0..2], "0.");
+        index += 2;
+        @memset(buffer[index..][0..zeros], '0');
+        index += zeros;
+        @memcpy(buffer[index..][0..significant.len], significant);
+        return index + significant.len;
+    }
+    const whole: usize = @intCast(point);
+    @memcpy(buffer[index..][0..whole], significant[0..whole]);
+    index += whole;
+    buffer[index] = '.';
+    index += 1;
+    const fraction = significant[whole..];
+    @memcpy(buffer[index..][0..fraction.len], fraction);
+    return index + fraction.len;
+}
+
+const pairs: *const [200]u8 = block: {
+    var table: [200]u8 = undefined;
+    for (0..100) |value| {
+        table[value * 2] = '0' + value / 10;
+        table[value * 2 + 1] = '0' + value % 10;
+    }
+    const result = table;
+    break :block &result;
+};
+
+/// Writes the decimal digits of `value` right-aligned ending before `end`;
+/// returns where they start.
+inline fn digitsBefore(digits: []u8, end: usize, value: u64) usize {
+    var at = end;
+    var rest = value;
+    while (rest >= 100) {
+        at -= 2;
+        digits[at..][0..2].* = pairs[@intCast((rest % 100) * 2)..][0..2].*;
+        rest /= 100;
+    }
+    if (rest >= 10) {
+        at -= 2;
+        digits[at..][0..2].* = pairs[@intCast(rest * 2)..][0..2].*;
+    } else {
+        at -= 1;
+        digits[at] = '0' + @as(u8, @intCast(rest));
+    }
+    return at;
+}
+
+fn formatScaled(buffer: *[max_length]u8, scaled: f64, comptime decimals: usize) usize {
+    // Digits are written right-aligned ending at 32, then copied with a
+    // fixed-size move (the buffer always has room for 32 bytes).
+    var digits: [64]u8 = undefined;
     var magnitude: u64 = @intFromFloat(@abs(scaled));
-    var at: usize = digits.len;
-    var count: usize = 0;
-    while (true) {
-        if (decimals > 0 and count == decimals) {
+    var at: usize = 32;
+    if (decimals > 0) {
+        const divisor: u64 = comptime std.math.pow(u64, 10, decimals);
+        var fraction = magnitude % divisor;
+        magnitude /= divisor;
+        comptime var remaining = decimals;
+        inline while (remaining >= 2) : (remaining -= 2) {
+            at -= 2;
+            digits[at..][0..2].* = pairs[@intCast((fraction % 100) * 2)..][0..2].*;
+            fraction /= 100;
+        }
+        if (remaining == 1) {
             at -= 1;
-            digits[at] = '.';
+            digits[at] = '0' + @as(u8, @intCast(fraction));
         }
         at -= 1;
-        digits[at] = '0' + @as(u8, @intCast(magnitude % 10));
-        magnitude /= 10;
-        count += 1;
-        if (magnitude == 0 and count > decimals) break;
+        digits[at] = '.';
     }
+    at = digitsBefore(&digits, at, magnitude);
     if (scaled < 0) {
         at -= 1;
         digits[at] = '-';
     }
-    try writer.writeAll(digits[at..]);
+    buffer[0..32].* = digits[at..][0..32].*;
+    return 32 - at;
 }
+
+fn formatInteger(buffer: *[20]u8, value: u64) usize {
+    var digits: [20]u8 = undefined;
+    var at: usize = digits.len;
+    var rest = value;
+    while (true) {
+        at -= 1;
+        digits[at] = '0' + @as(u8, @intCast(rest % 10));
+        rest /= 10;
+        if (rest == 0) break;
+    }
+    const length = digits.len - at;
+    @memcpy(buffer[0..length], digits[at..]);
+    return length;
+}
+
+/// Appends PDF content text to a byte list without the formatting machinery
+/// of `std.Io.Writer`: `print` takes `{}` placeholders for f64 numbers
+/// (written as `{d}` would), strings and integers.
+pub const Emitter = struct {
+    list: *std.ArrayList(u8),
+    allocator: std.mem.Allocator,
+
+    pub fn raw(self: Emitter, bytes: []const u8) !void {
+        try self.list.appendSlice(self.allocator, bytes);
+    }
+
+    pub fn number(self: Emitter, value: f64) !void {
+        try self.list.ensureUnusedCapacity(self.allocator, max_length);
+        const unused = self.list.unusedCapacitySlice();
+        self.list.items.len += format(unused[0..max_length], value);
+    }
+
+    pub fn integer(self: Emitter, value: u64) !void {
+        var digits: [20]u8 = undefined;
+        try self.raw(digits[0..formatInteger(&digits, value)]);
+    }
+
+    pub fn print(self: Emitter, comptime text: []const u8, args: anytype) !void {
+        const info = @typeInfo(@TypeOf(args)).@"struct";
+        // One capacity check for the whole line when only numbers and
+        // integers are written.
+        comptime var bounded = true;
+        inline for (info.field_types) |field_type| switch (@typeInfo(field_type)) {
+            .float, .comptime_float, .int, .comptime_int => {},
+            else => bounded = false,
+        };
+        if (bounded) {
+            try self.list.ensureUnusedCapacity(self.allocator, text.len + info.field_types.len * max_length);
+            const out = self.list.unusedCapacitySlice();
+            var used: usize = 0;
+            comptime var pending: []const u8 = text;
+            inline for (info.field_names, info.field_types) |name, field_type| {
+                const at = comptime std.mem.indexOf(u8, pending, "{}") orelse @compileError("too many arguments");
+                @memcpy(out[used..][0..at], pending[0..at]);
+                used += at;
+                const value = @field(args, name);
+                switch (@typeInfo(field_type)) {
+                    .float, .comptime_float => used += format(out[used..][0..max_length], value),
+                    else => used += formatInteger(out[used..][0..20], value),
+                }
+                pending = pending[at + 2 ..];
+            }
+            comptime if (std.mem.indexOf(u8, pending, "{}") != null) @compileError("too few arguments");
+            @memcpy(out[used..][0..pending.len], pending);
+            self.list.items.len += used + pending.len;
+            return;
+        }
+        comptime var rest: []const u8 = text;
+        inline for (info.field_names, info.field_types) |name, field_type| {
+            const at = comptime std.mem.indexOf(u8, rest, "{}") orelse @compileError("too many arguments");
+            if (at > 0) try self.raw(rest[0..at]);
+            const value = @field(args, name);
+            switch (@typeInfo(field_type)) {
+                .float, .comptime_float => try self.number(value),
+                .int, .comptime_int => try self.integer(value),
+                else => try self.raw(value),
+            }
+            rest = rest[at + 2 ..];
+        }
+        comptime if (std.mem.indexOf(u8, rest, "{}") != null) @compileError("too few arguments");
+        if (rest.len > 0) try self.raw(rest);
+    }
+};
 
 /// `{f}` wrapper: `writer.print("{f} w", .{number(width)})`.
 pub const Number = struct {

@@ -1693,8 +1693,9 @@ pub const Document = struct {
         try state.validate();
         const layout = try standard_fonts.layout(self.allocator, standard, text, options.size, options.max_width, options.word_breaks);
         defer layout.deinit(self.allocator);
-        var output: Writer.Allocating = .init(self.allocator);
-        defer output.deinit();
+        var drawing = self.startDrawing(page);
+        defer drawing.end();
+        const output = &drawing.output;
         const writer = &output.writer;
         try beginDrawing(writer, page, state);
         try graphics.writeColor(options.color, writer, false);
@@ -1708,7 +1709,7 @@ pub const Document = struct {
             try writer.writeAll(" Tj\n");
         }
         try writer.writeAll("ET\nQ\n");
-        try self.commitDrawing(page, state, output.written());
+        try drawing.commit(self, state);
     }
 
     pub fn embedCustomFont(self: *Document, data: []const u8, info: custom_fonts.Info, glyphs: []const custom_fonts.Glyph) !u32 {
@@ -1757,8 +1758,9 @@ pub const Document = struct {
         const page = try self.findPage(id);
         try self.validateTextOptions(id, options);
         const state = graphics.State{ .fill = options.opacity, .blend = options.blend_mode };
-        var output: Writer.Allocating = .init(self.allocator);
-        defer output.deinit();
+        var drawing = self.startDrawing(page);
+        defer drawing.end();
+        const output = &drawing.output;
         const writer = &output.writer;
         try beginDrawing(writer, page, state);
         try graphics.writeColor(options.color, writer, false);
@@ -1774,7 +1776,7 @@ pub const Document = struct {
             try writer.writeAll("> Tj\n");
         }
         try writer.writeAll("ET\nQ\n");
-        try self.commitDrawing(page, state, output.written());
+        try drawing.commit(self, state);
     }
 
     pub fn validateTextOptions(self: *Document, id: u32, options: TextOptions) !void {
@@ -1797,8 +1799,9 @@ pub const Document = struct {
         try validNumbers(&.{ options.border_width, scale });
         if (options.border_width < 0) return error.InvalidBorderWidth;
         const state = graphics.State{ .fill = options.opacity, .stroke = options.border_opacity, .blend = options.blend_mode };
-        var output: Writer.Allocating = .init(self.allocator);
-        defer output.deinit();
+        var drawing = self.startDrawing(page);
+        defer drawing.end();
+        const output = &drawing.output;
         const writer = &output.writer;
         try beginDrawing(writer, page, state);
         try graphics.matrix(writer, options.x, options.y, options.rotate, 0, 0, false);
@@ -1811,27 +1814,41 @@ pub const Document = struct {
         try graphics.dash(writer, options.border_dash_array, options.border_dash_phase, options.border_line_cap);
         try svg.write(writer, path);
         try writer.print("{s}\nQ\n", .{if (options.color != null and stroke) "B" else if (options.color != null) "f" else if (stroke) "S" else "n"});
-        try self.commitDrawing(page, state, output.written());
+        try drawing.commit(self, state);
+    }
+
+    /// Starts a drawing written straight onto a page's content through an
+    /// Emitter; `endEmit` keeps it, an error before then drops it.
+    fn emitter(self: *Document, page: *Page) graphics.Emitter {
+        return .{ .list = &page.contents, .allocator = self.allocator };
+    }
+
+    fn emitBegin(e: graphics.Emitter, page: *const Page, state: graphics.State) !void {
+        try state.validate();
+        try e.raw("q\n");
+        if (!state.empty()) try e.print("/{}{} gs\n", .{ page.state_prefix, stateIndex(page, state) });
+    }
+
+    fn endEmit(self: *Document, page: *Page, state: graphics.State) !void {
+        if (!state.empty() and stateIndex(page, state) == page.states.items.len) try page.states.append(self.allocator, state);
     }
 
     fn drawShape(self: *Document, id: u32, options: RectangleOptions, ellipse: bool) !void {
         const page = try self.findPage(id);
         try validNumbers(&.{ options.x, options.y, options.width, options.height, options.border_width });
         if (options.border_width < 0) return error.InvalidBorderWidth;
-        var output: Writer.Allocating = .init(self.allocator);
-        defer output.deinit();
-        const writer = &output.writer;
+        const mark = page.contents.items.len;
+        errdefer page.contents.shrinkRetainingCapacity(mark);
+        const e = self.emitter(page);
         const state = graphics.State{ .fill = options.opacity, .stroke = options.border_opacity, .blend = options.blend_mode };
-        try beginDrawing(writer, page, state);
+        try emitBegin(e, page, state);
         const fill = options.color orelse if (options.border_color == null) Color{} else null;
-        if (fill) |color| {
-            try graphics.writeColor(color, writer, false);
-        }
+        if (fill) |color| try graphics.emitColor(color, e, false);
         const stroke = options.border_color != null or (fill != null and options.border_width > 0);
-        if (stroke) try graphics.writeColor(options.border_color orelse Color{}, writer, true);
-        try writer.print("{f} w\n", .{N(options.border_width)});
-        try graphics.dash(writer, options.border_dash_array, options.border_dash_phase, options.border_line_cap);
-        try graphics.matrix(writer, options.x, options.y, options.rotate, options.x_skew, options.y_skew, false);
+        if (stroke) try graphics.emitColor(options.border_color orelse Color{}, e, true);
+        try e.print("{} w\n", .{options.border_width});
+        try graphics.emitDash(e, options.border_dash_array, options.border_dash_phase, options.border_line_cap);
+        try graphics.emitMatrix(e, options.x, options.y, options.rotate, options.x_skew, options.y_skew);
         if (ellipse) {
             const horizontal = options.width;
             const vertical = options.height;
@@ -1839,19 +1856,17 @@ pub const Document = struct {
             const control_x = horizontal * factor;
             const control_y = vertical * factor;
             try validNumbers(&.{ control_x, control_y });
-            try writer.print("{f} 0 m\n{f} {f} {f} {f} 0 {f} c\n{f} {f} {f} {f} {f} 0 c\n{f} {f} {f} {f} 0 {f} c\n{f} {f} {f} {f} {f} 0 c\nh\n", .{
-                N(-horizontal), N(-horizontal), N(-control_y), N(-control_x), N(-vertical),  N(-vertical),
-                N(control_x),   N(-vertical),   N(horizontal), N(-control_y), N(horizontal), N(horizontal),
-                N(control_y),   N(control_x),   N(vertical),   N(vertical),   N(-control_x), N(vertical),
-                N(-horizontal), N(control_y),   N(-horizontal),
+            try e.print("{} 0 m\n{} {} {} {} 0 {} c\n{} {} {} {} {} 0 c\n{} {} {} {} 0 {} c\n{} {} {} {} {} 0 c\nh\n", .{
+                -horizontal, -horizontal, -control_y, -control_x, -vertical,  -vertical,
+                control_x,   -vertical,   horizontal, -control_y, horizontal, horizontal,
+                control_y,   control_x,   vertical,   vertical,   -control_x, vertical,
+                -horizontal, control_y,   -horizontal,
             });
         } else {
-            try writer.print("0 0 m\n0 {f} l\n{f} {f} l\n{f} 0 l\nh\n", .{ N(options.height), N(options.width), N(options.height), N(options.width) });
+            try e.print("0 0 m\n0 {} l\n{} {} l\n{} 0 l\nh\n", .{ options.height, options.width, options.height, options.width });
         }
-        try writer.print("{s}\nQ\n", .{
-            if (fill != null and stroke) "B" else if (stroke) "S" else if (fill != null) "f" else "n",
-        });
-        try self.commitDrawing(page, state, output.written());
+        try e.raw(if (fill != null and stroke) "B\nQ\n" else if (stroke) "S\nQ\n" else if (fill != null) "f\nQ\n" else "n\nQ\n");
+        try self.endEmit(page, state);
     }
 
     pub fn drawLine(self: *Document, id: u32, options: LineOptions) !void {
@@ -1859,20 +1874,15 @@ pub const Document = struct {
         try validNumbers(&.{ options.start.x, options.start.y, options.end.x, options.end.y, options.thickness });
         if (options.thickness < 0) return error.InvalidLineWidth;
         try graphics.validateColor(options.color);
-        var output: Writer.Allocating = .init(self.allocator);
-        defer output.deinit();
+        const mark = page.contents.items.len;
+        errdefer page.contents.shrinkRetainingCapacity(mark);
+        const e = self.emitter(page);
         const state = graphics.State{ .stroke = options.opacity, .blend = options.blend_mode };
-        try beginDrawing(&output.writer, page, state);
-        try graphics.writeColor(options.color, &output.writer, true);
-        try graphics.dash(&output.writer, options.dash_array, options.dash_phase, options.line_cap);
-        try output.writer.print("{f} w\n{f} {f} m\n{f} {f} l\nS\nQ\n", .{
-            N(options.thickness),
-            N(options.start.x),
-            N(options.start.y),
-            N(options.end.x),
-            N(options.end.y),
-        });
-        try self.commitDrawing(page, state, output.written());
+        try emitBegin(e, page, state);
+        try graphics.emitColor(options.color, e, true);
+        try graphics.emitDash(e, options.dash_array, options.dash_phase, options.line_cap);
+        try e.print("{} w\n{} {} m\n{} {} l\nS\nQ\n", .{ options.thickness, options.start.x, options.start.y, options.end.x, options.end.y });
+        try self.endEmit(page, state);
     }
 
     pub fn pushOperators(self: *Document, id: u32, bytes: []const u8) !void {
@@ -1925,8 +1935,9 @@ pub const Document = struct {
 
     fn drawXObject(self: *Document, page: *Page, slot: usize, form: bool, width: f64, height: f64, state: graphics.State, options: ImageOptions) !void {
         try validNumbers(&.{ width, height, options.x_skew, options.y_skew });
-        var output: Writer.Allocating = .init(self.allocator);
-        defer output.deinit();
+        var drawing = self.startDrawing(page);
+        defer drawing.end();
+        const output = &drawing.output;
         const writer = &output.writer;
         try beginDrawing(writer, page, state);
         try graphics.matrix(writer, options.x, options.y, options.rotate, 0, 0, false);
@@ -1935,7 +1946,7 @@ pub const Document = struct {
         const vertical_skew = @tan(options.y_skew);
         try validNumbers(&.{ horizontal_skew, vertical_skew });
         try writer.print("1 {f} {f} 1 0 0 cm\n/{s}{s}{d} Do\nQ\n", .{ N(horizontal_skew), N(vertical_skew), page.image_prefix, if (form) "P" else "", slot });
-        try self.commitDrawing(page, state, output.written());
+        try drawing.commit(self, state);
     }
 
     fn imageObject(allocator: Allocator, image: *const image_codec.Image, mask: bool) !parser.Object {
@@ -1962,12 +1973,29 @@ pub const Document = struct {
         if (!state.empty()) try writer.print("/{s}{d} gs\n", .{ page.state_prefix, stateIndex(page, state) });
     }
 
-    fn commitDrawing(self: *Document, page: *Page, state: graphics.State, bytes: []const u8) !void {
-        const add_state = !state.empty() and stateIndex(page, state) == page.states.items.len;
-        if (add_state) try page.states.ensureUnusedCapacity(self.allocator, 1);
-        try page.contents.ensureUnusedCapacity(self.allocator, bytes.len);
-        if (add_state) page.states.appendAssumeCapacity(state);
-        page.contents.appendSliceAssumeCapacity(bytes);
+    /// Writes a drawing straight onto the end of a page's content; dropped
+    /// again unless committed.
+    const Drawing = struct {
+        output: Writer.Allocating,
+        page: *Page,
+        mark: usize,
+        committed: bool = false,
+
+        fn end(self: *Drawing) void {
+            var list = self.output.toArrayList();
+            if (!self.committed) list.shrinkRetainingCapacity(self.mark);
+            self.page.contents = list;
+        }
+
+        fn commit(self: *Drawing, document: *Document, state: graphics.State) !void {
+            if (!state.empty() and stateIndex(self.page, state) == self.page.states.items.len) try self.page.states.append(document.allocator, state);
+            self.committed = true;
+        }
+    };
+
+    fn startDrawing(self: *Document, page: *Page) Drawing {
+        const mark = page.contents.items.len;
+        return .{ .output = .fromArrayList(self.allocator, &page.contents), .page = page, .mark = mark };
     }
 
     pub fn save(self: *const Document, allocator: Allocator) ![]u8 {

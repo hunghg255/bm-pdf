@@ -43,3 +43,70 @@ test "huge buffers are writable and released" {
     @memset(buffer.bytes, 7);
     try std.testing.expectEqual(@as(u8, 7), buffer.bytes[buffer.bytes.len - 1]);
 }
+
+/// Blocks of at least this many bytes come from huge-page mappings in
+/// `allocator`.
+pub const large = 1024 * 1024;
+
+/// The general-purpose C allocator, except that large blocks (saved PDFs)
+/// are separate mappings backed by huge pages: filling them takes a few
+/// faults instead of one per 4 KiB, and freeing returns them at once.
+pub const allocator: std.mem.Allocator = if (supported) .{ .ptr = undefined, .vtable = &vtable } else backing;
+
+const backing = if (builtin.link_libc) std.heap.c_allocator else std.heap.smp_allocator;
+const vtable: std.mem.Allocator.VTable = .{ .alloc = allocLarge, .resize = resizeLarge, .remap = remapLarge, .free = freeLarge };
+
+/// Stored right before a large block.
+const Header = struct { mapping: [*]align(std.heap.page_size_min) u8, total: usize, capacity: usize };
+
+fn header(memory: [*]u8) *Header {
+    return @ptrFromInt(@intFromPtr(memory) - @sizeOf(Header));
+}
+
+fn allocLarge(_: *anyopaque, length: usize, alignment: std.mem.Alignment, return_address: usize) ?[*]u8 {
+    if (length < large or alignment.toByteUnits() > std.heap.page_size_min) return backing.rawAlloc(length, alignment, return_address);
+    const rounded = std.mem.alignForward(usize, length, huge_page);
+    const total = std.math.add(usize, rounded, huge_page + std.heap.page_size_min) catch return null;
+    const mapping = std.posix.mmap(null, total, .{ .READ = true, .WRITE = true }, .{ .TYPE = .PRIVATE, .ANONYMOUS = true }, -1, 0) catch return null;
+    const start = std.mem.alignForward(usize, @intFromPtr(mapping.ptr) + std.heap.page_size_min, huge_page);
+    const capacity = @intFromPtr(mapping.ptr) + total - start;
+    const block: [*]align(std.heap.page_size_min) u8 = @ptrFromInt(start);
+    std.posix.madvise(block, std.mem.alignBackward(usize, capacity, huge_page), std.posix.MADV.HUGEPAGE) catch {};
+    header(block).* = .{ .mapping = mapping.ptr, .total = total, .capacity = capacity };
+    return block;
+}
+
+fn resizeLarge(_: *anyopaque, memory: []u8, alignment: std.mem.Alignment, new_length: usize, return_address: usize) bool {
+    if (memory.len >= large and alignment.toByteUnits() <= std.heap.page_size_min) return new_length >= large and new_length <= header(memory.ptr).capacity;
+    if (new_length >= large) return false;
+    return backing.rawResize(memory, alignment, new_length, return_address);
+}
+
+fn remapLarge(context: *anyopaque, memory: []u8, alignment: std.mem.Alignment, new_length: usize, return_address: usize) ?[*]u8 {
+    if (memory.len >= large or new_length >= large) return if (resizeLarge(context, memory, alignment, new_length, return_address)) memory.ptr else null;
+    return backing.rawRemap(memory, alignment, new_length, return_address);
+}
+
+fn freeLarge(_: *anyopaque, memory: []u8, alignment: std.mem.Alignment, return_address: usize) void {
+    if (memory.len >= large and alignment.toByteUnits() <= std.heap.page_size_min) {
+        const info = header(memory.ptr).*;
+        std.posix.munmap(info.mapping[0..info.total]);
+    } else backing.rawFree(memory, alignment, return_address);
+}
+
+test "the large-block allocator grows, shrinks and frees across the threshold" {
+    const a = allocator;
+    var list: std.ArrayList(u8) = .empty;
+    defer list.deinit(a);
+    for (0..3 * large) |index| try list.append(a, @truncate(index));
+    try std.testing.expectEqual(@as(u8, @truncate(3 * large - 1)), list.items[3 * large - 1]);
+    const owned = try list.toOwnedSlice(a);
+    defer a.free(owned);
+    const small = try a.alloc(u8, 100);
+    a.free(small);
+    const exact = try a.alloc(u8, large);
+    @memset(exact, 1);
+    try std.testing.expect(!a.resize(exact, large - 1));
+    try std.testing.expect(a.resize(exact, large + 4096));
+    a.free(exact.ptr[0 .. large + 4096]);
+}
