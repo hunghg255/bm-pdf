@@ -167,7 +167,7 @@ fn work() void {
             } else |_| job.state.store(failed, .release);
         }
         sleeping.store(true, .seq_cst);
-        _ = std.os.linux.futex_3arg(&wake.raw, .{ .cmd = .WAIT, .private = true }, seen);
+        _ = std.os.linux.futex_4arg(&wake.raw, .{ .cmd = .WAIT, .private = true }, seen, null);
         sleeping.store(false, .seq_cst);
     }
 }

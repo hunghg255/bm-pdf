@@ -238,7 +238,7 @@ fn work() void {
         // Announced before the futex checks `wake`, so a signal after this
         // store either changes `wake` first (no sleep) or sees the flag.
         sleeping.store(true, .seq_cst);
-        _ = std.os.linux.futex_3arg(&wake.raw, .{ .cmd = .WAIT, .private = true }, seen);
+        _ = std.os.linux.futex_4arg(&wake.raw, .{ .cmd = .WAIT, .private = true }, seen, null);
         sleeping.store(false, .seq_cst);
     }
 }
