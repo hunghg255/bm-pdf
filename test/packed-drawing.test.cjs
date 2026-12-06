@@ -5,7 +5,7 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const nativeState = require('../native-state');
-const { PDFDocument, rgb, grayscale, cmyk, degrees, BlendMode, LineCapStyle } = require('..');
+const { PDFDocument, StandardFonts, rgb, grayscale, cmyk, degrees, radians, BlendMode, LineCapStyle } = require('..');
 
 const cases = [
   ['drawRectangle', { x: 10, y: 20, width: 30.5, height: 40, color: rgb(0.1, 0.2, 0.3) }],
@@ -39,6 +39,57 @@ test('packed shape options draw exactly what the object path draws', async () =>
     const packed = await draw(method, options, true);
     const object = await draw(method, options, false);
     assert.equal(packed.replace(/\/(CreationDate|ModDate) \([^)]*\)/g, ''), object.replace(/\/(CreationDate|ModDate) \([^)]*\)/g, ''), `${method} ${JSON.stringify(options)}`);
+  }
+});
+
+const lorem = 'Lorem ipsum dolor sit amet, consectetur-adipiscing elit.\nSed do eiusmod tempor. ';
+const textCases = [
+  [lorem, {}],
+  [lorem.repeat(4), { x: 40, y: 750, size: 10, maxWidth: 220, lineHeight: 13, font: 'Helvetica' }],
+  [lorem.repeat(2), { x: 1.5, y: 2, size: 9, maxWidth: 100, wordBreaks: ['-', ' '], color: cmyk(0.1, 0.2, 0.3, 0.4), opacity: 0.4, blendMode: BlendMode.Darken, rotate: degrees(15), xSkew: radians(0.1), ySkew: degrees(-3), font: 'Courier-Bold' }],
+  [lorem, { color: grayscale(0.3), maxWidth: 60, wordBreaks: [] }],
+  ['caf\u00e9 \u20ac', { size: 14, font: 'Times-Roman', color: rgb(0, 0.5, 1) }],
+];
+
+async function drawText(text, options, packedDrawing, defaults) {
+  nativeState.packedDrawing = packedDrawing;
+  try {
+    const document = await PDFDocument.create();
+    const page = document.addPage([300, 800]);
+    page.moveTo(7, 9);
+    if (defaults) { page.setFontSize(11); page.setLineHeight(15); page.setFontColor(rgb(0.2, 0.3, 0.4)); document.defaultWordBreaks = ['e']; }
+    const resolved = { ...options };
+    if (options.font) resolved.font = await document.embedFont(options.font);
+    page.drawText(text, resolved);
+    page.drawText(text, resolved);
+    return Buffer.from(await document.save({ useObjectStreams: false })).toString('latin1').replace(/\/(CreationDate|ModDate) \([^)]*\)/g, '');
+  } finally {
+    delete nativeState.packedDrawing;
+  }
+}
+
+test('packed text options draw exactly what the object path draws', async () => {
+  for (const [text, options] of textCases) {
+    for (const defaults of [false, true]) {
+      assert.equal(await drawText(text, options, true, defaults), await drawText(text, options, false, defaults), `${JSON.stringify(options)} ${defaults}`);
+    }
+  }
+});
+
+test('invalid text options raise the same errors on the packed path', async () => {
+  for (const options of [{ x: 'a' }, { size: Infinity }, { maxWidth: NaN }, { opacity: 2 }, { color: { type: 'RGB', red: 2, green: 0, blue: 0 } }, { blendMode: 'Nope' }, { wordBreaks: ['\n'] }, { wordBreaks: 'x' }, { rotate: 5 }, { maxWidth: null }]) {
+    const messages = [];
+    for (const packedDrawing of [true, false]) {
+      nativeState.packedDrawing = packedDrawing;
+      try {
+        const document = await PDFDocument.create();
+        const page = document.addPage();
+        try { page.drawText('abc def', options); messages.push('ok'); } catch (error) { messages.push(`${error.constructor.name}: ${error.message}`); }
+      } finally {
+        delete nativeState.packedDrawing;
+      }
+    }
+    assert.equal(messages[0], messages[1], JSON.stringify(options));
   }
 });
 

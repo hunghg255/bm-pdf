@@ -112,6 +112,29 @@ fn packedBlend(value: f64) !?@import("graphics.zig").Blend {
     return @fromBackingInt(@intCast(@as(u8, @intFromFloat(value))));
 }
 
+const packed_text_length = 18;
+
+/// `[x, y, size, font, color (5), line height, rotate, x skew, y skew,
+/// has opacity, opacity, blend, has max width, max width]`; null breaks
+/// mean the default (a space).
+fn packedText(v: *const [packed_text_length]f64, breaks: ?[]const []const u8) !pdf.TextOptions {
+    return .{
+        .x = v[0],
+        .y = v[1],
+        .size = v[2],
+        .font = packedInt(v[3]),
+        .color = packedColor(v[4..9]) orelse .{},
+        .line_height = v[9],
+        .rotate = v[10],
+        .x_skew = v[11],
+        .y_skew = v[12],
+        .opacity = if (v[13] != 0) v[14] else null,
+        .blend_mode = try packedBlend(v[15]),
+        .max_width = if (v[16] != 0) v[17] else null,
+        .word_breaks = breaks orelse &.{" "},
+    };
+}
+
 pub const FileOptions = struct {
     mime_type: ?napi.Buffer = null,
     description: ?[]const u8 = null,
@@ -481,6 +504,19 @@ pub const NativeDocument = struct {
 
     pub fn drawText(self: *NativeDocument, id: u32, text: []const u8, options: pdf.TextOptions) !void {
         try self._document.drawText(id, text, options);
+    }
+
+    /// `drawText` with its numbers packed (see packedText): reading an
+    /// options object costs a property lookup per field.
+    pub fn drawTextPacked(self: *NativeDocument, id: u32, text: []const u8, values: napi.TypedArray(f64), breaks: ?[]const []const u8) !void {
+        if (values.data.len < packed_text_length) return error.InvalidPackedOptions;
+        try self._document.drawText(id, text, try packedText(values.data[0..packed_text_length], breaks));
+    }
+
+    /// wasm: `drawTextPacked` reading the scratch area.
+    pub fn drawTextPackedScratch(self: *NativeDocument, id: u32, text: []const u8, breaks: ?[]const []const u8) !void {
+        if (!is_wasm) return error.InvalidPackedOptions;
+        try self._document.drawText(id, text, try packedText(packed_scratch[0..packed_text_length], breaks));
     }
 
     pub fn embedCustomFont(self: *NativeDocument, data: napi.Buffer, info: pdf.custom_fonts.Info, glyphs: []const pdf.custom_fonts.Glyph) !u32 {

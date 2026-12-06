@@ -466,6 +466,8 @@ class PDFPage {
     if (options.lineHeight !== undefined) finite(options.lineHeight, 'Line height');
     const font = options.font ?? this.#font;
     if (font && (!(font instanceof PDFFont) || font.doc !== this.doc)) throw new TypeError('Font belongs to another document');
+    const state = customFontStates.get(font);
+    if (!state && this.#drawTextPacked(text, options, font)) return;
     const nativeOptions = {
       x: options.x ?? this.getX(), y: options.y ?? this.getY(), size: options.size || this.#fontSize,
       font: font?.id ?? 4, color: colorOptions(options.color ?? this.#fontColor),
@@ -474,12 +476,38 @@ class PDFPage {
       rotate: toRadians(options.rotate), xSkew: toRadians(options.xSkew), ySkew: toRadians(options.ySkew),
       opacity: options.opacity, blendMode: options.blendMode,
     };
-    const state = customFontStates.get(font);
     if (state) {
       this.doc._native.validateTextOptions(this.#id, nativeOptions);
       const lines = state.lines(text, nativeOptions.size, options.maxWidth, nativeOptions.wordBreaks).map(line => state.encode(line));
       this.doc._native.drawGlyphLines(this.#id, lines, nativeOptions);
     } else this.doc._native.drawText(this.#id, text, nativeOptions);
+  }
+  // drawText for a standard font with its numbers packed (see packedText
+  // in src/lib.zig); false when the object path must handle the options.
+  #drawTextPacked(text, options, font) {
+    if (nativeState.packedDrawing === false) return false;
+    const x = options.x ?? this.getX();
+    const y = options.y ?? this.getY();
+    const size = options.size || this.#fontSize;
+    const lineHeight = options.lineHeight || this.#lineHeight;
+    const { maxWidth, opacity } = options;
+    if (typeof x !== 'number' || typeof y !== 'number' || typeof size !== 'number' || typeof lineHeight !== 'number') return false;
+    if (!isNumberOrUndefined(maxWidth) || !isNumberOrUndefined(opacity)) return false;
+    const wordBreaks = options.wordBreaks ?? this.doc.defaultWordBreaks;
+    if (!Array.isArray(wordBreaks)) return false;
+    for (let index = 0; index < wordBreaks.length; index++) if (typeof wordBreaks[index] !== 'string') return false;
+    flushQueue();
+    refreshPacked();
+    o = 0;
+    if (!packColor(4, options.color ?? this.#fontColor) || !packOptional(13, opacity) || !packBlend(15, options.blendMode)) return false;
+    const rotate = toRadians(options.rotate), xSkew = toRadians(options.xSkew), ySkew = toRadians(options.ySkew);
+    packed[0] = x; packed[1] = y; packed[2] = size; packed[3] = font?.id ?? 4; packed[9] = lineHeight;
+    packed[10] = rotate; packed[11] = xSkew; packed[12] = ySkew;
+    if (maxWidth === undefined) packed[16] = 0; else { packed[16] = 1; packed[17] = maxWidth; }
+    const breaks = wordBreaks.length === 1 && wordBreaks[0] === ' ' ? null : wordBreaks;
+    if (wasmMemory) this.doc._native.drawTextPackedScratch(this.#id, text, breaks);
+    else this.doc._native.drawTextPacked(this.#id, text, packed, breaks);
+    return true;
   }
   // Hot shape calls check option names only on the object path: the packed
   // path reads known names alone (pdf-lib ignores unknown options too).
