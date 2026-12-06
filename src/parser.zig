@@ -18,10 +18,34 @@ pub const Indirect = struct {
 
 const ObjectStream = struct { data: []const u8, ids: []u32, offsets: []usize, first: usize };
 
+/// A multiplicative hash for object numbers, folded so that the low bits
+/// (the table index) depend on every bit of the key: a fraction of wyhash's
+/// cost, and sparse numbers (multiples of a power of two) still spread.
+pub const IdContext = struct {
+    pub fn hash(_: IdContext, key: u32) u64 {
+        const product = @as(u64, key) *% 0x9E3779B97F4A7C15;
+        return product ^ (product >> 29);
+    }
+    pub fn eql(_: IdContext, a: u32, b: u32) bool {
+        return a == b;
+    }
+};
+
+pub fn IdMap(comptime V: type) type {
+    return std.HashMapUnmanaged(u32, V, IdContext, std.hash_map.default_max_load_percentage);
+}
+
+test "object number maps stay fast for sparse numbers" {
+    var map: IdMap(u32) = .empty;
+    defer map.deinit(std.testing.allocator);
+    for (0..20000) |index| try map.put(std.testing.allocator, @intCast(index << 12), @intCast(index));
+    for (0..20000) |index| try std.testing.expectEqual(@as(?u32, @intCast(index)), map.get(@intCast(index << 12)));
+}
+
 pub const Source = struct {
     arena: std.heap.ArenaAllocator,
     data: []const u8 = "",
-    entries: std.AutoHashMapUnmanaged(u32, Indirect) = .empty,
+    entries: IdMap(Indirect) = .empty,
     trailer: Object = .null,
     object_streams: std.AutoHashMapUnmanaged(u32, ObjectStream) = .empty,
     revision: usize = 0,
@@ -844,7 +868,7 @@ test "sortById orders dense and sparse object numbers" {
 
 pub const Snapshot = struct {
     allocator: Allocator,
-    entries: std.AutoHashMapUnmanaged(u32, Entry) = .empty,
+    entries: IdMap(Entry) = .empty,
     removed: std.AutoHashMapUnmanaged(u32, void) = .empty,
     base: ?*Source = null,
     max_id: u32 = 0,

@@ -5,8 +5,11 @@ const Allocator = std.mem.Allocator;
 pub const max_decoded_size = 64 * 1024 * 1024;
 
 pub fn compress(allocator: Allocator, workspace: Allocator, bytes: []const u8) ![]u8 {
+    if (bytes.len <= small.limit) return small.zlib(allocator, bytes);
     return compressLevel(allocator, workspace, bytes, .default);
 }
+
+const small = @import("deflate_small.zig");
 
 /// zlib at the fastest level: for regular data such as cross-reference rows.
 pub fn compressFast(allocator: Allocator, workspace: Allocator, bytes: []const u8) ![]u8 {
@@ -17,9 +20,10 @@ fn compressLevel(allocator: Allocator, workspace: Allocator, bytes: []const u8, 
     var output: std.Io.Writer.Allocating = .init(allocator);
     errdefer output.deinit();
     try output.ensureUnusedCapacity(64);
-    const window = try workspace.alloc(u8, std.compress.flate.max_window_len);
+    // Both are initialized by the compressor: no safety fill.
+    const window = (workspace.rawAlloc(std.compress.flate.max_window_len, .of(u8), @returnAddress()) orelse return error.OutOfMemory)[0..std.compress.flate.max_window_len];
     defer workspace.free(window);
-    const compressor = try workspace.create(std.compress.flate.Compress);
+    const compressor: *std.compress.flate.Compress = @ptrCast(@alignCast(workspace.rawAlloc(@sizeOf(std.compress.flate.Compress), .of(std.compress.flate.Compress), @returnAddress()) orelse return error.OutOfMemory));
     defer workspace.destroy(compressor);
     compressor.* = try .init(&output.writer, window, .zlib, options);
     try compressor.writer.writeAll(bytes);
@@ -306,23 +310,39 @@ pub fn unpredict(allocator: Allocator, data: []const u8, parameters: Object) ![]
     if (predictor < 10 or predictor > 15) return error.UnsupportedPredictor;
     if (data.len % (row_size + 1) != 0) return error.InvalidPredictorData;
     const rows = data.len / (row_size + 1);
-    const output = try allocator.alloc(u8, rows * row_size);
+    // Every byte is written below: no safety fill.
+    const output_size = rows * row_size;
+    const output: []u8 = if (output_size == 0) &.{} else (allocator.rawAlloc(output_size, .of(u8), @returnAddress()) orelse return error.OutOfMemory)[0..output_size];
     for (0..rows) |row| {
         const input = data[row * (row_size + 1) ..][0 .. row_size + 1];
-        if (input[0] > 4) return error.InvalidPredictorData;
-        for (0..row_size) |column| {
-            const left: u8 = if (column >= pixel_size) output[row * row_size + column - pixel_size] else 0;
-            const up: u8 = if (row > 0) output[(row - 1) * row_size + column] else 0;
-            const upper_left: u8 = if (row > 0 and column >= pixel_size) output[(row - 1) * row_size + column - pixel_size] else 0;
-            const correction: u8 = switch (input[0]) {
-                0 => 0,
-                1 => left,
-                2 => up,
-                3 => @intCast((@as(u16, left) + up) / 2),
-                4 => paeth(left, up, upper_left),
-                else => unreachable,
-            };
-            output[row * row_size + column] = input[column + 1] +% correction;
+        const samples = input[1..];
+        const target = output[row * row_size ..][0..row_size];
+        const previous: ?[]const u8 = if (row > 0) output[(row - 1) * row_size ..][0..row_size] else null;
+        const lead = @min(pixel_size, row_size);
+        switch (input[0]) {
+            0 => @memcpy(target, samples),
+            1 => {
+                @memcpy(target[0..lead], samples[0..lead]);
+                for (lead..row_size) |column| target[column] = samples[column] +% target[column - pixel_size];
+            },
+            2 => if (previous) |up| {
+                for (target, samples, up) |*byte, sample, above| byte.* = sample +% above;
+            } else @memcpy(target, samples),
+            3 => {
+                for (0..lead) |column| target[column] = samples[column] +% if (previous) |up| up[column] / 2 else 0;
+                for (lead..row_size) |column| {
+                    const above: u16 = if (previous) |up| up[column] else 0;
+                    target[column] = samples[column] +% @as(u8, @intCast((@as(u16, target[column - pixel_size]) + above) / 2));
+                }
+            },
+            4 => {
+                for (0..lead) |column| target[column] = samples[column] +% if (previous) |up| paeth(0, up[column], 0) else 0;
+                for (lead..row_size) |column| {
+                    const left = target[column - pixel_size];
+                    target[column] = samples[column] +% if (previous) |up| paeth(left, up[column], up[column - pixel_size]) else left;
+                }
+            },
+            else => return error.InvalidPredictorData,
         }
     }
     return output;

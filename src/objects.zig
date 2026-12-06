@@ -225,9 +225,11 @@ pub const Parser = struct {
         }
     }
 
-    pub fn keyword(self: *Parser, word: []const u8) bool {
+    pub fn keyword(self: *Parser, comptime word: []const u8) bool {
         self.skip();
-        if (!std.mem.startsWith(u8, self.data[self.position..], word)) return false;
+        if (self.data.len - self.position < word.len) return false;
+        const text = self.data[self.position..][0..word.len];
+        inline for (word, 0..) |byte, index| if (text[index] != byte) return false;
         const end = self.position + word.len;
         if (end < self.data.len and !delimiter(self.data[end])) return false;
         self.position = end;

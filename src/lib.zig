@@ -60,7 +60,7 @@ fn packedBlend(value: f64) !?@import("graphics.zig").Blend {
     if (value < 0) return null;
     const fields = @typeInfo(@import("graphics.zig").Blend).@"enum".field_names;
     if (value >= fields.len) return error.InvalidPackedOptions;
-    return @enumFromInt(@as(u8, @intFromFloat(value)));
+    return @fromBackingInt(@intCast(@as(u8, @intFromFloat(value))));
 }
 
 pub const FileOptions = struct {
@@ -100,7 +100,6 @@ pub fn decodeAscii85Group(allocator: std.mem.Allocator, input: napi.Buffer) !nap
 pub fn decodeRunLengthBlock(allocator: std.mem.Allocator, header: napi.Buffer, literal: napi.Buffer) !napi.Buffer {
     return .{ .data = try @import("reader_blocks.zig").runLengthBlock(allocator, header.data, literal.data) };
 }
-
 
 pub const FlateReaderTable = struct { codes: napi.Buffer, max_length: u4 };
 

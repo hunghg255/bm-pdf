@@ -8,8 +8,8 @@ const Allocator = std.mem.Allocator;
 
 pub const Error = error{ InvalidFlateStream, DecodedStreamTooLarge, OutOfMemory };
 
-const primary_bits = 10;
-const distance_primary_bits = 8;
+const primary_bits = 9;
+const distance_primary_bits = 7;
 // Entry layout: bits 0..15 symbol (or subtable offset), 16..23 code length
 // (or subtable index bits), bit 24 subtable link, bit 25 valid.
 const valid_flag: u32 = 1 << 25;
@@ -38,36 +38,40 @@ fn Table(comptime first_bits: comptime_int, comptime capacity: comptime_int) typ
                 next[length] = code;
                 code = (code + counts[length]) << 1;
             }
-            // Widest code under each first-level prefix, to size subtables.
-            var widest: [1 << first_bits]u8 = @splat(0);
-            var codes: [320]u16 = undefined;
-            {
+            var longest: usize = 0;
+            for (1..16) |length| if (counts[length] != 0) {
+                longest = length;
+            };
+            // A complete code writes every first-level slot.
+            if (left != 0) @memset(self.entries[0 .. 1 << first_bits], 0);
+            var used: usize = 1 << first_bits;
+            if (longest > first_bits) {
+                // Widest code under each first-level prefix, to size subtables.
+                var widest: [1 << first_bits]u8 = @splat(0);
                 var scratch = next;
-                for (lengths, 0..) |length, symbol| {
+                for (lengths) |length| {
                     if (length == 0) continue;
                     const reversed = reverse(scratch[length], length);
                     scratch[length] += 1;
-                    codes[symbol] = reversed;
                     if (length > first_bits) {
                         const prefix = reversed & ((1 << first_bits) - 1);
                         widest[prefix] = @max(widest[prefix], length);
                     }
                 }
-            }
-            @memset(self.entries[0 .. 1 << first_bits], 0);
-            var used: usize = 1 << first_bits;
-            for (widest, 0..) |width, prefix| {
-                if (width == 0) continue;
-                const bits = width - first_bits;
-                const size = @as(usize, 1) << @intCast(bits);
-                if (used + size > capacity) return error.InvalidFlateStream;
-                @memset(self.entries[used .. used + size], 0);
-                self.entries[prefix] = valid_flag | link_flag | (@as(u32, bits) << 16) | @as(u32, @intCast(used));
-                used += size;
+                for (widest, 0..) |width, prefix| {
+                    if (width == 0) continue;
+                    const bits = width - first_bits;
+                    const size = @as(usize, 1) << @intCast(bits);
+                    if (used + size > capacity) return error.InvalidFlateStream;
+                    @memset(self.entries[used .. used + size], 0);
+                    self.entries[prefix] = valid_flag | link_flag | (@as(u32, bits) << 16) | @as(u32, @intCast(used));
+                    used += size;
+                }
             }
             for (lengths, 0..) |length, symbol| {
                 if (length == 0) continue;
-                const reversed: usize = codes[symbol];
+                const reversed: usize = reverse(next[length], length);
+                next[length] += 1;
                 const entry = valid_flag | (@as(u32, length) << 16) | @as(u32, @intCast(symbol));
                 if (length <= first_bits) {
                     var slot = reversed;
@@ -247,7 +251,7 @@ pub fn zlib(allocator: Allocator, input: []const u8, limit: usize) Error![]u8 {
     try bits.toByte();
     if (input.len - bits.position < 4) return error.InvalidFlateStream;
     const expected = std.mem.readInt(u32, input[bits.position..][0..4], .big);
-    if (std.hash.Adler32.hash(output.items) != expected) return error.InvalidFlateStream;
+    if (adler32(output.items) != expected) return error.InvalidFlateStream;
     return output.toOwnedSlice(allocator);
 }
 
@@ -323,11 +327,19 @@ fn block(allocator: Allocator, output: *std.ArrayList(u8), bits: *Bits, tables: 
         const start = output.items.len;
         if (distance > start) return error.InvalidFlateStream;
         if (length > limit - start) return error.DecodedStreamTooLarge;
-        try output.ensureUnusedCapacity(allocator, length);
+        // Eight spare bytes: matches are copied in whole words.
+        try output.ensureUnusedCapacity(allocator, length + 8);
+        const buffer = output.allocatedSlice();
         output.items.len = start + length;
-        const buffer = output.items;
-        if (distance >= length) {
-            @memcpy(buffer[start..][0..length], buffer[start - distance ..][0..length]);
+        if (distance >= 8) {
+            // Each word is read from bytes already written.
+            var at: usize = 0;
+            while (at < length) : (at += 8) {
+                const word = std.mem.readInt(u64, buffer[start - distance + at ..][0..8], .little);
+                std.mem.writeInt(u64, buffer[start + at ..][0..8], word, .little);
+            }
+        } else if (distance == 1) {
+            @memset(buffer[start..][0..length], buffer[start - 1]);
         } else {
             for (start..start + length) |at| buffer[at] = buffer[at - distance];
         }
@@ -374,4 +386,46 @@ test "inflate rejects bad headers, checksums and codes" {
     try std.testing.expectError(error.InvalidFlateStream, zlib(allocator, &.{ 0x79, 0x9c, 0x03, 0x00 }, 16));
     try std.testing.expectError(error.InvalidFlateStream, zlib(allocator, &.{ 0x78, 0x01, 0x01, 0x03, 0x00, 0xfc, 0xff, 'a', 'b', 'c', 0x02, 0x4d, 0x01, 0x28 }, 16));
     try std.testing.expectError(error.InvalidFlateStream, zlib(allocator, &.{ 0x78, 0x01, 0x07, 0x00 }, 16));
+}
+
+/// Adler-32, sixteen bytes per step.
+fn adler32(data: []const u8) u32 {
+    const modulus = 65521;
+    // The most bytes before the sums must be reduced (zlib's NMAX).
+    const run = 5552 / 16 * 16;
+    const weights: @Vector(16, u32) = .{ 16, 15, 14, 13, 12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1 };
+    var a: u32 = 1;
+    var b: u32 = 0;
+    var rest = data;
+    while (rest.len > 0) {
+        const length = @min(rest.len, run);
+        var index: usize = 0;
+        while (index + 16 <= length) : (index += 16) {
+            const chunk: @Vector(16, u32) = @as(@Vector(16, u8), rest[index..][0..16].*);
+            b += a * 16 + @reduce(.Add, chunk * weights);
+            a += @reduce(.Add, chunk);
+        }
+        for (rest[index..length]) |byte| {
+            a += byte;
+            b += a;
+        }
+        a %= modulus;
+        b %= modulus;
+        rest = rest[length..];
+    }
+    return (b << 16) | a;
+}
+
+test "adler32 matches the standard library at every length" {
+    var data: [20000]u8 = undefined;
+    var state: u32 = 12345;
+    for (&data) |*byte| {
+        state = state *% 1103515245 +% 12345;
+        byte.* = @truncate(state >> 16);
+    }
+    for ([_]usize{ 0, 1, 15, 16, 17, 255, 5551, 5552, 5553, 11104, 20000 }) |length| {
+        try std.testing.expectEqual(std.hash.Adler32.hash(data[0..length]), adler32(data[0..length]));
+    }
+    @memset(&data, 255);
+    try std.testing.expectEqual(std.hash.Adler32.hash(&data), adler32(&data));
 }
