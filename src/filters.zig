@@ -5,6 +5,15 @@ const Allocator = std.mem.Allocator;
 pub const max_decoded_size = 64 * 1024 * 1024;
 
 pub fn compress(allocator: Allocator, workspace: Allocator, bytes: []const u8) ![]u8 {
+    return compressLevel(allocator, workspace, bytes, .default);
+}
+
+/// zlib at the fastest level: for regular data such as cross-reference rows.
+pub fn compressFast(allocator: Allocator, workspace: Allocator, bytes: []const u8) ![]u8 {
+    return compressLevel(allocator, workspace, bytes, .fastest);
+}
+
+fn compressLevel(allocator: Allocator, workspace: Allocator, bytes: []const u8, options: std.compress.flate.Compress.Options) ![]u8 {
     var output: std.Io.Writer.Allocating = .init(allocator);
     errdefer output.deinit();
     try output.ensureUnusedCapacity(64);
@@ -12,7 +21,7 @@ pub fn compress(allocator: Allocator, workspace: Allocator, bytes: []const u8) !
     defer workspace.free(window);
     const compressor = try workspace.create(std.compress.flate.Compress);
     defer workspace.destroy(compressor);
-    compressor.* = try .init(&output.writer, window, .zlib, .default);
+    compressor.* = try .init(&output.writer, window, .zlib, options);
     try compressor.writer.writeAll(bytes);
     try compressor.finish();
     return output.toOwnedSlice();

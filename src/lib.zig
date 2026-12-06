@@ -3,9 +3,28 @@ const napi = @import("napi");
 const pdf = @import("pdf.zig");
 const standard_fonts = @import("standard_fonts.zig");
 
+const is_wasm = @import("builtin").cpu.arch.isWasm();
+
+/// libc's malloc reuses freed large blocks; Zig's page-level allocators map
+/// fresh memory for each large document buffer, paying page faults per load.
+pub const napi_allocator: std.mem.Allocator = if (is_wasm) std.heap.wasm_allocator else std.heap.c_allocator;
+
 /// On WebAssembly a failed safety check traps (a JS RuntimeError) instead of
 /// printing through WASI, so safe builds need no WASI imports in browsers.
-pub const panic = if (@import("builtin").cpu.arch.isWasm()) std.debug.no_panic else std.debug.FullPanic(std.debug.defaultPanic);
+pub const panic = if (is_wasm) std.debug.no_panic else std.debug.FullPanic(std.debug.defaultPanic);
+/// Natively, saved bytes are handed to JS without a copy (an external Buffer
+/// freed by the garbage collector). A wasm external buffer would be a view of
+/// linear memory that a later memory.grow detaches, so wasm copies them out.
+const Saved = if (is_wasm) napi.Buffer else napi.OwnedBuffer;
+
+fn savedAllocator(call: std.mem.Allocator) std.mem.Allocator {
+    return if (is_wasm) call else napi.allocator;
+}
+
+fn saved(bytes: []u8) Saved {
+    return if (is_wasm) .{ .data = bytes } else .{ .data = bytes, .allocator = napi.allocator };
+}
+
 pub const FileOptions = struct {
     mime_type: ?napi.Buffer = null,
     description: ?[]const u8 = null,
@@ -201,6 +220,8 @@ pub const NativeDocument = struct {
         return .{ ._document = pdf.Document.init(napi.allocator) };
     }
 
+    /// The input is copied: callers may reuse or clear their buffer after
+    /// load, and objects are parsed lazily from these bytes.
     pub fn load(input: napi.Buffer) !NativeDocument {
         return .{ ._document = try pdf.Document.load(napi.allocator, input.data) };
     }
@@ -542,16 +563,22 @@ pub const NativeDocument = struct {
         try self._document.drawPage(id, embedded, options);
     }
 
-    pub fn save(self: *NativeDocument, allocator: std.mem.Allocator) !napi.Buffer {
+    pub fn save(self: *NativeDocument, allocator: std.mem.Allocator) !Saved {
         try self._document.freezeEmbedded(null);
-        return .{ .data = try self._document.save(allocator) };
+        return saved(try self._document.save(savedAllocator(allocator)));
     }
 
     /// Saves with compressed object streams and a cross-reference stream
     /// (pdf-lib's `useObjectStreams`), `objects_per_stream` objects per stream.
-    pub fn saveObjectStreams(self: *NativeDocument, allocator: std.mem.Allocator, objects_per_stream: u32) !napi.Buffer {
+    pub fn saveObjectStreams(self: *NativeDocument, allocator: std.mem.Allocator, objects_per_stream: u32) !Saved {
         try self._document.freezeEmbedded(null);
-        return .{ .data = try self._document.saveWithOptions(allocator, .{ .object_streams = true, .objects_per_stream = objects_per_stream }) };
+        return saved(try self._document.saveWithOptions(savedAllocator(allocator), .{ .format = .object_streams, .objects_per_stream = objects_per_stream }));
+    }
+
+    /// `useObjectStreams: false`: always a classic cross-reference table.
+    pub fn saveClassic(self: *NativeDocument, allocator: std.mem.Allocator) !Saved {
+        try self._document.freezeEmbedded(null);
+        return saved(try self._document.saveWithOptions(savedAllocator(allocator), .{ .format = .classic }));
     }
 };
 

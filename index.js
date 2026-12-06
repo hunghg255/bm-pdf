@@ -666,9 +666,12 @@ class PDFDocument {
     if (options.updateFieldAppearances !== false) this.#form?.updateFieldAppearances();
     await this.flush();
     this.context._flushToNative();
-    // Classic xref tables remain the default (readable by PDF 1.4 tools);
-    // `useObjectStreams: true` writes pdf-lib's object/xref stream layout.
-    return options.useObjectStreams === true ? this._native.saveObjectStreams(50) : this._native.save();
+    // Default: classic xref tables, except that files loaded with object
+    // streams keep their unmodified containers (cross-reference stream).
+    // `useObjectStreams: false` forces classic tables; `true` writes
+    // pdf-lib's object/xref stream layout.
+    if (options.useObjectStreams === true) return this._native.saveObjectStreams(50);
+    return options.useObjectStreams === false ? this._native.saveClassic() : this._native.save();
   }
   async saveAsBase64(options = {}) {
     const { dataUri = false, ...saveOptions } = options;

@@ -34,8 +34,16 @@ pub const Source = struct {
     /// pdf-lib's `ignoreEncryption`: load encrypted files without decrypting
     /// them (strings and streams keep their encrypted bytes).
     ignore_encryption: bool = false,
+    /// Cross-reference and object-stream containers: not copied on save.
+    structural: std.AutoHashMapUnmanaged(u32, void) = .empty,
+    max_id: u32 = 0,
 
-    pub const LoadOptions = struct { ignore_encryption: bool = false };
+    pub const LoadOptions = struct {
+        ignore_encryption: bool = false,
+        /// Keep a view of `input` instead of copying it. The caller must keep
+        /// the bytes alive and unchanged for the life of the Source.
+        borrow_input: bool = false,
+    };
 
     /// Loads through the cross-reference data; if that fails for any reason
     /// other than encryption or memory, rebuilds the object table by scanning
@@ -60,7 +68,7 @@ pub const Source = struct {
         source.* = .{ .arena = .init(allocator), .ignore_encryption = options.ignore_encryption };
         errdefer source.deinit(allocator);
         const owned = source.arena.allocator();
-        source.data = try owned.dupe(u8, input);
+        source.data = if (options.borrow_input) input else try owned.dupe(u8, input);
         source.header_version = try @import("document_format.zig").readVersion(source.data);
         const marker = std.mem.lastIndexOf(u8, input, "startxref") orelse return error.MissingStartXref;
         var tail = Parser{ .allocator = owned, .data = input, .position = marker + 9 };
@@ -89,10 +97,9 @@ pub const Source = struct {
             source.revision += 1;
             if (trailer.get("Prev")) |previous| offset = try previous.unsigned() else break;
         }
-        var iterator = source.entries.iterator();
-        while (iterator.next()) |entry| {
-            if (entry.value_ptr.active) _ = try source.resolve(.{ .id = entry.key_ptr.*, .generation = entry.value_ptr.generation }, 0);
-        }
+        // Objects are parsed on first use. Check every object header now, so
+        // files whose offsets are wrong take the recovery path like before.
+        try source.finishIndex(true);
         const root = source.trailer.get("Root") orelse return error.MissingCatalog;
         const catalog = try source.dereference(root);
         if (catalog != .dictionary) return error.InvalidCatalog;
@@ -108,13 +115,24 @@ pub const Source = struct {
     fn readXref(self: *Source, offset: usize) !Object {
         if (offset >= self.data.len) return error.InvalidXrefOffset;
         const allocator = self.arena.allocator();
-        var parser = Parser{ .allocator = allocator, .data = self.data, .position = offset, .string_formats = &self.string_formats };
+        var parser = Parser{ .allocator = allocator, .data = self.data, .position = offset, .string_formats = &self.string_formats , .borrow = true };
         if (!parser.keyword("xref")) return self.readXrefStream(offset, false);
         while (!parser.keyword("trailer")) {
             const first = try parser.readUnsigned(u32);
             const count = try parser.readUnsigned(u32);
             if (count > self.data.len or @as(u64, first) + count > @as(u64, std.math.maxInt(u32)) + 1) return error.InvalidXrefSubsection;
+            try self.entries.ensureUnusedCapacity(allocator, @intCast(@min(count, self.data.len / 20 + 1)));
+            parser.skip();
             for (0..count) |index| {
+                // Fast path for the standard fixed-width row "oooooooooo ggggg n".
+                if (fixedXrefRow(self.data, parser.position)) |row| {
+                    parser.position += 18;
+                    parser.skip();
+                    const id: u32 = first + @as(u32, @intCast(index));
+                    const slot = try self.entries.getOrPut(allocator, id);
+                    if (!slot.found_existing) slot.value_ptr.* = .{ .offset = row.offset, .generation = row.generation, .active = row.active, .revision = self.revision };
+                    continue;
+                }
                 const object_offset = try parser.readUnsigned(usize);
                 const generation = try parser.readUnsigned(u16);
                 const flag = try parser.token();
@@ -140,13 +158,34 @@ pub const Source = struct {
         return data;
     }
 
+    const XrefRow = struct { offset: usize, generation: u16, active: bool };
+
+    fn fixedXrefRow(data: []const u8, at: usize) ?XrefRow {
+        if (data.len - at < 19) return null;
+        const row = data[at..][0..19];
+        if (row[10] != ' ' or row[16] != ' ' or (row[17] != 'n' and row[17] != 'f') or !objects.delimiter(row[18])) return null;
+        var offset: usize = 0;
+        for (row[0..10]) |byte| {
+            if (byte < '0' or byte > '9') return null;
+            offset = offset * 10 + (byte - '0');
+        }
+        var generation: u32 = 0;
+        for (row[11..16]) |byte| {
+            if (byte < '0' or byte > '9') return null;
+            generation = generation * 10 + (byte - '0');
+        }
+        if (generation > std.math.maxInt(u16)) return null;
+        return .{ .offset = offset, .generation = @intCast(generation), .active = row[17] == 'n' };
+    }
+
     fn readXrefStream(self: *Source, offset: usize, override: bool) !Object {
         if (offset >= self.data.len) return error.InvalidXrefOffset;
         const allocator = self.arena.allocator();
-        var header = Parser{ .allocator = allocator, .data = self.data, .position = offset, .string_formats = &self.string_formats };
+        var header = Parser{ .allocator = allocator, .data = self.data, .position = offset, .string_formats = &self.string_formats , .borrow = true };
         const reference = Ref{ .id = try header.readUnsigned(u32), .generation = try header.readUnsigned(u16) };
         const stream = try self.readObjectAt(offset, reference, 0);
         if (stream != .stream) return error.InvalidXrefStream;
+        try self.structural.put(allocator, reference.id, {});
         const kind = stream.get("Type") orelse return error.InvalidXrefStream;
         if (kind != .name or !std.mem.eql(u8, kind.name, "XRef")) return error.InvalidXrefStream;
         if (!self.ignore_encryption) if (stream.get("Encrypt")) |encryption| if (encryption != .null) return error.EncryptedPdf;
@@ -243,21 +282,30 @@ pub const Source = struct {
             if (index >= container.ids.len or container.ids[index] != reference.id) return error.InvalidObjectStreamIndex;
             const start = container.first + container.offsets[index];
             const end = if (index + 1 < container.ids.len) container.first + container.offsets[index + 1] else container.data.len;
-            var parser = Parser{ .allocator = self.arena.allocator(), .data = container.data[start..end], .string_formats = &self.string_formats };
+            var parser = Parser{ .allocator = self.arena.allocator(), .data = container.data[start..end], .string_formats = &self.string_formats , .borrow = true };
             const value = try parser.value(0);
             parser.skip();
             if (parser.position != parser.data.len) return error.InvalidObjectStream;
             entry.value = value;
             return value;
         }
-        const value = try self.readObjectAt(entry.offset, reference, depth);
+        const value = self.readObjectAt(entry.offset, reference, depth) catch |failure| switch (failure) {
+            error.OutOfMemory, error.ObjectNestingTooDeep, error.CyclicStreamLength => return failure,
+            // Objects are parsed lazily, so damage the strict reader rejects
+            // (missing endobj, wrong /Length) is handled like recovery does.
+            else => blk: {
+                const recovered = self.readObjectLenient(entry.offset) catch return failure;
+                if (recovered.reference.id != reference.id or recovered.reference.generation != reference.generation) return failure;
+                break :blk recovered.value;
+            },
+        };
         entry.value = value;
         return value;
     }
 
     fn readObjectAt(self: *Source, offset: usize, reference: Ref, depth: usize) anyerror!Object {
         if (offset >= self.data.len) return error.InvalidObjectOffset;
-        var parser = Parser{ .allocator = self.arena.allocator(), .data = self.data, .position = offset, .string_formats = &self.string_formats };
+        var parser = Parser{ .allocator = self.arena.allocator(), .data = self.data, .position = offset, .string_formats = &self.string_formats , .borrow = true };
         const id = try parser.readUnsigned(u32);
         const generation = try parser.readUnsigned(u16);
         if (id != reference.id or generation != reference.generation or !parser.keyword("obj")) return error.InvalidObjectHeader;
@@ -295,7 +343,7 @@ pub const Source = struct {
     /// next `endstream`).
     fn readObjectLenient(self: *Source, offset: usize) !Recovered {
         const data = self.data;
-        var parser = Parser{ .allocator = self.arena.allocator(), .data = data, .position = offset, .string_formats = &self.string_formats };
+        var parser = Parser{ .allocator = self.arena.allocator(), .data = data, .position = offset, .string_formats = &self.string_formats , .borrow = true };
         const reference = Ref{ .id = try parser.readUnsigned(u32), .generation = try parser.readUnsigned(u16) };
         if (!parser.keyword("obj")) return error.InvalidObjectHeader;
         var value = try parser.value(0);
@@ -342,7 +390,7 @@ pub const Source = struct {
         source.* = .{ .arena = .init(allocator), .lenient = true, .ignore_encryption = options.ignore_encryption };
         errdefer source.deinit(allocator);
         const owned = source.arena.allocator();
-        source.data = try owned.dupe(u8, input);
+        source.data = if (options.borrow_input) input else try owned.dupe(u8, input);
         const data = source.data;
         const header = std.mem.indexOf(u8, data, "%PDF-") orelse return error.InvalidPdfHeader;
         source.header_version = try @import("document_format.zig").readVersion(data[header..]);
@@ -372,7 +420,7 @@ pub const Source = struct {
         search = header;
         while (std.mem.indexOfPos(u8, data, search, "trailer")) |at| {
             search = at + "trailer".len;
-            var parser = Parser{ .allocator = owned, .data = data, .position = search, .string_formats = &source.string_formats };
+            var parser = Parser{ .allocator = owned, .data = data, .position = search, .string_formats = &source.string_formats , .borrow = true };
             const value = parser.value(0) catch continue;
             if (value == .dictionary) try trailers.append(owned, .{ .position = at, .value = value });
         }
@@ -410,8 +458,71 @@ pub const Source = struct {
             const reference = catalog orelse return error.MissingCatalog;
             source.trailer = try put(owned, source.trailer, "Root", .{ .reference = reference });
         }
+        try source.finishIndex(false);
         try source.repairRoot();
         return source;
+    }
+
+    fn finishIndex(self: *Source, validate: bool) !void {
+        const allocator = self.arena.allocator();
+        var iterator = self.entries.iterator();
+        while (iterator.next()) |entry| {
+            const id = entry.key_ptr.*;
+            self.max_id = @max(self.max_id, id);
+            if (!entry.value_ptr.active) continue;
+            if (entry.value_ptr.compressed) |compressed| {
+                try self.structural.put(allocator, compressed.container, {});
+            } else if (validate and !headerMatches(self.data, entry.value_ptr.offset, id, entry.value_ptr.generation)) return error.InvalidObjectHeader;
+        }
+    }
+
+    fn headerMatches(data: []const u8, offset: usize, id: u32, generation: u16) bool {
+        if (offset >= data.len) return false;
+        var parser = Parser{ .allocator = undefined, .data = data, .position = offset };
+        const found_id = parser.readUnsigned(u32) catch return false;
+        const found_generation = parser.readUnsigned(u16) catch return false;
+        return found_id == id and found_generation == generation and parser.keyword("obj");
+    }
+
+    pub const Raw = struct { text: []const u8, stream: bool };
+
+    /// The original text of an unmodified object (its value, plus stream
+    /// data through `endstream`), or null when it must be re-serialized
+    /// (unreadable text or a stream /Length that does not match the data).
+    pub fn rawText(self: *Source, id: u32) !?Raw {
+        const entry = self.entries.getPtr(id) orelse return null;
+        if (!entry.active) return null;
+        if (entry.compressed) |compressed| {
+            const container = self.objectStream(compressed.container, 0) catch return null;
+            const index = compressed.index;
+            if (index >= container.ids.len or container.ids[index] != id) return null;
+            const start = container.first + container.offsets[index];
+            const end = if (index + 1 < container.ids.len) container.first + container.offsets[index + 1] else container.data.len;
+            return .{ .text = std.mem.trim(u8, container.data[start..end], &.{ 0, 9, 10, 12, 13, 32 }), .stream = false };
+        }
+        const data = self.data;
+        var parser = Parser{ .allocator = self.arena.allocator(), .data = data, .position = entry.offset };
+        const found_id = parser.readUnsigned(u32) catch return null;
+        const found_generation = parser.readUnsigned(u16) catch return null;
+        if (found_id != id or found_generation != entry.generation or !parser.keyword("obj")) return null;
+        parser.skip();
+        const start = parser.position;
+        var length_text: ?[]const u8 = null;
+        parser.skipValue(0, &length_text) catch return null;
+        const value_end = parser.position;
+        if (!parser.keyword("stream")) return .{ .text = data[start..value_end], .stream = false };
+        const length_bytes = length_text orelse return null;
+        var length_parser = Parser{ .allocator = self.arena.allocator(), .data = length_bytes };
+        // Indirect lengths are re-serialized as direct ones (readers such as
+        // pdf-lib's cannot resolve them while parsing).
+        const length = (length_parser.value(0) catch return null).unsigned() catch return null;
+        while (parser.position < data.len and (data[parser.position] == 32 or data[parser.position] == 9)) parser.position += 1;
+        if (parser.position < data.len and data[parser.position] == 13) parser.position += 1;
+        if (parser.position < data.len and data[parser.position] == 10) parser.position += 1;
+        if (length > data.len - parser.position) return null;
+        parser.position += length;
+        if (!parser.keyword("endstream")) return null;
+        return .{ .text = data[start..parser.position], .stream = true };
     }
 
     /// Like pdf-lib's `maybeRecoverRoot`: when /Root does not name a catalog
@@ -420,6 +531,10 @@ pub const Source = struct {
         const current = try self.dereference(self.trailer.get("Root") orelse Object.null);
         if (current == .dictionary and current.get("Pages") != null) return;
         var best: ?Ref = null;
+        var ids: std.ArrayList(Ref) = .empty;
+        var collect = self.entries.iterator();
+        while (collect.next()) |entry| if (entry.value_ptr.active) try ids.append(self.arena.allocator(), .{ .id = entry.key_ptr.*, .generation = entry.value_ptr.generation });
+        for (ids.items) |reference| _ = self.resolve(reference, 0) catch {};
         var iterator = self.entries.iterator();
         while (iterator.next()) |entry| {
             const value = entry.value_ptr.value orelse continue;
@@ -443,26 +558,10 @@ pub const Source = struct {
         return self.string_formats.own.get(key);
     }
 
+    /// A snapshot layered over this source: objects are read (and parsed)
+    /// from the source until replaced.
     pub fn snapshot(self: *Source, allocator: Allocator) !Snapshot {
-        var result = Snapshot{ .allocator = allocator, .trailer = self.trailer, .string_formats = .{ .context = self, .lookup = stringFormat } };
-        errdefer result.entries.deinit(allocator);
-        var iterator = self.entries.iterator();
-        while (iterator.next()) |entry| {
-            result.max_id = @max(result.max_id, entry.key_ptr.*);
-            if (entry.value_ptr.active) {
-                const value = entry.value_ptr.value orelse return error.MissingPdfObject;
-                if (value == .stream) {
-                    if (value.get("Type")) |kind| {
-                        if (kind == .name and (std.mem.eql(u8, kind.name, "ObjStm") or std.mem.eql(u8, kind.name, "XRef"))) continue;
-                    }
-                }
-                try result.entries.put(allocator, entry.key_ptr.*, .{
-                    .generation = entry.value_ptr.generation,
-                    .value = value,
-                });
-            }
-        }
-        return result;
+        return .{ .allocator = allocator, .trailer = self.trailer, .base = self, .max_id = self.max_id, .string_formats = .{ .context = self, .lookup = stringFormat } };
     }
 };
 
@@ -510,19 +609,103 @@ test "recovery rebuilds objects, trailers and catalogs from damaged files" {
     try std.testing.expectEqual(@as(?usize, 1), objectHeaderStart("\n12 0 obj", 6));
 }
 
+/// An object graph: `entries` holds objects added or replaced here; with a
+/// `base` source, every other active source object (minus `removed`) is
+/// part of the graph too, read and parsed only when looked up and copied
+/// verbatim when saved.
 pub const Snapshot = struct {
     allocator: Allocator,
-    entries: std.AutoHashMapUnmanaged(u32, struct { generation: u16, value: Object }) = .empty,
+    entries: std.AutoHashMapUnmanaged(u32, Entry) = .empty,
+    removed: std.AutoHashMapUnmanaged(u32, void) = .empty,
+    base: ?*Source = null,
     max_id: u32 = 0,
     trailer: Object,
     string_formats: objects.StringFormats = .{},
+
+    pub const Entry = struct { generation: u16, value: Object };
+
+    fn baseEntry(self: *const Snapshot, id: u32) ?Indirect {
+        const base = self.base orelse return null;
+        if (self.removed.contains(id) or base.structural.contains(id)) return null;
+        const entry = base.entries.get(id) orelse return null;
+        return if (entry.active) entry else null;
+    }
+
+    pub fn contains(self: *const Snapshot, id: u32) bool {
+        return self.entries.contains(id) or self.baseEntry(id) != null;
+    }
+
+    pub fn generationOf(self: *const Snapshot, id: u32) ?u16 {
+        if (self.entries.get(id)) |entry| return entry.generation;
+        return if (self.baseEntry(id)) |entry| entry.generation else null;
+    }
+
+    pub fn get(self: *const Snapshot, id: u32) !?Entry {
+        if (self.entries.get(id)) |entry| return entry;
+        const entry = self.baseEntry(id) orelse return null;
+        const value = try self.base.?.resolve(.{ .id = id, .generation = entry.generation }, 0);
+        return .{ .generation = entry.generation, .value = value };
+    }
+
+    pub fn remove(self: *Snapshot, id: u32) !void {
+        _ = self.entries.remove(id);
+        if (self.baseEntry(id) != null) try self.removed.put(self.allocator, id, {});
+    }
+
+    pub fn clone(self: *const Snapshot, allocator: Allocator) !Snapshot {
+        var result = self.*;
+        result.allocator = allocator;
+        result.entries = try self.entries.clone(allocator);
+        result.removed = try self.removed.clone(allocator);
+        return result;
+    }
+
+    /// Every object number in the graph, ascending.
+    pub fn sortedIds(self: *const Snapshot, allocator: Allocator) ![]u32 {
+        var ids: std.ArrayList(u32) = .empty;
+        try ids.ensureTotalCapacity(allocator, self.entries.count() + if (self.base) |base| base.entries.count() else 0);
+        var own = self.entries.keyIterator();
+        while (own.next()) |id| ids.appendAssumeCapacity(id.*);
+        if (self.base) |base| {
+            var iterator = base.entries.iterator();
+            while (iterator.next()) |entry| {
+                const id = entry.key_ptr.*;
+                if (!self.entries.contains(id) and self.baseEntry(id) != null) ids.appendAssumeCapacity(id);
+            }
+        }
+        std.mem.sortUnstable(u32, ids.items, {}, std.sort.asc(u32));
+        return ids.items;
+    }
+
+    const Body = union(enum) { raw: Source.Raw, value: Object };
+
+    /// What to write for `id`: original text when unmodified and readable.
+    /// Null for a source object that cannot be read at all: it is dropped,
+    /// as loading a damaged file through recovery drops it.
+    fn body(self: *const Snapshot, id: u32) !?struct { generation: u16, body: Body } {
+        if (self.entries.get(id)) |entry| return .{ .generation = entry.generation, .body = .{ .value = entry.value } };
+        const entry = self.baseEntry(id).?;
+        if (try self.base.?.rawText(id)) |raw| return .{ .generation = entry.generation, .body = .{ .raw = raw } };
+        const value = self.base.?.resolve(.{ .id = id, .generation = entry.generation }, 0) catch |failure| switch (failure) {
+            error.OutOfMemory => return failure,
+            else => return null,
+        };
+        return .{ .generation = entry.generation, .body = .{ .value = value } };
+    }
+
+    fn writeBody(self: *const Snapshot, writer: *std.Io.Writer, item: Body) !void {
+        switch (item) {
+            .raw => |raw| try writer.writeAll(raw.text),
+            .value => |value| try value.writeWithStringFormats(writer, &self.string_formats),
+        }
+    }
 
     pub fn dereference(self: *const Snapshot, value: Object) !Object {
         var current = value;
         var depth: usize = 0;
         while (current == .reference) : (depth += 1) {
             if (depth >= 128) return error.ObjectNestingTooDeep;
-            const entry = self.entries.get(current.reference.id) orelse return error.MissingPdfObject;
+            const entry = (try self.get(current.reference.id)) orelse return error.MissingPdfObject;
             if (entry.generation != current.reference.generation) return error.MissingPdfObject;
             current = entry.value;
         }
@@ -538,35 +721,45 @@ pub const Snapshot = struct {
     }
 
     pub fn replace(self: *Snapshot, reference: Ref, value: Object) !void {
-        const entry = self.entries.getPtr(reference.id) orelse return error.MissingPdfObject;
+        if (self.entries.getPtr(reference.id)) |entry| {
+            if (entry.generation != reference.generation) return error.MissingPdfObject;
+            entry.value = value;
+            return;
+        }
+        const entry = self.baseEntry(reference.id) orelse return error.MissingPdfObject;
         if (entry.generation != reference.generation) return error.MissingPdfObject;
-        entry.value = value;
+        try self.entries.put(self.allocator, reference.id, .{ .generation = reference.generation, .value = value });
     }
 
     pub fn save(self: *Snapshot, allocator: Allocator) ![]u8 {
-        const ids = try self.allocator.alloc(u32, self.entries.count());
-        var iterator = self.entries.keyIterator();
-        var index: usize = 0;
-        while (iterator.next()) |id| : (index += 1) ids[index] = id.*;
-        std.mem.sort(u32, ids, {}, std.sort.asc(u32));
+        const ids = try self.sortedIds(self.allocator);
         const offsets = try self.allocator.alloc(usize, ids.len);
+        const generations = try self.allocator.alloc(u16, ids.len);
         var output: std.Io.Writer.Allocating = .init(allocator);
         errdefer output.deinit();
+        // Unmodified source objects are copied, so the source size is a good
+        // first estimate of the output size.
+        if (self.base) |base| try output.ensureUnusedCapacity(base.data.len + base.data.len / 16 + 4096);
         const writer = &output.writer;
         try writer.writeAll("%PDF-1.7\n%\xe2\xe3\xcf\xd3\n");
-        for (ids, offsets) |id, *offset| {
+        for (ids, offsets, generations) |id, *offset, *generation| {
             if (id == 0) return error.InvalidObjectNumber;
             offset.* = output.written().len;
-            const entry = self.entries.get(id).?;
-            try writer.print("{d} {d} obj\n", .{ id, entry.generation });
-            try entry.value.writeWithStringFormats(writer, &self.string_formats);
+            const item = (try self.body(id)) orelse {
+                offset.* = std.math.maxInt(usize);
+                continue;
+            };
+            generation.* = item.generation;
+            try writer.print("{d} {d} obj\n", .{ id, item.generation });
+            try self.writeBody(writer, item.body);
             try writer.writeAll("\nendobj\n");
         }
         const xref = output.written().len;
         try writer.writeAll("xref\n0 1\n0000000000 65535 f \n");
-        for (ids, offsets) |id, offset| {
+        for (ids, offsets, generations) |id, offset, generation| {
+            if (offset == std.math.maxInt(usize)) continue;
             if (offset > 9999999999) return error.PdfTooLarge;
-            try writer.print("{d} 1\n{d:0>10} {d:0>5} n \n", .{ id, offset, self.entries.get(id).?.generation });
+            try writer.print("{d} 1\n{d:0>10} {d:0>5} n \n", .{ id, offset, generation });
         }
         var trailer = try put(self.allocator, self.trailer, "Size", .{ .integer = @as(i64, self.max_id) + 1 });
         trailer = try omit(self.allocator, trailer, &.{ "Prev", "XRefStm" });
@@ -582,12 +775,31 @@ pub const Snapshot = struct {
     /// compressed cross-reference stream replaces the xref table/trailer.
     pub fn saveWithObjectStreams(self: *Snapshot, allocator: Allocator, objects_per_stream: u32) ![]u8 {
         if (objects_per_stream == 0) return error.InvalidObjectsPerStream;
+        return self.saveXrefStream(allocator, objects_per_stream, false);
+    }
+
+    /// Whether the base source stores objects in object streams.
+    pub fn hasObjectStreams(self: *const Snapshot) bool {
+        const base = self.base orelse return false;
+        var iterator = base.entries.valueIterator();
+        while (iterator.next()) |entry| if (entry.active and entry.compressed != null) return true;
+        return false;
+    }
+
+    /// Default save: classic tables, except that sources with object streams
+    /// keep their unmodified containers verbatim (no decompression) behind a
+    /// cross-reference stream.
+    pub fn saveAuto(self: *Snapshot, allocator: Allocator) ![]u8 {
+        if (!self.hasObjectStreams()) return self.save(allocator);
+        return self.saveXrefStream(allocator, null, true);
+    }
+
+    /// `pack`: put generation-0 non-stream objects into new object streams of
+    /// this many objects. `preserve`: unmodified source objects that live in
+    /// object streams stay in their original (copied) containers.
+    fn saveXrefStream(self: *Snapshot, allocator: Allocator, pack: ?u32, preserve: bool) ![]u8 {
         const temporary = self.allocator;
-        const ids = try temporary.alloc(u32, self.entries.count());
-        var iterator = self.entries.keyIterator();
-        var index: usize = 0;
-        while (iterator.next()) |id| : (index += 1) ids[index] = id.*;
-        std.mem.sort(u32, ids, {}, std.sort.asc(u32));
+        const ids = try self.sortedIds(temporary);
         const encrypt: ?Ref = if (self.trailer.get("Encrypt")) |value| (if (value == .reference) value.reference else null) else null;
 
         // Row per object number: type (0 free, 1 offset, 2 compressed), field 2, field 3.
@@ -597,15 +809,59 @@ pub const Snapshot = struct {
         var next_id: u32 = self.max_id + 1;
         var chunk_ids: std.ArrayList(u32) = .empty;
         var uncompressed: std.ArrayList(u32) = .empty;
+        var items: std.AutoHashMapUnmanaged(u32, @typeInfo(@typeInfo(@typeInfo(@TypeOf(body)).@"fn".return_type.?).error_union.payload).optional.child) = .empty;
+        try items.ensureTotalCapacity(temporary, @intCast(ids.len));
+        var containers: std.AutoArrayHashMapUnmanaged(u32, void) = .empty;
+        // A container is kept only if none of its objects was replaced or
+        // removed: readers such as pdf-lib load every object in a container,
+        // which would resurrect deleted objects.
+        // Every object a kept container holds must also be current here
+        // (count of current members == its /N), so stale copies from earlier
+        // revisions cannot reappear either.
+        var dirty: std.AutoHashMapUnmanaged(u32, void) = .empty;
+        if (preserve) {
+            var members: std.AutoHashMapUnmanaged(u32, u64) = .empty;
+            var iterator = self.base.?.entries.iterator();
+            while (iterator.next()) |entry| if (entry.value_ptr.compressed) |compressed| {
+                const id = entry.key_ptr.*;
+                if (self.entries.contains(id) or self.removed.contains(id) or !entry.value_ptr.active) {
+                    try dirty.put(temporary, compressed.container, {});
+                } else {
+                    const count = try members.getOrPut(temporary, compressed.container);
+                    count.value_ptr.* = if (count.found_existing) count.value_ptr.* + 1 else 1;
+                }
+            };
+            var counts = members.iterator();
+            while (counts.next()) |member| {
+                const container = member.key_ptr.*;
+                const declared: ?u64 = blk: {
+                    const entry = self.base.?.entries.get(container) orelse break :blk null;
+                    const value = self.base.?.resolve(.{ .id = container, .generation = entry.generation }, 0) catch break :blk null;
+                    const n = value.get("N") orelse break :blk null;
+                    break :blk n.unsigned() catch null;
+                };
+                if (declared == null or declared.? != member.value_ptr.*) try dirty.put(temporary, container, {});
+            }
+        }
         for (ids) |id| {
             if (id == 0) return error.InvalidObjectNumber;
-            const entry = self.entries.get(id).?;
+            if (preserve and !self.entries.contains(id)) if (self.base.?.entries.get(id).?.compressed) |compressed| if (!dirty.contains(compressed.container)) {
+                try containers.put(temporary, compressed.container, {});
+                try rows.append(temporary, .{ .id = id, .kind = 2, .second = compressed.container, .third = compressed.index });
+                continue;
+            };
+            const entry = (try self.body(id)) orelse continue;
+            items.putAssumeCapacity(id, entry);
+            const is_stream = switch (entry.body) {
+                .raw => |raw| raw.stream,
+                .value => |value| value == .stream,
+            };
             const is_encrypt = if (encrypt) |reference| reference.id == id and reference.generation == entry.generation else false;
-            if (is_encrypt or entry.value == .stream or entry.generation != 0) {
+            if (pack == null or is_encrypt or is_stream or entry.generation != 0) {
                 try uncompressed.append(temporary, id);
                 continue;
             }
-            if (chunks.items.len == 0 or chunks.items[chunks.items.len - 1].items.len % objects_per_stream == 0) {
+            if (chunks.items.len == 0 or chunks.items[chunks.items.len - 1].items.len % pack.? == 0) {
                 try chunks.append(temporary, .empty);
                 if (next_id == std.math.maxInt(u32)) return error.TooManyObjects;
                 try chunk_ids.append(temporary, next_id);
@@ -618,13 +874,33 @@ pub const Snapshot = struct {
 
         var output: std.Io.Writer.Allocating = .init(allocator);
         errdefer output.deinit();
+        if (self.base) |base| try output.ensureUnusedCapacity(base.data.len + base.data.len / 16 + 4096);
         const writer = &output.writer;
         try writer.writeAll("%PDF-1.7\n%\xe2\xe3\xcf\xd3\n");
+        for (containers.keys()) |id| {
+            const base = self.base.?;
+            const entry = base.entries.get(id) orelse return error.MissingPdfObject;
+            const raw = (try base.rawText(id)) orelse blk: {
+                // Unusual container text (e.g. a wrong /Length): re-serialize it.
+                const value = try base.resolve(.{ .id = id, .generation = entry.generation }, 0);
+                try rows.append(temporary, .{ .id = id, .kind = 1, .second = output.written().len, .third = entry.generation });
+                try writer.print("{d} {d} obj\n", .{ id, entry.generation });
+                try value.writeWithStringFormats(writer, &self.string_formats);
+                try writer.writeAll("\nendobj\n");
+                break :blk null;
+            };
+            if (raw) |text| {
+                try rows.append(temporary, .{ .id = id, .kind = 1, .second = output.written().len, .third = entry.generation });
+                try writer.print("{d} {d} obj\n", .{ id, entry.generation });
+                try writer.writeAll(text.text);
+                try writer.writeAll("\nendobj\n");
+            }
+        }
         for (uncompressed.items) |id| {
-            const entry = self.entries.get(id).?;
+            const entry = items.get(id).?;
             try rows.append(temporary, .{ .id = id, .kind = 1, .second = output.written().len, .third = entry.generation });
             try writer.print("{d} {d} obj\n", .{ id, entry.generation });
-            try entry.value.writeWithStringFormats(writer, &self.string_formats);
+            try self.writeBody(writer, entry.body);
             try writer.writeAll("\nendobj\n");
         }
         for (chunks.items, chunk_ids.items) |chunk, stream_id| {
@@ -632,7 +908,7 @@ pub const Snapshot = struct {
             var bodies: std.Io.Writer.Allocating = .init(temporary);
             for (chunk.items) |id| {
                 try offsets.writer.print("{d} {d} ", .{ id, bodies.written().len });
-                try self.entries.get(id).?.value.writeWithStringFormats(&bodies.writer, &self.string_formats);
+                try self.writeBody(&bodies.writer, items.get(id).?.body);
                 try bodies.writer.writeByte('\n');
             }
             const first = offsets.written().len;
@@ -653,7 +929,7 @@ pub const Snapshot = struct {
         const xref_offset = output.written().len;
         try rows.append(temporary, .{ .id = xref_id, .kind = 1, .second = xref_offset, .third = 0 });
         try rows.append(temporary, .{ .id = 0, .kind = 0, .second = 0, .third = 65535 });
-        std.mem.sort(Row, rows.items, {}, struct {
+        std.mem.sortUnstable(Row, rows.items, {}, struct {
             fn less(_: void, a: Row, b: Row) bool {
                 return a.id < b.id;
             }
@@ -683,8 +959,9 @@ pub const Snapshot = struct {
         var trailer = try omit(temporary, self.trailer, &.{ "Prev", "XRefStm", "Size", "Type", "W", "Index", "Length", "Filter", "DecodeParms" });
         const width_values = try temporary.alloc(Object, 3);
         for (widths, width_values) |width, *value| value.* = .{ .integer = width };
+        // Rows are left unencoded: compressing them costs more time than the
+        // few bytes per object it saves are worth.
         const head = try temporary.dupe(objects.Entry, &.{
-            .{ .key = "Filter", .value = .{ .name = "FlateDecode" } },
             .{ .key = "Type", .value = .{ .name = "XRef" } },
             .{ .key = "Size", .value = .{ .integer = @as(i64, xref_id) + 1 } },
             .{ .key = "W", .value = .{ .array = width_values } },
@@ -693,7 +970,7 @@ pub const Snapshot = struct {
         const dictionary = try temporary.alloc(objects.Entry, head.len + trailer.dictionary.len);
         @memcpy(dictionary[0..head.len], head);
         @memcpy(dictionary[head.len..], trailer.dictionary);
-        trailer = .{ .stream = .{ .dictionary = dictionary, .data = try filters.compress(temporary, temporary, data.items) } };
+        trailer = .{ .stream = .{ .dictionary = dictionary, .data = data.items } };
         try writer.print("{d} 0 obj\n", .{xref_id});
         try trailer.writeWithStringFormats(writer, &self.string_formats);
         try writer.print("\nendobj\n\nstartxref\n{d}\n%%EOF\n", .{xref_offset});
@@ -782,3 +1059,4 @@ fn exerciseCompressedLoad(allocator: Allocator, bytes: []const u8) !void {
     const root = try reopened.dereference(reopened.trailer.get("Root").?);
     try std.testing.expectEqualStrings("Catalog", root.get("Type").?.name);
 }
+

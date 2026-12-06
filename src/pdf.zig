@@ -125,6 +125,7 @@ const Page = struct {
     boundaries: std.ArrayList(usize) = .empty,
     transforms: std.ArrayList(ContentTransform) = .empty,
     image_prefix: []const u8 = "Im",
+    prefixes_pending: bool = false,
     image_ids: std.ArrayList(u32) = .empty,
     embedded_ids: std.ArrayList(u32) = .empty,
 };
@@ -229,7 +230,7 @@ pub const Document = struct {
             var iterator = batch.graph.entries.iterator();
             while (iterator.next()) |entry| try cache.graph.entries.put(owned, entry.key_ptr.*, entry.value_ptr.*);
             var removed = batch.removed.keyIterator();
-            while (removed.next()) |id| _ = cache.graph.entries.remove(id.*);
+            while (removed.next()) |id| try cache.graph.remove(id.*);
             cache.graph.max_id = @max(cache.graph.max_id, batch.graph.max_id);
             if (batch.graph.trailer.get("Root")) |root| cache.graph.trailer = try parser.put(owned, cache.graph.trailer, "Root", root);
             if (batch.graph.trailer.get("Info")) |info| cache.graph.trailer = try parser.put(owned, cache.graph.trailer, "Info", info);
@@ -251,11 +252,12 @@ pub const Document = struct {
         const catalog = try source.dereference(source.trailer.get("Root").?);
         const root = catalog.get("Pages") orelse return error.MissingPageTree;
         var seen: std.AutoHashMapUnmanaged(u32, void) = .empty;
-        try document.loadPages(root, @splat(null), &seen, 0);
+        var loaded: std.AutoHashMapUnmanaged(parser.Ref, *Page) = .empty;
+        try document.loadPages(root, @splat(null), &seen, &loaded, 0);
         return document;
     }
 
-    fn loadPages(self: *Document, raw: parser.Object, inherited: [4]?parser.Object, seen: *std.AutoHashMapUnmanaged(u32, void), depth: usize) anyerror!void {
+    fn loadPages(self: *Document, raw: parser.Object, inherited: [4]?parser.Object, seen: *std.AutoHashMapUnmanaged(u32, void), loaded: *std.AutoHashMapUnmanaged(parser.Ref, *Page), depth: usize) anyerror!void {
         if (depth >= 128) return error.PageTreeTooDeep;
         const source = self.source.?;
         const allocator = source.arena.allocator();
@@ -278,20 +280,14 @@ pub const Document = struct {
         if (std.mem.eql(u8, kind.name, "Pages")) {
             const kids = try source.dereference(node.get("Kids") orelse return error.InvalidPageTree);
             if (kids != .array) return error.InvalidPageTree;
-            for (kids.array) |child| try self.loadPages(child, attributes, seen, depth + 1);
+            for (kids.array) |child| try self.loadPages(child, attributes, seen, loaded, depth + 1);
             return;
         }
         if (!std.mem.eql(u8, kind.name, "Page")) return error.InvalidPageTree;
-        if (raw == .reference) {
-            for (self.registry.items) |page| {
-                if (page.reference) |reference| {
-                    if (std.meta.eql(reference, raw.reference)) {
-                        try self.pages.append(self.allocator, page);
-                        return;
-                    }
-                }
-            }
-        }
+        if (raw == .reference) if (loaded.get(raw.reference)) |page| {
+            try self.pages.append(self.allocator, page);
+            return;
+        };
         for (keys, attributes) |key, attribute| if (attribute) |value| {
             node = try parser.put(allocator, node, key, value);
         };
@@ -303,6 +299,7 @@ pub const Document = struct {
         const page = try self.findPage(id);
         page.original = node;
         page.reference = if (raw == .reference) raw.reference else null;
+        if (raw == .reference) try loaded.put(allocator, raw.reference, page);
         page.origin = .{ coordinates[0], coordinates[1] };
         for (box_keys, 0..) |key, index| {
             if (node.get(key)) |raw_box| {
@@ -321,6 +318,18 @@ pub const Document = struct {
             if (!std.math.isFinite(angle) or angle < std.math.minInt(i32) or angle > std.math.maxInt(i32) or @mod(angle, 90) != 0) return error.InvalidRotation;
             page.rotation = @intFromFloat(angle);
         }
+        // Resource-name prefixes need the page's resources: computed on first
+        // access through findPage, so loading does not parse them.
+        page.prefixes_pending = true;
+    }
+
+    /// Picks font/graphics-state/image resource-name prefixes that do not
+    /// collide with a loaded page's existing resources.
+    fn computePrefixes(self: *Document, page: *Page) !void {
+        if (!page.prefixes_pending) return;
+        const source = self.source.?;
+        const allocator = source.arena.allocator();
+        const node = page.original.?;
         var font_dictionary: parser.Object = .null;
         if (node.get("Resources")) |resources| {
             const dictionary = try source.dereference(resources);
@@ -369,6 +378,7 @@ pub const Document = struct {
             image_prefix = try std.fmt.allocPrint(allocator, "_{s}", .{image_prefix});
         }
         page.image_prefix = image_prefix;
+        page.prefixes_pending = false;
     }
 
     pub fn insertPage(self: *Document, index: u32, width: f64, height: f64) !u32 {
@@ -399,8 +409,19 @@ pub const Document = struct {
     }
 
     fn findPage(self: *Document, id: u32) !*Page {
-        for (self.registry.items) |page| if (page.id == id) return page;
-        return error.InvalidPageHandle;
+        // Ids are assigned in increasing order and pages are only appended.
+        const items = self.registry.items;
+        var low: usize = 0;
+        var high = items.len;
+        while (low < high) {
+            const middle = low + (high - low) / 2;
+            if (items[middle].id < id) low = middle + 1 else high = middle;
+        }
+        const page = if (low < items.len and items[low].id == id) items[low] else for (items) |candidate| {
+            if (candidate.id == id) break candidate;
+        } else return error.InvalidPageHandle;
+        if (page.prefixes_pending) try self.computePrefixes(page);
+        return page;
     }
 
     fn reserveReference(self: *Document) !parser.Ref {
@@ -475,6 +496,7 @@ pub const Document = struct {
         try staged.ensureTotalCapacity(owned, indices.len);
         for (indices, targets, ids, 0..) |index, target, *id, offset| {
             const original = parsed.pages.items[index];
+            try parsed.computePrefixes(original);
             const dictionary = try copier.copy(original.original.?, 0);
             try batch.graph.replace(target.reference, dictionary);
             const prefix = try owned.dupe(u8, original.font_prefix);
@@ -564,10 +586,7 @@ pub const Document = struct {
 
     pub fn contextObjectLimit(self: *const Document) u32 {
         var max_id = self.context_max_id;
-        if (self.source) |source| {
-            var iterator = source.entries.keyIterator();
-            while (iterator.next()) |id| max_id = @max(max_id, id.*);
-        }
+        if (self.source) |source| max_id = @max(max_id, source.max_id);
         for (self.imports.items) |previous| max_id = @max(max_id, previous.graph.max_id);
         return max_id;
     }
@@ -588,7 +607,11 @@ pub const Document = struct {
     fn contextEntry(self: *const Document, id: u32) ?ContextEntry {
         var result: ?ContextEntry = null;
         if (self.source) |source| if (source.entries.get(id)) |entry| {
-            if (entry.active) result = .{ .generation = entry.generation, .stream = if (entry.value) |value| value == .stream else false, .value = entry.value orelse .null };
+            if (entry.active) {
+                // Source objects are parsed on first use; unreadable ones read as null.
+                const value = source.resolve(.{ .id = id, .generation = entry.generation }, 0) catch parser.Object.null;
+                result = .{ .generation = entry.generation, .stream = value == .stream, .value = value };
+            }
         };
         for (self.imports.items) |batch| {
             if (batch.graph.entries.get(id)) |entry| result = .{ .generation = entry.generation, .stream = entry.value == .stream, .value = entry.value };
@@ -801,8 +824,7 @@ pub const Document = struct {
         // The cache is an internal memo; documents are never placed in
         // read-only memory, so updating it from const readers is sound.
         const cache = try @constCast(self).refreshSnapshotCache();
-        var snapshot = parser.Snapshot{ .allocator = allocator, .trailer = cache.graph.trailer, .max_id = cache.graph.max_id };
-        snapshot.entries = try cache.graph.entries.clone(allocator);
+        var snapshot = try cache.graph.clone(allocator);
         snapshot.max_id = @max(snapshot.max_id, self.context_max_id);
         snapshot.string_formats.context = self;
         snapshot.string_formats.lookup = stringFormat;
@@ -993,7 +1015,7 @@ pub const Document = struct {
         var deleted = removed.keyIterator();
         while (deleted.next()) |reference| {
             try batch.removed.put(allocator, reference.id, {});
-            _ = snapshot.entries.remove(reference.id);
+            try snapshot.remove(reference.id);
         }
         var iterator = plans.valueIterator();
         while (iterator.next()) |plan| try plan.page.contents.ensureUnusedCapacity(self.allocator, plan.contents.items.len);
@@ -1699,13 +1721,20 @@ pub const Document = struct {
         return self.saveWithOptions(allocator, .{});
     }
 
-    pub const SaveOptions = struct { object_streams: bool = false, objects_per_stream: u32 = 50 };
+    /// `auto`: classic tables, but object-stream sources keep their
+    /// unmodified containers behind a cross-reference stream.
+    pub const SaveFormat = enum { auto, classic, object_streams };
+    pub const SaveOptions = struct { format: SaveFormat = .auto, objects_per_stream: u32 = 50 };
 
     pub fn saveWithOptions(self: *const Document, allocator: Allocator, options: SaveOptions) ![]u8 {
         var arena = std.heap.ArenaAllocator.init(allocator);
         defer arena.deinit();
         var result = try self.buildSnapshot(arena.allocator());
-        return if (options.object_streams) result.graph.saveWithObjectStreams(allocator, options.objects_per_stream) else result.graph.save(allocator);
+        return switch (options.format) {
+            .auto => result.graph.saveAuto(allocator),
+            .classic => result.graph.save(allocator),
+            .object_streams => result.graph.saveWithObjectStreams(allocator, options.objects_per_stream),
+        };
     }
 
     /// pdf-lib's `isEncrypted`: the trailer names an encryption dictionary.
@@ -2151,9 +2180,10 @@ test "custom fonts own data and serialize ligature and supplementary Unicode map
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     var found = false;
-    var iterator = parsed.source.?.entries.valueIterator();
+    var iterator = parsed.source.?.entries.iterator();
     while (iterator.next()) |entry| {
-        const value = entry.value orelse continue;
+        if (!entry.value_ptr.active) continue;
+        const value = try parsed.source.?.resolve(.{ .id = entry.key_ptr.*, .generation = entry.value_ptr.generation }, 0);
         const mapping = value.get("ToUnicode") orelse continue;
         const bytes_decoded = try @import("filters.zig").decode(arena.allocator(), try parsed.source.?.dereference(mapping));
         try std.testing.expect(std.mem.indexOf(u8, bytes_decoded, "<0003> <006600660069>") != null);

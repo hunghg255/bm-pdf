@@ -114,12 +114,19 @@ fn writeDictionary(writer: *std.Io.Writer, entries: []const Entry, length: ?usiz
     try writer.writeAll(" >>");
 }
 
-pub fn whitespace(byte: u8) bool {
-    return byte == 0 or byte == 9 or byte == 10 or byte == 12 or byte == 13 or byte == 32;
+const byte_classes = blk: {
+    var table: [256]u8 = @splat(0);
+    for ([_]u8{ 0, 9, 10, 12, 13, 32 }) |byte| table[byte] = 3;
+    for ("()<>[]{}/%") |byte| table[byte] = 2;
+    break :blk table;
+};
+
+pub inline fn whitespace(byte: u8) bool {
+    return byte_classes[byte] == 3;
 }
 
-pub fn delimiter(byte: u8) bool {
-    return whitespace(byte) or std.mem.indexOfScalar(u8, "()<>[]{}/%", byte) != null;
+pub inline fn delimiter(byte: u8) bool {
+    return byte_classes[byte] != 0;
 }
 
 pub const Parser = struct {
@@ -127,6 +134,9 @@ pub const Parser = struct {
     data: []const u8,
     position: usize = 0,
     string_formats: ?*StringFormats = null,
+    /// When set, names without `#` escapes are returned as slices of `data`
+    /// instead of copies; only for data that outlives the parsed objects.
+    borrow: bool = false,
 
     fn stringValue(self: *Parser, literal: bool) !Object {
         const start = self.position + 1;
@@ -229,8 +239,97 @@ pub const Parser = struct {
         return .{ .integer = integer };
     }
 
+    /// Advances past one value without allocating. For a top-level
+    /// dictionary, `length` receives the text of its /Length value.
+    pub fn skipValue(self: *Parser, depth: usize, length: ?*?[]const u8) anyerror!void {
+        if (depth >= 128) return error.ObjectNestingTooDeep;
+        self.skip();
+        if (self.position == self.data.len) return error.UnexpectedEndOfPdf;
+        const data = self.data;
+        switch (data[self.position]) {
+            '/' => {
+                self.position += 1;
+                while (self.position < data.len and !delimiter(data[self.position])) self.position += 1;
+            },
+            '(' => {
+                self.position += 1;
+                var nesting: usize = 1;
+                while (self.position < data.len) {
+                    const byte = data[self.position];
+                    self.position += 1;
+                    switch (byte) {
+                        '\\' => self.position += 1,
+                        '(' => nesting += 1,
+                        ')' => {
+                            nesting -= 1;
+                            if (nesting == 0) return;
+                        },
+                        else => {},
+                    }
+                }
+                return error.UnterminatedString;
+            },
+            '<' => {
+                if (self.position + 1 < data.len and data[self.position + 1] == '<') {
+                    self.position += 2;
+                    while (true) {
+                        self.skip();
+                        if (self.position + 1 >= data.len) return error.UnterminatedDictionary;
+                        if (data[self.position] == '>' and data[self.position + 1] == '>') {
+                            self.position += 2;
+                            return;
+                        }
+                        if (data[self.position] != '/') return error.ExpectedDictionaryKey;
+                        const key_start = self.position + 1;
+                        try self.skipValue(depth + 1, null);
+                        const key = data[key_start..self.position];
+                        self.skip();
+                        const value_start = self.position;
+                        try self.skipValue(depth + 1, null);
+                        if (length) |out| if (std.mem.eql(u8, key, "Length")) {
+                            out.* = data[value_start..self.position];
+                        };
+                    }
+                }
+                const end = std.mem.indexOfScalarPos(u8, data, self.position, '>') orelse return error.UnterminatedString;
+                self.position = end + 1;
+            },
+            '[' => {
+                self.position += 1;
+                while (true) {
+                    self.skip();
+                    if (self.position == data.len) return error.UnterminatedArray;
+                    if (data[self.position] == ']') {
+                        self.position += 1;
+                        return;
+                    }
+                    try self.skipValue(depth + 1, null);
+                }
+            },
+            else => {
+                const first = try self.token();
+                // `N G R` references are one value.
+                if (std.ascii.isDigit(first[0])) {
+                    const after = self.position;
+                    const second = self.token() catch "";
+                    if (second.len > 0 and std.ascii.isDigit(second[0]) and self.keyword("R")) return;
+                    self.position = after;
+                }
+            },
+        }
+    }
+
     fn name(self: *Parser) ![]const u8 {
         self.position += 1;
+        if (self.borrow) {
+            const start = self.position;
+            var end = start;
+            while (end < self.data.len and !delimiter(self.data[end]) and self.data[end] != '#') end += 1;
+            if (end == self.data.len or self.data[end] != '#') {
+                self.position = end;
+                return self.data[start..end];
+            }
+        }
         var result: std.ArrayList(u8) = .empty;
         errdefer result.deinit(self.allocator);
         while (self.position < self.data.len and !delimiter(self.data[self.position])) {

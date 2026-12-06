@@ -30,10 +30,10 @@ pub fn apply(snapshot: *parser.Snapshot, removed: *std.AutoHashMapUnmanaged(u32,
             try snapshot.entries.put(allocator, edit.reference.id, .{ .generation = edit.reference.generation, .value = value });
             snapshot.max_id = @max(snapshot.max_id, edit.reference.id);
             _ = removed.remove(edit.reference.id);
-        } else if (snapshot.entries.get(edit.reference.id)) |entry| {
-            if (entry.generation == edit.reference.generation) {
+        } else if (snapshot.generationOf(edit.reference.id)) |generation| {
+            if (generation == edit.reference.generation) {
                 try latest.put(allocator, edit.reference.id, index);
-                _ = snapshot.entries.remove(edit.reference.id);
+                try snapshot.remove(edit.reference.id);
                 try removed.put(allocator, edit.reference.id, {});
             }
         }
