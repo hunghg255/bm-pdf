@@ -941,8 +941,12 @@ class PDFDocument {
     // streams keep their unmodified containers (cross-reference stream).
     // `useObjectStreams: false` forces classic tables; `true` writes
     // pdf-lib's object/xref stream layout.
-    const bytes = options.useObjectStreams === true ? this._native.saveObjectStreams(50)
-      : options.useObjectStreams === false ? this._native.saveClassic() : this._native.save();
+    // `compress: true` (a bm-pdf option) Flate-compresses the page content
+    // drawn here, as pdf-lib always does: smaller files, slower saves.
+    const format = options.useObjectStreams === true ? 2 : options.useObjectStreams === false ? 1 : 0;
+    const bytes = options.compress === true ? this._native.saveWith(format, 50, true)
+      : format === 2 ? this._native.saveObjectStreams(50)
+        : format === 1 ? this._native.saveClassic() : this._native.save();
     await settleNativeMemory(bytes.length);
     return bytes;
   }

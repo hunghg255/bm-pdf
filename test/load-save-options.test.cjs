@@ -131,3 +131,36 @@ test('capNumbers reads and saves numbers above Number.MAX_SAFE_INTEGER as that v
     console.warn = warn;
   }
 });
+
+test('save({ compress: true }) Flate-compresses drawn page content; the decoded content is unchanged', async () => {
+  const build = async () => {
+    const document = await native.PDFDocument.load(fixture('normal.pdf'), { updateMetadata: false });
+    const font = await document.embedFont(native.StandardFonts.Helvetica);
+    for (const page of document.getPages()) {
+      for (let line = 0; line < 60; line++) page.drawText(`Line ${line}: compressed content`, { x: 40, y: 760 - line * 12, size: 9, font });
+      page.drawRectangle({ x: 10, y: 10, width: 50, height: 20, color: native.rgb(1, 0, 0), opacity: 0.5 });
+    }
+    const added = document.addPage();
+    for (let index = 0; index < 4000; index++) added.drawLine({ start: { x: index % 600, y: index % 800 }, end: { x: (index * 7) % 600, y: (index * 3) % 800 } });
+    return document;
+  };
+  const contentsOf = async bytes => {
+    const document = await upstream.PDFDocument.load(bytes);
+    return document.getPages().map(page => {
+      const contents = page.node.Contents();
+      const streams = contents instanceof upstream.PDFArray ? contents.asArray().map(ref => document.context.lookup(ref)) : [contents];
+      return streams.map(stream => Buffer.from(upstream.decodePDFRawStream(stream).decode()).toString('latin1')).join('');
+    });
+  };
+  const plain = await (await build()).save();
+  for (const options of [{ compress: true }, { compress: true, useObjectStreams: true }, { compress: true, useObjectStreams: false }]) {
+    const compressed = await (await build()).save(options);
+    assert.ok(compressed.length < plain.length / 2, `${JSON.stringify(options)}: ${compressed.length} vs ${plain.length}`);
+    assert.deepEqual(await contentsOf(compressed), await contentsOf(plain));
+    const text = Buffer.from(compressed).toString('latin1');
+    assert.ok(/\/Filter \/FlateDecode/.test(text));
+  }
+  assert.equal((await native.PDFDocument.create()).getPageCount(), 0);
+  const base64 = await (await build()).saveAsBase64({ compress: true });
+  assert.ok(Buffer.from(base64, 'base64').length < plain.length / 2);
+});

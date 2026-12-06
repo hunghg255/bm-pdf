@@ -2445,12 +2445,15 @@ pub const Document = struct {
     /// `auto`: classic tables, but object-stream sources keep their
     /// unmodified containers behind a cross-reference stream.
     pub const SaveFormat = enum { auto, classic, object_streams };
-    pub const SaveOptions = struct { format: SaveFormat = .auto, objects_per_stream: u32 = 50 };
+    /// `compress_content`: Flate-compress the page content this document
+    /// drew (as pdf-lib does); otherwise it is written uncompressed, which
+    /// saves faster and produces larger files.
+    pub const SaveOptions = struct { format: SaveFormat = .auto, objects_per_stream: u32 = 50, compress_content: bool = false };
 
     pub fn saveWithOptions(self: *const Document, allocator: Allocator, options: SaveOptions) ![]u8 {
         var arena = @import("arena.zig").Arena.init(allocator);
         defer arena.deinit();
-        var result = try self.buildSnapshot(arena.allocator());
+        var result = try self.buildSnapshotWith(arena.allocator(), null, options.compress_content);
         return switch (options.format) {
             .auto => result.graph.saveAuto(allocator),
             .classic => result.graph.save(allocator),
@@ -2473,6 +2476,10 @@ pub const Document = struct {
     }
 
     fn buildSnapshotSelected(self: *const Document, temporary: Allocator, selected: ?u32) !BuiltSnapshot {
+        return self.buildSnapshotWith(temporary, selected, false);
+    }
+
+    fn buildSnapshotWith(self: *const Document, temporary: Allocator, selected: ?u32, compress_content: bool) !BuiltSnapshot {
         const empty = parser.Object{ .dictionary = &.{} };
         var snapshot = try self.baseSnapshot(temporary);
         const form_references = try temporary.alloc(parser.Object, self.embedded.items.len);
@@ -2625,7 +2632,12 @@ pub const Document = struct {
                 var start: usize = 0;
                 for (0..page.boundaries.items.len + 1) |segment| {
                     const end = if (segment < page.boundaries.items.len) page.boundaries.items[segment] else page.contents.items.len;
-                    try contents.append(temporary, try snapshot.add(.{ .stream = .{ .dictionary = &.{}, .data = page.contents.items[start..end] } }));
+                    const segment_data = page.contents.items[start..end];
+                    const segment_stream: parser.Object = if (compress_content and segment_data.len > 0)
+                        .{ .stream = .{ .dictionary = try temporary.dupe(@import("objects.zig").Entry, &.{.{ .key = "Filter", .value = .{ .name = "FlateDecode" } }}), .data = try @import("deflate_small.zig").zlibLarge(temporary, segment_data) } }
+                    else
+                        .{ .stream = .{ .dictionary = &.{}, .data = segment_data } };
+                    try contents.append(temporary, try snapshot.add(segment_stream));
                     for (page.transforms.items) |event| {
                         if (event.segment == segment) try contents.append(temporary, try snapshot.add(.{ .stream = .{ .dictionary = &.{}, .data = "\nQ\n" } }));
                     }

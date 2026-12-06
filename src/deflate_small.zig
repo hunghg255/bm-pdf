@@ -9,7 +9,6 @@ const Allocator = std.mem.Allocator;
 /// Inputs up to this size go through `zlib`; larger ones use std's encoder.
 pub const limit = 16 * 1024;
 
-const hash_bits = 12;
 const min_match = 3;
 const max_match = 258;
 const max_distance = 32768;
@@ -74,15 +73,42 @@ fn match(writer: *BitWriter, length: u32, distance: u32) void {
     }
 }
 
-fn hash(bytes: []const u8, at: usize) usize {
+fn hash(comptime table_bits: comptime_int, bytes: []const u8, at: usize) usize {
     const word: u32 = @as(u32, bytes[at]) | @as(u32, bytes[at + 1]) << 8 | @as(u32, bytes[at + 2]) << 16;
-    return (word *% 0x9E3779B1) >> (32 - hash_bits);
+    return (word *% 0x9E3779B1) >> (32 - table_bits);
+}
+
+/// Length of the common prefix of bytes[start..] and bytes[at..], at most
+/// `longest`, eight bytes at a time.
+inline fn matchLength(bytes: []const u8, start: usize, at: usize, longest: usize) usize {
+    var length: usize = 0;
+    while (length + 8 <= longest) {
+        const a = std.mem.readInt(u64, bytes[start + length ..][0..8], .little);
+        const b = std.mem.readInt(u64, bytes[at + length ..][0..8], .little);
+        const difference = a ^ b;
+        if (difference != 0) return length + @ctz(difference) / 8;
+        length += 8;
+    }
+    while (length < longest and bytes[start + length] == bytes[at + length]) length += 1;
+    return length;
 }
 
 /// zlib data (header, one fixed-Huffman DEFLATE block, Adler-32) for
 /// `bytes`, which must be at most `limit` long.
 pub fn zlib(allocator: Allocator, bytes: []const u8) ![]u8 {
     std.debug.assert(bytes.len <= limit);
+    return encode(u16, 12, allocator, bytes);
+}
+
+/// The same encoder for inputs of any size (page content streams): greedy
+/// matching over a larger hash table. Several times faster than
+/// std.compress.flate; the fixed code costs some ratio on large inputs.
+pub fn zlibLarge(allocator: Allocator, bytes: []const u8) ![]u8 {
+    if (bytes.len <= limit) return zlib(allocator, bytes);
+    return encode(u32, 13, allocator, bytes);
+}
+
+fn encode(comptime Position: type, comptime table_bits: comptime_int, allocator: Allocator, bytes: []const u8) ![]u8 {
     // Literals take at most 9 bits each.
     const bound = bytes.len + bytes.len / 8 + 16;
     const output = (allocator.rawAlloc(bound, .of(u8), @returnAddress()) orelse return error.OutOfMemory)[0..bound];
@@ -91,12 +117,16 @@ pub fn zlib(allocator: Allocator, bytes: []const u8) ![]u8 {
     output[1] = 0x01;
     var writer = BitWriter{ .output = output, .end = 2 };
     writer.write(3, 3); // final block, fixed codes
-    // Positions plus one (zero: empty); inputs are short enough for u16.
-    var heads: [1 << hash_bits]u16 = @splat(0);
+    // Positions plus one (zero: empty). The small table lives on the stack.
+    const on_stack = Position == u16;
+    var stack_heads: [if (on_stack) 1 << table_bits else 0]Position = undefined;
+    const heads: []Position = if (on_stack) &stack_heads else try allocator.alloc(Position, 1 << table_bits);
+    defer if (!on_stack) allocator.free(heads);
+    @memset(heads, 0);
     var at: usize = 0;
     while (at < bytes.len) {
         if (at + min_match <= bytes.len) {
-            const slot = hash(bytes, at);
+            const slot = hash(table_bits, bytes, at);
             const candidate = heads[slot];
             heads[slot] = @intCast(at + 1);
             if (candidate != 0) {
@@ -104,13 +134,12 @@ pub fn zlib(allocator: Allocator, bytes: []const u8) ![]u8 {
                 const distance = at - start;
                 if (distance <= max_distance) {
                     const longest = @min(max_match, bytes.len - at);
-                    var length: usize = 0;
-                    while (length < longest and bytes[start + length] == bytes[at + length]) length += 1;
+                    const length = matchLength(bytes, start, at, longest);
                     if (length >= min_match) {
                         match(&writer, @intCast(length), @intCast(distance));
                         // Index the positions the match covers.
                         var covered = at + 1;
-                        while (covered < at + length and covered + min_match <= bytes.len) : (covered += 1) heads[hash(bytes, covered)] = @intCast(covered + 1);
+                        while (covered < at + length and covered + min_match <= bytes.len) : (covered += 1) heads[hash(table_bits, bytes, covered)] = @intCast(covered + 1);
                         at += length;
                         continue;
                     }
@@ -131,8 +160,12 @@ pub fn zlib(allocator: Allocator, bytes: []const u8) ![]u8 {
 }
 
 fn roundTrip(data: []const u8) !void {
+    try roundTripWith(zlib, data);
+}
+
+fn roundTripWith(comptime compress: fn (Allocator, []const u8) anyerror![]u8, data: []const u8) !void {
     const allocator = std.testing.allocator;
-    const compressed = try zlib(allocator, data);
+    const compressed = try compress(allocator, data);
     defer allocator.free(compressed);
     const decoded = try @import("inflate.zig").zlib(allocator, compressed, data.len);
     defer allocator.free(decoded);
@@ -166,4 +199,19 @@ test "fixed-code zlib round trips text, runs, noise and every length range" {
         @memcpy(buffer[run..][0..run], buffer[0..run]);
         try roundTrip(buffer[0 .. 2 * run]);
     }
+}
+
+test "large-input encoder round trips content larger than 64 KiB and matches at long distances" {
+    const allocator = std.testing.allocator;
+    const data = try allocator.alloc(u8, 300 * 1024 + 17);
+    defer allocator.free(data);
+    var state: u32 = 11;
+    for (data, 0..) |*byte, index| {
+        state = state *% 1103515245 +% 12345;
+        byte.* = if (index % 7000 < 900) @truncate(state >> 16) else "0.5 0.4 0.6 rg\n10 20 30 20 re\nf\n"[index % 31];
+    }
+    try roundTripWith(zlibLarge, data);
+    try roundTripWith(zlibLarge, data[0..100]);
+    @memset(data, 'q');
+    try roundTripWith(zlibLarge, data);
 }

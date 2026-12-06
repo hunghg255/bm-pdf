@@ -913,6 +913,19 @@ pub const NativeDocument = struct {
         return saved(try self._document.saveWithOptions(savedAllocator(allocator), .{ .format = .object_streams, .objects_per_stream = objects_per_stream }));
     }
 
+    /// Every save option: `format` 0 = auto, 1 = classic table, 2 = object
+    /// streams; `compress_content` Flate-compresses drawn page content.
+    pub fn saveWith(self: *NativeDocument, allocator: std.mem.Allocator, format: u32, objects_per_stream: u32, compress_content: bool) !Saved {
+        try self._document.freezeEmbedded(null);
+        const kind: pdf.Document.SaveFormat = switch (format) {
+            0 => .auto,
+            1 => .classic,
+            2 => .object_streams,
+            else => return error.InvalidSaveFormat,
+        };
+        return saved(try self._document.saveWithOptions(savedAllocator(allocator), .{ .format = kind, .objects_per_stream = objects_per_stream, .compress_content = compress_content }));
+    }
+
     /// `useObjectStreams: false`: always a classic cross-reference table.
     pub fn saveClassic(self: *NativeDocument, allocator: std.mem.Allocator) !Saved {
         try self._document.freezeEmbedded(null);
