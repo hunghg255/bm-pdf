@@ -164,3 +164,29 @@ test('an unresolved source resource fails the copy without changing the destinat
   assert.deepEqual(await destination.save(), before);
   assert.equal(destination.getPageCount(), 1);
 });
+
+test('repeated copyPages from one source see every change made to the source in between', async () => {
+  const { PDFName, PDFNumber } = require('..');
+  const source = await PDFDocument.create();
+  source.addPage([200, 300]);
+  const target = await PDFDocument.create();
+  const sizes = async () => {
+    const [page] = await target.copyPages(source, [0]);
+    target.addPage(page);
+    const reopened = await upstream.PDFDocument.load(await target.save());
+    const last = reopened.getPage(reopened.getPageCount() - 1);
+    return [last.getWidth(), last.node.get(upstream.PDFName.of('Marker'))?.toString()];
+  };
+  assert.deepEqual(await sizes(), [200, undefined]);
+  assert.deepEqual(await sizes(), [200, undefined]);
+  source.getPage(0).setWidth(250);
+  assert.deepEqual(await sizes(), [250, undefined]);
+  // A JS-side edit of a borrowed native object (no native call until flush).
+  source.getPage(0).node.set(PDFName.of('Marker'), PDFNumber.of(7));
+  assert.deepEqual(await sizes(), [250, '7']);
+  source.getPage(0).drawText('later', { font: await source.embedFont(StandardFonts.Helvetica) });
+  const [copied] = await target.copyPages(source, [0]);
+  target.addPage(copied);
+  const text = Buffer.from(await target.save()).toString('latin1');
+  assert.match(text, /\(later\) Tj|<[0-9A-F]+> Tj/);
+});

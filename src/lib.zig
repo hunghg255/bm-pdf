@@ -295,8 +295,11 @@ pub const NativeDocument = struct {
         try self._document.insertExistingPage(index, id);
     }
 
-    pub fn copyPages(self: *NativeDocument, allocator: std.mem.Allocator, donor: *NativeDocument, indices: []const u32) ![]u32 {
-        return self._document.copyPages(&donor._document, indices, allocator);
+    /// `version` is the donor's mutation version (0 when unknown): equal
+    /// nonzero versions mean the donor did not change in between.
+    pub fn copyPages(self: *NativeDocument, allocator: std.mem.Allocator, donor: *NativeDocument, indices: []const u32, version: f64) ![]u32 {
+        const token: u64 = if (version >= 1 and version < 9007199254740992) @intFromFloat(version) else 0;
+        return self._document.copyPagesVersioned(&donor._document, indices, token, allocator);
     }
 
     pub fn getPageIds(self: *NativeDocument, allocator: std.mem.Allocator) ![]u32 {
@@ -660,6 +663,12 @@ pub const NativeDocument = struct {
 
     pub fn embedPage(self: *NativeDocument, id: u32) !void {
         try self._document.freezeEmbedded(id);
+    }
+
+    /// Whether flush would change anything (embedded pages not yet frozen).
+    pub fn hasPendingEmbeds(self: *NativeDocument) bool {
+        for (self._document.embedded.items) |definition| if (definition.frozen == null) return true;
+        return false;
     }
 
     pub fn flush(self: *NativeDocument) !void {

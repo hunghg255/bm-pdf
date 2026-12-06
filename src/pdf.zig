@@ -182,6 +182,14 @@ const ImportBatch = struct {
 /// The source graph merged with the first `applied` import batches. Batches
 /// are only ever appended, so later calls merge just the new ones instead of
 /// rebuilding the whole graph (which made bulk form edits quadratic).
+/// A parsed copy of the document as saved at one JS-side mutation version
+/// (`token`), reused by consecutive copyPages calls while nothing changed.
+const CopySource = struct {
+    arena: std.heap.ArenaAllocator,
+    document: Document,
+    token: u64,
+};
+
 const SnapshotCache = struct {
     arena: std.heap.ArenaAllocator,
     graph: parser.Snapshot,
@@ -204,6 +212,7 @@ pub const Document = struct {
     context_max_id: u32 = 0,
     embedded: std.ArrayList(embedded_pages.Embedded) = .empty,
     snapshot_cache: ?*SnapshotCache = null,
+    copy_source: ?*CopySource = null,
     graph_view: ?*GraphView = null,
     // While a graph view is built, objects synthesized for it (page tree,
     // content streams, unreserved fonts) are numbered from here, away from
@@ -241,6 +250,7 @@ pub const Document = struct {
         self.aliases.deinit(self.allocator);
         self.embedded.deinit(self.allocator);
         self.dropSnapshotCache();
+        self.dropCopySource();
         self.dropGraphView();
         if (self.source) |source| source.deinit(self.allocator);
     }
@@ -251,6 +261,35 @@ pub const Document = struct {
             self.allocator.destroy(cache);
             self.snapshot_cache = null;
         }
+    }
+
+    fn dropCopySource(self: *Document) void {
+        if (self.copy_source) |cache| {
+            cache.document.deinit();
+            cache.arena.deinit();
+            self.allocator.destroy(cache);
+            self.copy_source = null;
+        }
+    }
+
+    /// The document saved and parsed again, memoized under `token` (the
+    /// caller's mutation version: equal tokens promise an unchanged document).
+    fn copySource(self: *Document, token: u64) !*Document {
+        if (self.copy_source) |cache| {
+            if (cache.token == token) return &cache.document;
+            self.dropCopySource();
+        }
+        const cache = try self.allocator.create(CopySource);
+        cache.* = .{ .arena = .init(self.allocator), .document = undefined, .token = token };
+        errdefer {
+            cache.arena.deinit();
+            self.allocator.destroy(cache);
+        }
+        const owned = cache.arena.allocator();
+        const bytes = try self.save(owned);
+        cache.document = try Document.load(owned, bytes);
+        self.copy_source = cache;
+        return &cache.document;
     }
 
     fn refreshSnapshotCache(self: *Document) !*SnapshotCache {
@@ -540,6 +579,12 @@ pub const Document = struct {
     }
 
     pub fn copyPages(self: *Document, donor: *const Document, indices: []const u32, result_allocator: Allocator) ![]u32 {
+        return self.copyPagesVersioned(donor, indices, 0, result_allocator);
+    }
+
+    /// copyPages; a nonzero `token` names the donor's current state, so the
+    /// donor's parsed copy is reused while the token stays the same.
+    pub fn copyPagesVersioned(self: *Document, donor: *const Document, indices: []const u32, token: u64, result_allocator: Allocator) ![]u32 {
         for (indices) |index| if (index >= donor.pages.items.len) return error.InvalidPageIndex;
         if (indices.len > std.math.maxInt(u32) - self.next_id) return error.TooManyPages;
         const ids = try result_allocator.alloc(u32, indices.len);
@@ -547,9 +592,14 @@ pub const Document = struct {
         if (indices.len == 0) return ids;
         var temporary = std.heap.ArenaAllocator.init(self.allocator);
         defer temporary.deinit();
-        const bytes = try donor.save(temporary.allocator());
-        var parsed = try Document.load(temporary.allocator(), bytes);
-        defer parsed.deinit();
+        var local: ?Document = null;
+        defer if (local) |*document| document.deinit();
+        // The cache lives on the donor, which is otherwise only read here.
+        const parsed: *Document = if (token != 0) try @constCast(donor).copySource(token) else blk: {
+            const bytes = try donor.save(temporary.allocator());
+            local = try Document.load(temporary.allocator(), bytes);
+            break :blk &local.?;
+        };
         const batch = try self.newImportBatch();
         errdefer {
             batch.arena.deinit();

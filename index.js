@@ -25,7 +25,7 @@ const standardFontIds = new WeakMap();
 // it and advances the document's version, which invalidates JS-side caches
 // (form field listings). Unknown methods count as mutating, so a missing
 // entry costs speed, never correctness.
-const readOnlyNativeMethods = new Set(['getPageIds', 'getPageCount', 'getSize', 'getBox', 'getRotation', 'getMetadata', 'hasViewerPreferences', 'getViewerPreference', 'contextObjectLimit', 'contextHeaderVersion', 'contextObjectState', 'contextObjectIsStream', 'readContextScalar', 'readContextObject', 'findAnnotationPage', 'customFontWidth', 'customFontHeight', 'customFontSizeAtHeight', 'validateTextOptions', 'formFields', 'formHasXFA', 'buttonCaptions', 'textWidgetInfos', 'isEncrypted', 'graphObject', 'graphReferences', 'graphRoot']);
+const readOnlyNativeMethods = new Set(['getPageIds', 'getPageCount', 'getSize', 'getBox', 'getRotation', 'getMetadata', 'hasViewerPreferences', 'getViewerPreference', 'contextObjectLimit', 'contextHeaderVersion', 'contextObjectState', 'contextObjectIsStream', 'readContextScalar', 'readContextObject', 'findAnnotationPage', 'customFontWidth', 'customFontHeight', 'customFontSizeAtHeight', 'validateTextOptions', 'formFields', 'formHasXFA', 'buttonCaptions', 'textWidgetInfos', 'isEncrypted', 'graphObject', 'graphReferences', 'graphRoot', 'hasPendingEmbeds']);
 const nativeVersions = nativeState.versions;
 // The wrapped methods live on one prototype between each NativeDocument
 // and its class prototype (built once), so tracking a document is cheap.
@@ -722,9 +722,13 @@ class PDFDocument {
     if (!Array.isArray(indices) || indices.some(index => !Number.isInteger(index) || index < 0 || index >= source.getPageCount())) {
       throw new RangeError('Expected valid source page indices');
     }
-    await source.flush();
+    // Flush only what is pending, so an unchanged source keeps its version
+    // and the native side can reuse its parsed copy of the source.
+    await source._flushFonts();
+    if (source._native.hasPendingEmbeds()) source._native.flush();
+    source._flushAssets();
     source.context._flushToNative();
-    const ids = this._native.copyPages(source._native, indices);
+    const ids = this._native.copyPages(source._native, indices, (nativeState.versionOf(source._native) ?? -1) + 1);
     return ids.map(id => {
       const page = new PDFPage(this, id);
       this.#pages.set(id, page);

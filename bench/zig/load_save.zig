@@ -96,7 +96,7 @@ fn copy(allocator: std.mem.Allocator, io: std.Io, path: []const u8) !void {
         for (indices, 0..) |*index, value| index.* = @intCast(value);
         const t1 = std.Io.Clock.awake.now(io);
         for (0..3) |_| {
-            const ids = try document.copyPages(&source, indices, allocator);
+            const ids = try document.copyPagesVersioned(&source, indices, 1, allocator);
             defer allocator.free(ids);
             for (ids) |id| try document.insertExistingPage(@intCast(document.pages.items.len), id);
         }
