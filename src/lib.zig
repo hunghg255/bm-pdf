@@ -66,8 +66,8 @@ const SavedBuffer = struct {
     }
 };
 
-/// Large saved PDFs live in huge-page mappings (see huge_pages.zig).
-const saved_allocator = @import("huge_pages.zig").allocator;
+/// Saved PDFs: see saved_blocks.zig.
+const saved_allocator = @import("saved_blocks.zig").allocator;
 
 fn savedAllocator(call: std.mem.Allocator) std.mem.Allocator {
     return if (is_wasm) call else saved_allocator;
@@ -865,4 +865,3 @@ pub const NativeDocument = struct {
 comptime {
     napi.module(@This());
 }
-

@@ -29,6 +29,7 @@ test {
     _ = @import("parser.zig");
     _ = @import("huge_pages.zig");
     _ = @import("warm_pool.zig");
+    _ = @import("saved_blocks.zig");
     _ = @import("deflate_small.zig");
     _ = @import("filters.zig");
     _ = @import("inflate.zig");
