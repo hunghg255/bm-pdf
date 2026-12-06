@@ -24,14 +24,21 @@ pub const max_block = 8 * 1024 * 1024;
 /// 64 KiB steps up to 1 MiB, then 256 KiB steps up to 8 MiB.
 const small_classes = 16;
 const class_count = small_classes + 28;
-const per_class = 8;
+const per_class = 32;
 /// Bytes kept mapped and unused, prepared or freed.
-const reserve_limit = 32 * 1024 * 1024;
+const reserve_limit = 64 * 1024 * 1024;
 
 fn classOf(length: usize) ?u8 {
     if (length < min_block or length > max_block) return null;
     if (length <= 1024 * 1024) return @intCast((length + 64 * 1024 - 1) / (64 * 1024) - 1);
     return @intCast(small_classes + (length - 1024 * 1024 + 256 * 1024 - 1) / (256 * 1024) - 1);
+}
+
+/// The largest size class of at most `length` bytes (`length >= min_block`).
+fn largestClassWithin(length: usize) u8 {
+    if (length >= max_block) return class_count - 1;
+    if (length < 1024 * 1024 + 256 * 1024) return @intCast(@min(length, 1024 * 1024) / (64 * 1024) - 1);
+    return @intCast(small_classes + (length - 1024 * 1024) / (256 * 1024) - 1);
 }
 
 fn classSize(class: u8) usize {
@@ -274,13 +281,43 @@ fn alloc(_: *anyopaque, length: usize, alignment: std.mem.Alignment, return_addr
             break;
         }
     }
+    // The tail of a larger block goes back to the reserve as blocks of
+    // smaller sizes, already faulted in (unmapping it would throw away the
+    // thread's work and make it fault the same bytes in again).
+    var tail: Evicted = .{};
+    if (block) |found| {
+        var at = size;
+        var rest = excess;
+        while (rest >= min_block) {
+            const piece = largestClassWithin(rest);
+            const piece_size = classSize(piece);
+            const piece_block: Block = @alignCast(found + at);
+            if (ready_count[piece] < per_class) {
+                ready[piece][ready_count[piece]] = piece_block;
+                ready_count[piece] += 1;
+                reserve_bytes += piece_size;
+            } else if (tail.count < tail.blocks.len) {
+                tail.blocks[tail.count] = piece_block;
+                tail.sizes[tail.count] = piece_size;
+                tail.count += 1;
+            } else break;
+            at += piece_size;
+            rest -= piece_size;
+        }
+        if (rest != 0) {
+            // Whatever is left (never more than the pieces could not take).
+            if (tail.count < tail.blocks.len) {
+                tail.blocks[tail.count] = @alignCast(found + at);
+                tail.sizes[tail.count] = rest;
+                tail.count += 1;
+            }
+        }
+    }
     const short = ready_count[class] < target[class];
     release();
+    tail.retire();
     if (short) signal();
-    const result = if (block) |found| result: {
-        if (excess != 0) retireBlock(@alignCast(found + size), excess);
-        break :result found;
-    } else mapBlock(size) orelse return null;
+    const result = block orelse mapBlock(size) orelse return null;
     acquire();
     const registered = live.put(backing, @intFromPtr(result), class);
     release();
