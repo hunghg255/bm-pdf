@@ -19,8 +19,8 @@ unique implementation. Symbols and built-in base-class members are excluded.
 - Exports: 311; shape-present-unverified: 311.
 - Members: 2114; declared public members: 1361.
 - Member instance-state-uninspected: 263.
-- Member missing: 154.
-- Member shape-present-unverified: 1697.
+- Member missing: 137.
+- Member shape-present-unverified: 1714.
 - Upstream test files: 65; native Node test files: 47.
 
 ## Export Matrix
@@ -165,7 +165,7 @@ unique implementation. Symbols and built-in base-class members are excluded.
 | `UnexpectedObjectTypeError` | shape-present-unverified | 0 | 0 | 0 |
 | `UnrecognizedStreamTypeError` | shape-present-unverified | 0 | 0 | 0 |
 | `UnsupportedEncodingError` | shape-present-unverified | 0 | 0 | 0 |
-| `ViewerPreferences` | shape-present-unverified | 42 | 15 | 1 |
+| `ViewerPreferences` | shape-present-unverified | 42 | 0 | 1 |
 | `addRandomSuffix` | shape-present-unverified | 0 | 0 | 0 |
 | `adjustDimsForRotation` | shape-present-unverified | 0 | 0 | 0 |
 | `appendBezierCurve` | shape-present-unverified | 0 | 0 | 0 |

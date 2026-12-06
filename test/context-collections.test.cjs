@@ -1,5 +1,8 @@
 'use strict';
 
+// Saves the native graph as it is, without first writing pending JS edits.
+const rawSave = document => Object.getPrototypeOf(document._native).save.call(document._native);
+
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const { mkdirSync, writeFileSync } = require('node:fs');
@@ -135,20 +138,20 @@ test('borrowed nested parse failures leave the native graph unchanged and permit
   }
   root.set(native.PDFName.of('Broken'), new Invalid());
   await assert.rejects(document.save());
-  assert.deepEqual(document._native.save(), original);
+  assert.deepEqual(rawSave(document), original);
   root.set(native.PDFName.of('Broken'), native.PDFString.of('fixed'));
   const parsed = await upstream.PDFDocument.load(await document.save(), { updateMetadata: false });
   assert.equal(parsed.context.lookup(input.root).lookup(upstream.PDFName.of('Broken')).asString(), 'fixed');
 });
 
-test('unchanged borrowed collections refresh after native replacement without replaying stale bytes', async () => {
+test('unchanged borrowed collections refresh in place after native replacement without replaying stale bytes', async () => {
   const input = await fixture(false);
   const document = await native.PDFDocument.load(input.bytes, { updateMetadata: false });
   const reference = references(input, native).root;
   const before = document.context.lookup(reference);
   document._native.syncContextObjects([{ reference: { id: reference.objectNumber, generation: reference.generationNumber }, data: Buffer.from('<< /Changed 7 >>') }]);
   const changed = document.context.lookup(reference, native.PDFDict);
-  assert.notEqual(changed, before);
+  assert.equal(changed, before);
   assert.equal(changed.lookup(native.PDFName.of('Changed')).asNumber(), 7);
   const parsed = await upstream.PDFDocument.load(await document.save(), { updateMetadata: false });
   assert.equal(parsed.context.lookup(input.root).lookup(upstream.PDFName.of('Changed')).asNumber(), 7);
@@ -180,7 +183,7 @@ test('copying and embedding consume pending source collection edits without requ
   assert.deepEqual(reports[1], reports[0]);
 });
 
-test('managed structures remain explicitly blocked rather than being generic dictionary copies', async () => {
+test('managed structures read as pdf-lib typed dictionaries and stay blocked for whole-object edits', async () => {
   const input = await fixture(false);
   const source = await upstream.PDFDocument.load(input.bytes, { updateMetadata: false });
   const nested = source.context.register(source.context.obj({ Child: { Type: 'Page' } }));
@@ -188,9 +191,9 @@ test('managed structures remain explicitly blocked rather than being generic dic
   const page = source.getPage(0);
   for (const reference of [source.context.trailerInfo.Root, source.catalog.get(upstream.PDFName.of('Pages')), page.ref]) {
     const selected = native.PDFRef.of(reference.objectNumber, reference.generationNumber);
-    assert.throws(() => document.context.lookup(selected), /managed structure semantics/);
+    assert.ok(document.context.lookup(selected) instanceof native.PDFDict);
     assert.throws(() => document.context.assign(selected, native.PDFNull), /Editing existing native graph/);
     assert.throws(() => document.context.delete(selected), /Deleting existing native graph/);
   }
-  assert.throws(() => document.context.lookup(native.PDFRef.of(nested.objectNumber, nested.generationNumber)), /managed structure semantics/);
+  assert.ok(document.context.lookup(native.PDFRef.of(nested.objectNumber, nested.generationNumber)).lookup(native.PDFName.of('Child')) instanceof native.PDFPageLeaf);
 });

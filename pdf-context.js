@@ -8,6 +8,12 @@ const { PDFObject, PDFRef, PDFName, PDFNumber, PDFBool, PDFNull, PDFString, PDFH
 const { PDFArray, PDFDict } = require('./collection-objects');
 const { PDFRawStream, PDFContentStream } = require('./stream-objects');
 const { PDFHeader } = require('./document-structures');
+const { versions: nativeVersions } = require('./native-state');
+
+// Native calls the context itself makes to read and write the graph.
+const bridgeMethod = /^(graph|readContext|contextObject|claimContext|nextContext|contextHeader)/;
+// Native calls that only add page content; borrowed objects need no refresh.
+const contentOnly = /^(draw|push|validate|customFont|embedCustomFont|updateCustomFont|embedStandardFont|embedImage|resetPosition|graph|readContext|contextObject|claimContext|nextContext|contextHeader)/;
 
 class UnexpectedObjectTypeError extends Error {
   constructor(expected, actual) {
@@ -50,6 +56,53 @@ function streamBytes(contents) {
   return Uint8Array.from({ length: contents.length }, (_, index) => contents.charCodeAt(index));
 }
 
+// Dictionaries read from a document keep pdf-lib's typed classes.
+function typedDictionary(map, context) {
+  const type = map.get(PDFName.of('Type'));
+  if (type === PDFName.of('Page') || type === PDFName.of('Pages') || type === PDFName.of('Catalog')) {
+    const compat = require('./compat.js');
+    if (type === PDFName.of('Page')) return compat.PDFPageLeaf.fromMapWithContext(map, context, false);
+    if (type === PDFName.of('Pages')) return compat.PDFPageTree.fromMapWithContext(map, context);
+    return compat.PDFCatalog.fromMapWithContext(map, context);
+  }
+  return PDFDict.fromMapWithContext(map, context);
+}
+
+// Updates `target` to equal `source` while keeping the identity of every
+// nested dictionary, array and stream that still has the same shape, so
+// objects handed out earlier observe changes made natively.
+function mergeInto(target, source) {
+  if (target instanceof PDFRawStream && source instanceof PDFRawStream) {
+    mergeInto(target.dict, source.dict);
+    target.contents = source.contents;
+    return true;
+  }
+  if (target instanceof PDFDict && source instanceof PDFDict && !(target instanceof PDFRawStream)) {
+    for (const key of [...target.dict.keys()]) if (!source.dict.has(key)) target.dict.delete(key);
+    for (const [key, value] of source.dict) {
+      const current = target.dict.get(key);
+      if (!(current !== undefined && current.constructor === value.constructor && mergeInto(current, value))) target.dict.set(key, value);
+    }
+    return true;
+  }
+  if (target instanceof PDFArray && source instanceof PDFArray) {
+    if (target.array.length !== source.array.length) { target.array.splice(0, target.array.length, ...source.array); return true; }
+    for (let index = 0; index < source.array.length; index++) {
+      const current = target.array[index];
+      const value = source.array[index];
+      if (!(current.constructor === value.constructor && mergeInto(current, value))) target.array[index] = value;
+    }
+    return true;
+  }
+  return false;
+}
+
+function entryBytes(dictionary) {
+  const entries = new Map();
+  for (const [key, value] of dictionary.dict) entries.set(key, serializeObject(value));
+  return entries;
+}
+
 class PDFContext {
   #document;
   #standalone;
@@ -59,6 +112,9 @@ class PDFContext {
   #persisted = new Set();
   #deleted = new Set();
   #borrowed = new Map();
+  #graphStale = true;
+  #hooked = false;
+  #syncing = false;
   constructor(document) {
     this.#document = document;
     this.#standalone = document ? undefined : new NativeDocument();
@@ -111,15 +167,37 @@ class PDFContext {
     if (this.#objects.has(value)) return this.#objects.get(value);
     if (this.#ownedNumbers.has(encoded.id)) return undefined;
     const cached = this.#borrowed.get(value);
-    if (cached?.baseline && !cached.baseline.equals(serializeBorrowed(cached.object))) {
-      this.assign(value, cached.object);
-      return cached.object;
+    // JS edits reach the graph before it is read again.
+    // (An edit the graph rejects stays pending; save reports it.)
+    if (cached?.baseline && !this.#syncing && !cached.baseline.equals(serializeBorrowed(cached.object))) {
+      try { this._flushToNative(); } catch { return cached.object; }
     }
-    const nodes = this._native.readContextObject(encoded);
-    const descriptor = nodes[0].value;
-    if (descriptor.kind === 'Missing') { this.#borrowed.delete(value); return undefined; }
-    if (nodes.some(node => node.value.kind === 'Unsupported')) { this.#borrowed.delete(value); throw new Error('Reading existing native graph compound objects with managed structure semantics is not implemented yet'); }
+    const read = this.#read(encoded);
+    if (!read) { this.#borrowed.delete(value); return undefined; }
+    const { nodes, managed } = read;
     if (cached && cached.nodes.length === nodes.length && nodes.every((node, index) => equalNode(node, cached.nodes[index]))) return cached.object;
+    const fresh = this.#build(nodes);
+    let object = fresh;
+    if (cached && cached.object.constructor === fresh.constructor && mergeInto(cached.object, fresh)) object = cached.object;
+    this.#remember(value, { nodes, object, managed });
+    return object;
+  }
+  // Reads an object from the native document: plain objects from its stored
+  // graph, managed structures (pages, catalog, fonts, images, the page tree)
+  // from the graph as it would be saved now.
+  #read(encoded) {
+    let nodes = this._native.readContextObject(encoded);
+    let managed = false;
+    if (this.#document && (nodes[0].value.kind === 'Missing' || nodes.some(node => node.value.kind === 'Unsupported'))) {
+      if (this.#graphStale) { this._native.graphInvalidate(); this.#graphStale = false; }
+      nodes = this._native.graphObject(encoded);
+      managed = true;
+    }
+    if (nodes[0].value.kind === 'Missing') return undefined;
+    if (nodes.some(node => node.value.kind === 'Unsupported')) throw new Error('Reading existing native graph compound objects with managed structure semantics is not implemented yet');
+    return { nodes, managed };
+  }
+  #build(nodes) {
     let position = 0;
     const read = () => {
       const node = nodes[position++];
@@ -130,16 +208,92 @@ class PDFContext {
         return array;
       }
       if (node.value.kind === 'Dictionary') {
-        const dictionary = PDFDict.withContext(this);
-        for (let index = 0; index < node.count; index++) { const key = read(); dictionary.set(key, read()); }
-        return dictionary;
+        const map = new Map();
+        for (let index = 0; index < node.count; index++) { const key = read(); map.set(key, read()); }
+        return typedDictionary(map, this);
       }
       return this._scalarObject(node.value);
     };
-    const object = read();
-    const baseline = object instanceof PDFArray || object instanceof PDFDict || object instanceof PDFRawStream ? serializeBorrowed(object) : undefined;
-    this.#borrowed.set(value, { nodes, object, baseline });
-    return object;
+    return read();
+  }
+  #remember(reference, entry) {
+    const { object } = entry;
+    entry.baseline = object instanceof PDFArray || object instanceof PDFDict || object instanceof PDFRawStream ? serializeBorrowed(object) : undefined;
+    if (entry.managed && object instanceof PDFDict) entry.entries = entryBytes(object);
+    this.#borrowed.set(reference, entry);
+    this.#hook();
+  }
+  // Once objects are borrowed, edits made to them in JS reach the native
+  // document before each native call, and native changes reach them after.
+  #hook() {
+    if (this.#hooked || !this.#document) return;
+    const state = nativeVersions.get(this._native);
+    if (!state) return;
+    this.#hooked = true;
+    state.hooks = {
+      // Content drawing never reads graph objects, so it skips the sync.
+      before: name => { if (!this.#syncing && !contentOnly.test(name)) this._flushToNative(); },
+      after: name => { if (!this.#syncing) { this.#graphStale = true; if (!contentOnly.test(name)) this._refreshBorrowed(); } },
+    };
+  }
+  // Borrowed objects edited in JS are written through to the native graph
+  // (they stay borrowed, so later native changes still reach them).
+  _pushEdits() {
+    if (this.#syncing) return;
+    this.#syncing = true;
+    try {
+      const edits = [];
+      const written = [];
+      for (const [reference, entry] of [...this.#borrowed]) {
+        if (!entry.baseline) continue;
+        const data = serializeBorrowed(entry.object);
+        if (entry.baseline.equals(data)) continue;
+        if (entry.managed) { this.#writeManaged(reference, entry); continue; }
+        edits.push({ reference: nativeRef(reference), data });
+        written.push(reference);
+      }
+      if (!edits.length) return;
+      this._native.syncContextObjects(edits);
+      this.#graphStale = true;
+      for (const reference of written) {
+        const entry = this.#borrowed.get(reference);
+        const read = this.#read(nativeRef(reference));
+        if (read) this.#remember(reference, { nodes: read.nodes, object: entry.object, managed: read.managed });
+      }
+    } finally { this.#syncing = false; }
+  }
+  #writeManaged(reference, entry) {
+    const object = entry.object;
+    const pageId = this.#document._pageIdForRef?.(reference);
+    const isRoot = pageId === undefined && this.#document._rootRef?.() === reference;
+    if (!(object instanceof PDFDict) || (pageId === undefined && !isRoot)) throw new Error('Editing existing native graph managed structures or conflicting generations is not implemented yet');
+    const current = entryBytes(object);
+    const keys = new Set([...current.keys(), ...entry.entries.keys()]);
+    for (const key of keys) {
+      const now = current.get(key);
+      const before = entry.entries.get(key);
+      if (now && before && now.equals(before)) continue;
+      const name = key.decodeText();
+      if (pageId !== undefined) this._native.setPageEntry(pageId, name, now ?? null);
+      else this._native.setCatalogEntry(name, now ?? null);
+    }
+    entry.entries = current;
+    entry.baseline = serializeBorrowed(object);
+    this.#graphStale = true;
+  }
+  _refreshBorrowed() {
+    this.#syncing = true;
+    try {
+      for (const [reference, entry] of [...this.#borrowed]) {
+        if (entry.managed) continue;
+        const read = this.#read(nativeRef(reference));
+        if (!read) { this.#borrowed.delete(reference); continue; }
+        if (entry.nodes.length === read.nodes.length && read.nodes.every((node, index) => equalNode(node, entry.nodes[index]))) continue;
+        const fresh = this.#build(read.nodes);
+        if (!(entry.object.constructor === fresh.constructor && mergeInto(entry.object, fresh))) entry.object = fresh;
+        this.#remember(reference, { nodes: read.nodes, object: entry.object, managed: read.managed });
+      }
+    } finally { this.#syncing = false; }
   }
   _scalarObject(descriptor) {
     let object;
@@ -168,13 +322,23 @@ class PDFContext {
     throw new UnexpectedObjectTypeError(types, result);
   }
   getObjectRef(object) {
-    if (this.#document && object === this.#document.catalog) throw new Error('Reading existing native graph objects is not implemented yet');
     for (const [reference, entry] of this.#borrowed) if (entry.object === object) return reference;
     for (const [reference, value] of this.#objects) if (value === object) return reference;
     return undefined;
   }
   enumerateIndirectObjects() {
-    if (this.#document) throw new Error('Enumerating the full native document graph is not implemented yet');
+    if (this.#document) {
+      this._pushEdits();
+      this._flushToNative();
+      if (this.#graphStale) { this._native.graphInvalidate(); this.#graphStale = false; }
+      const result = [];
+      for (const reference of this._native.graphReferences()) {
+        const ref = PDFRef.of(reference.id, reference.generation);
+        const object = this._resolve(ref);
+        if (object !== undefined) result.push([ref, object]);
+      }
+      return result;
+    }
     return [...this.#objects].sort(([first], [second]) => first.objectNumber - second.objectNumber);
   }
   obj(literal) {
@@ -209,10 +373,12 @@ class PDFContext {
     return this.popGraphicsStateContentStreamRef;
   }
   _flushToNative() {
-    for (const [reference, entry] of [...this.#borrowed]) {
-      if (entry.object instanceof PDFRawStream) entry.object.updateDict();
-      if (entry.baseline && !entry.baseline.equals(serializeBorrowed(entry.object))) this.assign(reference, entry.object);
-    }
+    if (this.#syncing) return;
+    this._pushEdits();
+    this.#syncing = true;
+    try { this.#flushOwned(); } finally { this.#syncing = false; }
+  }
+  #flushOwned() {
     const entries = [...this.#objects].sort(([first], [second]) => first.objectNumber - second.objectNumber);
     const generations = new Set();
     for (const [reference] of entries) {
@@ -233,7 +399,7 @@ class PDFContext {
     if (edits.length) for (const [reference, data] of unchanged) {
       if (this._native.contextObjectIsStream(nativeRef(reference))) edits.push({ reference: nativeRef(reference), data });
     }
-    this._native.syncContextObjects(edits);
+    if (edits.length) { this._native.syncContextObjects(edits); this.#graphStale = true; }
     for (const reference of deleted) { this.#flushed.delete(reference); this.#persisted.delete(reference); this.#deleted.delete(reference); }
     for (const [reference, data] of serialized) {
       this.#flushed.set(reference, data);

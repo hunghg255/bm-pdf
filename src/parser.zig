@@ -277,7 +277,12 @@ pub const Source = struct {
         entry.loading = true;
         defer entry.loading = false;
         if (entry.compressed) |compressed| {
-            const container = try self.objectStream(compressed.container, depth + 1);
+            const container = self.objectStream(compressed.container, depth + 1) catch |failure| {
+                // Encrypted object streams (loaded with ignore_encryption)
+                // cannot be decoded; their objects read as null.
+                if (self.ignore_encryption and failure != error.OutOfMemory and self.trailer.get("Encrypt") != null) return .null;
+                return failure;
+            };
             const index = compressed.index;
             if (index >= container.ids.len or container.ids[index] != reference.id) return error.InvalidObjectStreamIndex;
             const start = container.first + container.offsets[index];

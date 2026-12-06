@@ -262,10 +262,10 @@ test('partial context bridge rejects unsupported existing graph access rather th
   const document = await native.PDFDocument.create({ updateMetadata: false });
   const page = document.addPage();
   const context = document.context;
-  assert.throws(() => context.lookup(page.ref), /Reading existing native graph/);
+  assert.ok(context.lookup(page.ref) instanceof native.PDFPageLeaf);
   assert.throws(() => context.assign(page.ref, context.obj({ Type: 'Page' })), /Editing existing native graph/);
   assert.throws(() => context.delete(page.ref), /Deleting existing native graph/);
-  assert.throws(() => context.enumerateIndirectObjects(), /Enumerating the full native/);
+  assert.ok(context.enumerateIndirectObjects().some(([reference]) => reference === page.ref));
   assert.throws(() => context.largestObjectNumber, /Full document graph counters/);
   const differentGeneration = native.PDFRef.of(page.ref.objectNumber, page.ref.generationNumber + 1);
   assert.equal(context.lookup(differentGeneration), undefined);
@@ -273,7 +273,7 @@ test('partial context bridge rejects unsupported existing graph access rather th
   assert.throws(() => context.assign(differentGeneration, native.PDFNull), /Editing existing native graph/);
   const originalUser = context.register(context.obj({ BeforeLoad: true }));
   const loaded = await native.PDFDocument.load(await document.save(), { updateMetadata: false });
-  assert.throws(() => loaded.context.lookup(loaded.getPage(0).ref), /Reading existing native graph/);
+  assert.ok(loaded.context.lookup(loaded.getPage(0).ref) instanceof native.PDFPageLeaf);
   assert.equal(loaded.context.lookup(originalUser, native.PDFDict).lookup(native.PDFName.of('BeforeLoad')).asBoolean(), true);
   const own = loaded.context.register(loaded.context.obj({ LoadedAppend: true }));
   const parsed = await upstream.PDFDocument.load(await loaded.save(), { updateMetadata: false });

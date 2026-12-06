@@ -407,6 +407,8 @@ fn visit(snapshot: *parser.Snapshot, raw: Object, allocator: Allocator, decode: 
     var nonterminal = false;
     if (kids == .array) {
         for (kids.array) |kid| {
+            // pdf-lib normalizes a merged field/widget to /Kids [itself].
+            if (kid == .reference and std.meta.eql(kid.reference, raw.reference)) continue;
             const dictionary = try snapshot.dereference(kid);
             if (dictionary == .dictionary and dictionary.get("T") != null) nonterminal = true;
         }
@@ -523,6 +525,7 @@ pub fn create(snapshot: *parser.Snapshot, kind: Kind, name: []const u8, decode: 
             const kids = try resolveKey(snapshot, child_dictionary, "Kids");
             var branch = false;
             if (kids == .array) for (kids.array) |kid| {
+                if (kid == .reference and std.meta.eql(kid.reference, child.reference)) continue;
                 if ((try snapshot.dereference(kid)).get("T") != null) branch = true;
             };
             if (!branch) return error.FieldAlreadyExists;

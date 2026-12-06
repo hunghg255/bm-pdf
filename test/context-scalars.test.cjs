@@ -51,7 +51,7 @@ test('loaded classic/object-stream scalar refs expose their real classes, lexeme
     assert.equal(document.context.lookupMaybe(toRef(input.references[2]), native.PDFNumber), undefined);
     assert.equal(document.context.lookupMaybe(toRef(input.references[2]), native.PDFNull), native.PDFNull);
     assert.throws(() => document.context.lookup(toRef(input.references[4]), native.PDFHexString), native.UnexpectedObjectTypeError);
-    assert.throws(() => document.context.lookup(document.getPage(0).ref), /compound objects/);
+    assert.ok(document.context.lookup(document.getPage(0).ref) instanceof native.PDFPageLeaf);
   }
 });
 

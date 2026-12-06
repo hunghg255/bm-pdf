@@ -11,6 +11,8 @@ const ImageAlignment = Object.freeze({ Left: 0, Center: 1, Right: 2, 0: 'Left', 
 
 class PDFField {
   constructor(form, info) { this.doc = form.doc; this._form = form; this.ref = PDFRef.of(info.reference.id, info.reference.generation); references.set(this, info.reference); }
+  /** pdf-lib's PDFAcroField over this field's dictionary in the native graph. */
+  get acroField() { return require('./compat.js').createPDFAcroField(this.doc.context.lookup(this.ref), this.ref); }
   _info() {
     const reference = references.get(this);
     const info = this._form._infoMap().get(key(reference));

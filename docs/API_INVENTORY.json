@@ -16,8 +16,8 @@
     "members": 2114,
     "memberStatuses": {
       "instance-state-uninspected": 263,
-      "missing": 154,
-      "shape-present-unverified": 1697
+      "missing": 137,
+      "shape-present-unverified": 1714
     },
     "declaredPublicMembers": 1361
   },
@@ -13047,7 +13047,7 @@
           "scope": "instance",
           "visibility": "public",
           "expectedKind": "absent",
-          "actualKind": "absent",
+          "actualKind": "accessor",
           "status": "instance-state-uninspected",
           "declaration": {
             "file": "node_modules/pdf-lib/cjs/api/form/PDFButton.d.ts",
@@ -14251,7 +14251,7 @@
           "scope": "instance",
           "visibility": "public",
           "expectedKind": "absent",
-          "actualKind": "absent",
+          "actualKind": "accessor",
           "status": "instance-state-uninspected",
           "declaration": {
             "file": "node_modules/pdf-lib/cjs/api/form/PDFCheckBox.d.ts",
@@ -16957,7 +16957,7 @@
           "scope": "instance",
           "visibility": "public",
           "expectedKind": "absent",
-          "actualKind": "absent",
+          "actualKind": "accessor",
           "status": "instance-state-uninspected",
           "declaration": {
             "file": "node_modules/pdf-lib/cjs/api/PDFDocument.d.ts",
@@ -18031,7 +18031,7 @@
           "scope": "instance",
           "visibility": "public",
           "expectedKind": "absent",
-          "actualKind": "absent",
+          "actualKind": "accessor",
           "status": "instance-state-uninspected",
           "declaration": {
             "file": "node_modules/pdf-lib/cjs/api/form/PDFDropdown.d.ts",
@@ -19153,7 +19153,7 @@
           "scope": "instance",
           "visibility": "public",
           "expectedKind": "absent",
-          "actualKind": "absent",
+          "actualKind": "accessor",
           "status": "instance-state-uninspected",
           "declaration": {
             "file": "node_modules/pdf-lib/cjs/api/form/PDFField.d.ts",
@@ -24827,7 +24827,7 @@
           "scope": "instance",
           "visibility": "public",
           "expectedKind": "absent",
-          "actualKind": "absent",
+          "actualKind": "accessor",
           "status": "instance-state-uninspected",
           "declaration": {
             "file": "node_modules/pdf-lib/cjs/api/form/PDFOptionList.d.ts",
@@ -26333,7 +26333,7 @@
           "scope": "instance",
           "visibility": "public",
           "expectedKind": "absent",
-          "actualKind": "absent",
+          "actualKind": "accessor",
           "status": "instance-state-uninspected",
           "declaration": {
             "file": "node_modules/pdf-lib/cjs/api/PDFPage.d.ts",
@@ -29448,7 +29448,7 @@
           "scope": "instance",
           "visibility": "public",
           "expectedKind": "absent",
-          "actualKind": "absent",
+          "actualKind": "accessor",
           "status": "instance-state-uninspected",
           "declaration": {
             "file": "node_modules/pdf-lib/cjs/api/form/PDFRadioGroup.d.ts",
@@ -30546,7 +30546,7 @@
           "scope": "instance",
           "visibility": "public",
           "expectedKind": "absent",
-          "actualKind": "absent",
+          "actualKind": "accessor",
           "status": "instance-state-uninspected",
           "declaration": {
             "file": "node_modules/pdf-lib/cjs/api/form/PDFSignature.d.ts",
@@ -31631,7 +31631,7 @@
           "scope": "instance",
           "visibility": "public",
           "expectedKind": "absent",
-          "actualKind": "absent",
+          "actualKind": "accessor",
           "status": "instance-state-uninspected",
           "declaration": {
             "file": "node_modules/pdf-lib/cjs/api/form/PDFTextField.d.ts",
@@ -35556,8 +35556,8 @@
           "scope": "instance",
           "visibility": "public",
           "expectedKind": "function",
-          "actualKind": "absent",
-          "status": "missing",
+          "actualKind": "function",
+          "status": "shape-present-unverified",
           "declaration": {
             "file": "node_modules/pdf-lib/cjs/core/interactive/ViewerPreferences.d.ts",
             "inheritedFrom": null,
@@ -35574,8 +35574,8 @@
           "scope": "instance",
           "visibility": "public",
           "expectedKind": "function",
-          "actualKind": "absent",
-          "status": "missing",
+          "actualKind": "function",
+          "status": "shape-present-unverified",
           "declaration": {
             "file": "node_modules/pdf-lib/cjs/core/interactive/ViewerPreferences.d.ts",
             "inheritedFrom": null,
@@ -35592,8 +35592,8 @@
           "scope": "instance",
           "visibility": "public",
           "expectedKind": "function",
-          "actualKind": "absent",
-          "status": "missing",
+          "actualKind": "function",
+          "status": "shape-present-unverified",
           "declaration": {
             "file": "node_modules/pdf-lib/cjs/core/interactive/ViewerPreferences.d.ts",
             "inheritedFrom": null,
@@ -35610,8 +35610,8 @@
           "scope": "instance",
           "visibility": "public",
           "expectedKind": "function",
-          "actualKind": "absent",
-          "status": "missing",
+          "actualKind": "function",
+          "status": "shape-present-unverified",
           "declaration": {
             "file": "node_modules/pdf-lib/cjs/core/interactive/ViewerPreferences.d.ts",
             "inheritedFrom": null,
@@ -35628,8 +35628,8 @@
           "scope": "instance",
           "visibility": "public",
           "expectedKind": "function",
-          "actualKind": "absent",
-          "status": "missing",
+          "actualKind": "function",
+          "status": "shape-present-unverified",
           "declaration": {
             "file": "node_modules/pdf-lib/cjs/core/interactive/ViewerPreferences.d.ts",
             "inheritedFrom": null,
@@ -35646,8 +35646,8 @@
           "scope": "instance",
           "visibility": "public",
           "expectedKind": "function",
-          "actualKind": "absent",
-          "status": "missing",
+          "actualKind": "function",
+          "status": "shape-present-unverified",
           "declaration": {
             "file": "node_modules/pdf-lib/cjs/core/interactive/ViewerPreferences.d.ts",
             "inheritedFrom": null,
@@ -35664,8 +35664,8 @@
           "scope": "instance",
           "visibility": "public",
           "expectedKind": "function",
-          "actualKind": "absent",
-          "status": "missing",
+          "actualKind": "function",
+          "status": "shape-present-unverified",
           "declaration": {
             "file": "node_modules/pdf-lib/cjs/core/interactive/ViewerPreferences.d.ts",
             "inheritedFrom": null,
@@ -35682,8 +35682,8 @@
           "scope": "instance",
           "visibility": "public",
           "expectedKind": "function",
-          "actualKind": "absent",
-          "status": "missing",
+          "actualKind": "function",
+          "status": "shape-present-unverified",
           "declaration": {
             "file": "node_modules/pdf-lib/cjs/core/interactive/ViewerPreferences.d.ts",
             "inheritedFrom": null,
@@ -35700,8 +35700,8 @@
           "scope": "instance",
           "visibility": "public",
           "expectedKind": "function",
-          "actualKind": "absent",
-          "status": "missing",
+          "actualKind": "function",
+          "status": "shape-present-unverified",
           "declaration": {
             "file": "node_modules/pdf-lib/cjs/core/interactive/ViewerPreferences.d.ts",
             "inheritedFrom": null,
@@ -35718,8 +35718,8 @@
           "scope": "instance",
           "visibility": "public",
           "expectedKind": "function",
-          "actualKind": "absent",
-          "status": "missing",
+          "actualKind": "function",
+          "status": "shape-present-unverified",
           "declaration": {
             "file": "node_modules/pdf-lib/cjs/core/interactive/ViewerPreferences.d.ts",
             "inheritedFrom": null,
@@ -35736,8 +35736,8 @@
           "scope": "instance",
           "visibility": "public",
           "expectedKind": "function",
-          "actualKind": "absent",
-          "status": "missing",
+          "actualKind": "function",
+          "status": "shape-present-unverified",
           "declaration": {
             "file": "node_modules/pdf-lib/cjs/core/interactive/ViewerPreferences.d.ts",
             "inheritedFrom": null,
@@ -35754,8 +35754,8 @@
           "scope": "instance",
           "visibility": "public",
           "expectedKind": "function",
-          "actualKind": "absent",
-          "status": "missing",
+          "actualKind": "function",
+          "status": "shape-present-unverified",
           "declaration": {
             "file": "node_modules/pdf-lib/cjs/core/interactive/ViewerPreferences.d.ts",
             "inheritedFrom": null,
@@ -35772,8 +35772,8 @@
           "scope": "instance",
           "visibility": "public",
           "expectedKind": "function",
-          "actualKind": "absent",
-          "status": "missing",
+          "actualKind": "function",
+          "status": "shape-present-unverified",
           "declaration": {
             "file": "node_modules/pdf-lib/cjs/core/interactive/ViewerPreferences.d.ts",
             "inheritedFrom": null,
@@ -36042,8 +36042,8 @@
           "scope": "instance",
           "visibility": "protected",
           "expectedKind": "function",
-          "actualKind": "absent",
-          "status": "missing",
+          "actualKind": "function",
+          "status": "shape-present-unverified",
           "declaration": {
             "file": "node_modules/pdf-lib/cjs/core/interactive/ViewerPreferences.d.ts",
             "inheritedFrom": null,
@@ -36060,8 +36060,8 @@
           "scope": "instance",
           "visibility": "protected",
           "expectedKind": "function",
-          "actualKind": "absent",
-          "status": "missing",
+          "actualKind": "function",
+          "status": "shape-present-unverified",
           "declaration": {
             "file": "node_modules/pdf-lib/cjs/core/interactive/ViewerPreferences.d.ts",
             "inheritedFrom": null,
@@ -36312,8 +36312,8 @@
           "scope": "static",
           "visibility": "public",
           "expectedKind": "function",
-          "actualKind": "absent",
-          "status": "missing",
+          "actualKind": "function",
+          "status": "shape-present-unverified",
           "declaration": {
             "file": "node_modules/pdf-lib/cjs/core/interactive/ViewerPreferences.d.ts",
             "inheritedFrom": null,
@@ -36330,8 +36330,8 @@
           "scope": "static",
           "visibility": "public",
           "expectedKind": "function",
-          "actualKind": "absent",
-          "status": "missing",
+          "actualKind": "function",
+          "status": "shape-present-unverified",
           "declaration": {
             "file": "node_modules/pdf-lib/cjs/core/interactive/ViewerPreferences.d.ts",
             "inheritedFrom": null,

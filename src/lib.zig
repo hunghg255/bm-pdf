@@ -431,6 +431,44 @@ pub const NativeDocument = struct {
         return result;
     }
 
+    pub fn graphObject(self: *NativeDocument, allocator: std.mem.Allocator, reference: @import("parser.zig").Ref) ![]ContextNode {
+        const nodes = try self._document.graphObject(allocator, reference);
+        const result = try allocator.alloc(ContextNode, nodes.len);
+        for (nodes, result) |node, *converted| {
+            const value = node.value;
+            converted.* = .{ .value = .{ .kind = value.kind, .flag = value.flag, .number = value.number, .reference = value.reference, .data = .{ .data = @constCast(value.data) } }, .count = node.count };
+        }
+        return result;
+    }
+
+    pub fn graphReferences(self: *NativeDocument, allocator: std.mem.Allocator) ![]@import("parser.zig").Ref {
+        return self._document.graphReferences(allocator);
+    }
+
+    pub fn graphRoot(self: *NativeDocument) !@import("parser.zig").Ref {
+        return self._document.graphRoot();
+    }
+
+    pub fn graphInvalidate(self: *NativeDocument) void {
+        self._document.dropGraphView();
+    }
+
+    pub fn ensureCatalogObject(self: *NativeDocument) !@import("parser.zig").Ref {
+        return self._document.ensureCatalogObject();
+    }
+
+    pub fn selectPageFont(self: *NativeDocument, id: u32, font: u32) !void {
+        try self._document.selectPageFont(id, font);
+    }
+
+    pub fn setCatalogEntry(self: *NativeDocument, key: []const u8, data: ?napi.Buffer) !void {
+        try self._document.setCatalogEntry(key, if (data) |value| value.data else null);
+    }
+
+    pub fn setPageEntry(self: *NativeDocument, id: u32, key: []const u8, data: ?napi.Buffer) !void {
+        try self._document.setPageEntry(id, key, if (data) |value| value.data else null);
+    }
+
     pub fn syncContextObjects(self: *NativeDocument, allocator: std.mem.Allocator, edits: []const ContextEdit) !void {
         const converted = try allocator.alloc(pdf.object_bridge.Edit, edits.len);
         for (edits, converted) |edit, *value| value.* = .{ .reference = edit.reference, .data = if (edit.data) |data| data.data else null };

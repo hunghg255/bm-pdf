@@ -25,21 +25,39 @@ const standardFontIds = new WeakMap();
 // it and advances the document's version, which invalidates JS-side caches
 // (form field listings). Unknown methods count as mutating, so a missing
 // entry costs speed, never correctness.
-const readOnlyNativeMethods = new Set(['getPageIds', 'getPageCount', 'getSize', 'getBox', 'getRotation', 'getMetadata', 'hasViewerPreferences', 'getViewerPreference', 'contextObjectLimit', 'contextHeaderVersion', 'contextObjectState', 'contextObjectIsStream', 'readContextScalar', 'readContextObject', 'findAnnotationPage', 'customFontWidth', 'customFontHeight', 'customFontSizeAtHeight', 'validateTextOptions', 'formFields', 'formHasXFA', 'buttonCaptions', 'textWidgetInfos', 'isEncrypted']);
+const readOnlyNativeMethods = new Set(['getPageIds', 'getPageCount', 'getSize', 'getBox', 'getRotation', 'getMetadata', 'hasViewerPreferences', 'getViewerPreference', 'contextObjectLimit', 'contextHeaderVersion', 'contextObjectState', 'contextObjectIsStream', 'readContextScalar', 'readContextObject', 'findAnnotationPage', 'customFontWidth', 'customFontHeight', 'customFontSizeAtHeight', 'validateTextOptions', 'formFields', 'formHasXFA', 'buttonCaptions', 'textWidgetInfos', 'isEncrypted', 'graphObject', 'graphReferences', 'graphRoot']);
 const nativeVersions = nativeState.versions;
 function trackNative(native) {
-  const state = { version: 0 };
+  // `hooks` is set by the document's PDFContext once it lends out objects
+  // read from the native graph (see pdf-context.js).
+  const state = { version: 0, hooks: undefined };
   nativeVersions.set(native, state);
   let prototype = Object.getPrototypeOf(native);
   for (const name of Object.getOwnPropertyNames(prototype)) {
     const method = prototype[name];
-    if (name === 'constructor' || typeof method !== 'function' || readOnlyNativeMethods.has(name)) continue;
+    if (name === 'constructor' || typeof method !== 'function') continue;
+    if (readOnlyNativeMethods.has(name)) {
+      Object.defineProperty(native, name, {
+        configurable: true,
+        writable: true,
+        value(...args) {
+          state.hooks?.before(name);
+          return method.apply(this, args);
+        },
+      });
+      continue;
+    }
     Object.defineProperty(native, name, {
       configurable: true,
       writable: true,
       value(...args) {
+        const hooks = state.hooks;
+        if (hooks) hooks.before(name);
         state.version++;
-        try { return method.apply(this, args); } finally { state.version++; }
+        try { return method.apply(this, args); } finally {
+          state.version++;
+          if (hooks) hooks.after(name);
+        }
       },
     });
   }
@@ -338,6 +356,8 @@ class PDFPage {
   #fontColor = rgb(0, 0, 0);
 
   constructor(document, id) { this.#document = document; this.#id = id; this.ref = publicReference(document._native.pageReference(id)); pageIds.set(this, id); }
+  /** pdf-lib's PDFPageLeaf over this page's dictionary as it would be saved now; entry edits reach the page. */
+  get node() { return this.#document.context.lookup(this.ref); }
   get doc() { return this.#document; }
   getSize() { return this.doc._native.getSize(this.#id); }
   getWidth() { return this.getSize().width; }
@@ -379,6 +399,8 @@ class PDFPage {
   setFont(font) {
     if (!(font instanceof PDFFont) || font.doc !== this.doc) throw new TypeError('Font belongs to another document');
     this.#font = font;
+    // As in pdf-lib, the selected font joins the page resources right away.
+    this.#document._native.selectPageFont(this.#id, font.id);
   }
   setFontSize(size) {
     finite(size, 'Font size');
@@ -486,7 +508,15 @@ class PDFDocument {
   #scripts = [];
   defaultWordBreaks = [' '];
   #pages = new Map();
-  constructor() { this._native = trackNative(new NativeDocument()); this.context = new contextObjects.PDFContext(this); this.catalog = new viewerPreferences.DocumentCatalog(this); }
+  #root;
+  constructor() { this._native = trackNative(new NativeDocument()); this.context = new contextObjects.PDFContext(this); }
+  /** pdf-lib's PDFCatalog over the document's catalog dictionary (read from and written to the native graph). */
+  get catalog() { return this.context.lookup(this._rootRef()); }
+  _rootRef() { return this.#root ??= publicReference(this._native.ensureCatalogObject()); }
+  _pageIdForRef(reference) {
+    for (const [id, page] of this.#pages) if (page.ref === reference) return id;
+    return undefined;
+  }
   static async create(options = {}) {
     supported(options, ['updateMetadata']);
     const document = new PDFDocument();
@@ -817,7 +847,7 @@ function setStrokingColor(color) {
   return color.type === 'Grayscale' ? operators.setStrokingGrayscaleColor(...components) : color.type === 'CMYK' ? operators.setStrokingCmykColor(...components) : operators.setStrokingRgbColor(...components);
 }
 
-module.exports = { ...operators, ...collections, ...streamObjects, ...documentStructures, ...writerStreams, ...writers, ...errors, ...enums, ...cacheObjects, ...contextObjects, ...streamDecoders, ...forms, ...(({ DocumentCatalog, ...rest }) => rest)(viewerPreferences), ...textUtils, layoutSinglelineText, layoutMultilineText, layoutCombedText, CombedTextLayoutError, PDFDocument, PDFPage, PDFFont, PDFImage, PDFEmbeddedPage, StandardFonts, StandardFontValues: Object.values(StandardFonts), RotationTypes, AFRelationship, PageSizes, rgb, grayscale, cmyk, ColorTypes, BlendMode, LineCapStyle, colorToComponents, componentsToColor, setFillingColor, setStrokingColor, degrees, radians };
+module.exports = { ...operators, ...collections, ...streamObjects, ...documentStructures, ...writerStreams, ...writers, ...errors, ...enums, ...cacheObjects, ...contextObjects, ...streamDecoders, ...forms, ...(({ DocumentCatalog, ViewerPreferences, ...rest }) => rest)(viewerPreferences), ...textUtils, layoutSinglelineText, layoutMultilineText, layoutCombedText, CombedTextLayoutError, PDFDocument, PDFPage, PDFFont, PDFImage, PDFEmbeddedPage, StandardFonts, StandardFontValues: Object.values(StandardFonts), RotationTypes, AFRelationship, PageSizes, rgb, grayscale, cmyk, ColorTypes, BlendMode, LineCapStyle, colorToComponents, componentsToColor, setFillingColor, setStrokingColor, degrees, radians };
 
 // pdf-lib's low-level modules bm-pdf has no engine-backed version of (parsers,
 // decode streams, embedders, page tree nodes, utilities), compiled from

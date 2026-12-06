@@ -93,6 +93,9 @@ class PDFNumber extends PDFObject {
     this.#value = value;
     // pdf-lib writes numbers from 1e21 up through a lossy rescale; match it.
     this.#text = Math.abs(value) >= 1e21 ? hugeNumberText(value) : binding.formatPdfNumber(value);
+    // pdf-lib's fields, so deep equality distinguishes values as it does there.
+    this.numberValue = value;
+    this.stringValue = this.#text;
   }
   static of(value) { return new PDFNumber(value); }
   asNumber() { return this.#value; }
@@ -110,6 +113,7 @@ class PDFName extends PDFObject {
     if (enforcer !== privateConstructor) throw new PrivateConstructorError('PDFName');
     super();
     this.#text = binding.formatPdfName(Array.from({ length: value.length }, (_, index) => value.charCodeAt(index)));
+    this.encodedName = this.#text;
   }
   static of(value) {
     if (typeof value !== 'string') throw new TypeError('Expected a PDF name string');
@@ -137,6 +141,7 @@ class PDFHexString extends PDFObject {
     super();
     if (typeof value !== 'string') throw new TypeError('Expected hexadecimal PDF string data');
     this.#value = value;
+    this.value = value;
   }
   static of(value) { return new PDFHexString(value); }
   static fromText(value) { return PDFHexString.of(binding.formatPdfText(value)); }
@@ -159,6 +164,7 @@ class PDFString extends PDFObject {
     super();
     if (typeof value !== 'string') throw new TypeError('Expected a PDF string');
     this.#value = value;
+    this.value = value;
   }
   static of(value) { return new PDFString(value); }
   static fromDate(date) {
