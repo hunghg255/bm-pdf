@@ -7,7 +7,9 @@
 //! Jobs live in their document's memory: `take` (or `cancel`, when the
 //! document is freed) removes a queued job under the lock and waits for a
 //! running one, so the helper never touches a freed job.
-//! `BM_PDF_PREFETCH=0` turns the helper off.
+//! Off unless `BM_PDF_PREFETCH=1`: on a shared machine, waking the helper
+//! and handing results across cores cost more than the caller saved on
+//! the benchmark files (most object streams inflate in a few microseconds).
 const std = @import("std");
 const builtin = @import("builtin");
 const inflate = @import("inflate.zig");
@@ -47,6 +49,9 @@ fn release() void {
     lock.store(false, .release);
 }
 
+/// Set by this file's test, which runs the helper without the variable.
+var forced_on = false;
+
 /// Whether the helper runs (starting it on first use).
 pub fn available() bool {
     if (!supported) return false;
@@ -56,7 +61,10 @@ pub fn available() bool {
         else => {},
     }
     if (started.cmpxchgStrong(0, 2, .acq_rel, .acquire) != null) return started.load(.acquire) == 1;
-    if (std.c.getenv("BM_PDF_PREFETCH")) |value| if (std.mem.eql(u8, std.mem.span(value), "0")) return false;
+    if (!(builtin.is_test and forced_on)) {
+        const value = std.c.getenv("BM_PDF_PREFETCH") orelse return false;
+        if (!std.mem.eql(u8, std.mem.span(value), "1")) return false;
+    }
     if (!@import("warm_pool.zig").pinLibrary()) return false;
     const thread = std.Thread.spawn(.{ .stack_size = 1024 * 1024 }, work, .{}) catch return false;
     thread.detach();
@@ -181,6 +189,10 @@ test "queued jobs are inflated by the helper or handed back" {
         job.* = .{ .input = compressed, .buffer = buffer, .limit = 1 << 20 };
         pointer.* = job;
     }
+    // The helper is off by default; the test turns it on.
+    forced_on = true;
+    // Earlier tests may have found it off.
+    _ = started.cmpxchgStrong(2, 0, .acq_rel, .acquire);
     if (!available()) return;
     submit(&pointers);
     for (&jobs) |*job| if (take(job)) |output| try std.testing.expectEqualStrings(text, output);

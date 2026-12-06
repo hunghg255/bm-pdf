@@ -1,8 +1,8 @@
 'use strict';
 
 // Object streams and cross-reference streams may be inflated on a helper
-// thread (src/prefetch.zig). The saved files must be the same with the helper
-// turned off (BM_PDF_PREFETCH=0, read once per process, hence the child).
+// thread (src/prefetch.zig, on with BM_PDF_PREFETCH=1, read once per
+// process, hence the child). The saved files must be the same without it.
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
