@@ -50,6 +50,8 @@ jobs:
         run: npm run test:upstream
       - name: API inventory is current
         run: npm run api:check
+      - name: TypeScript declarations compile for consumers
+        run: npm run test:types
       - name: Browser bundle and end-to-end test (Chromium)
         run: |
           npm run build:browser

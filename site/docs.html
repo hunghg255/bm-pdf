@@ -89,11 +89,12 @@
     <p>Every CI run also executes pdf-lib's own test suite (620 tests) against bm-pdf and installs the packed package on Node.js 18, 20 and 22.</p>
 
     <h2 id="api">API reference<a class="anchor" href="#api">#</a></h2>
-    <p>bm-pdf exports the same names as pdf-lib 1.17.1, so <a href="https://pdf-lib.js.org/docs/api/">pdf-lib's API documentation</a> describes it. What bm-pdf adds:</p>
+    <p>bm-pdf exports the same names as pdf-lib 1.17.1, so <a href="https://pdf-lib.js.org/docs/api/">pdf-lib's API documentation</a> describes it. The package includes TypeScript declarations (pdf-lib's, with bm-pdf's additions); <code>bm-pdf/browser</code> has the browser build's. What bm-pdf adds:</p>
     <table>
       <thead><tr><th>Name</th><th>Where</th><th>What it does</th></tr></thead>
       <tbody>
-        <tr><td><code>init(input?)</code></td><td>browser build, default export</td><td>Loads the WebAssembly engine once and resolves to the library namespace. <code>input</code>: URL, <code>Response</code>, bytes or <code>WebAssembly.Module</code>.</td></tr>
+        <tr><td><code>init(input?)</code></td><td>browser build (default and named export); Node.js (named export)</td><td>Loads the WebAssembly engine once and resolves to the library namespace. <code>input</code>: URL, <code>Response</code>, bytes or <code>WebAssembly.Module</code>. In Node.js the engine is ready on import and <code>init()</code> resolves at once, so code that calls it runs in both.</td></tr>
+        <tr><td><code>save({ compress: true })</code></td><td><code>PDFDocument.save</code>, <code>saveAsBase64</code></td><td>Flate-compresses the page content drawn with bm-pdf, as pdf-lib does. Smaller files, slower saves; off by default.</td></tr>
         <tr><td><code>BM_PDF_WASM</code>, <code>BM_PDF_WASM_PATH</code></td><td>Node.js environment</td><td>Choose the engine; see <a href="#engine">Which engine runs</a>.</td></tr>
       </tbody>
     </table>

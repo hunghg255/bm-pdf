@@ -4,6 +4,11 @@
 
 Native checkbox appearance geometry and behavior are adapted from the pinned
 Hopding/pdf-lib reference. Other API compatibility work also consults that source.
+The TypeScript declarations in the published package (`types/pdf-lib`) are
+pdf-lib 1.17.1's own, copied by `scripts/build-types.cjs` with a bm-pdf save
+option added, and `types/vendor/standard-fonts` holds the declarations of
+@pdf-lib/standard-fonts (MIT, Copyright (c) 2018 Andrew Dillon, the same
+license text as below).
 The required upstream notice follows.
 
 MIT License

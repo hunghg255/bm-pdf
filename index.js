@@ -994,7 +994,12 @@ function setStrokingColor(color) {
   return color.type === 'Grayscale' ? operators.setStrokingGrayscaleColor(...components) : color.type === 'CMYK' ? operators.setStrokingCmykColor(...components) : operators.setStrokingRgbColor(...components);
 }
 
-module.exports = { ...operators, ...collections, ...streamObjects, ...documentStructures, ...writerStreams, ...writers, ...errors, ...enums, ...cacheObjects, ...contextObjects, ...streamDecoders, ...forms, ...(({ DocumentCatalog, ViewerPreferences, ...rest }) => rest)(viewerPreferences), ...textUtils, layoutSinglelineText, layoutMultilineText, layoutCombedText, CombedTextLayoutError, PDFDocument, PDFPage, PDFFont, PDFImage, PDFEmbeddedPage, StandardFonts, StandardFontValues: Object.values(StandardFonts), RotationTypes, AFRelationship, PageSizes, rgb, grayscale, cmyk, ColorTypes, BlendMode, LineCapStyle, colorToComponents, componentsToColor, setFillingColor, setStrokingColor, degrees, radians };
+// The browser build must load its WebAssembly engine with init() first. In
+// Node.js the engine is ready when this module loads, so init() resolves at
+// once: code calling it runs unchanged in both.
+async function init() { return module.exports; }
+
+module.exports = { init, ...operators, ...collections, ...streamObjects, ...documentStructures, ...writerStreams, ...writers, ...errors, ...enums, ...cacheObjects, ...contextObjects, ...streamDecoders, ...forms, ...(({ DocumentCatalog, ViewerPreferences, ...rest }) => rest)(viewerPreferences), ...textUtils, layoutSinglelineText, layoutMultilineText, layoutCombedText, CombedTextLayoutError, PDFDocument, PDFPage, PDFFont, PDFImage, PDFEmbeddedPage, StandardFonts, StandardFontValues: Object.values(StandardFonts), RotationTypes, AFRelationship, PageSizes, rgb, grayscale, cmyk, ColorTypes, BlendMode, LineCapStyle, colorToComponents, componentsToColor, setFillingColor, setStrokingColor, degrees, radians };
 
 // pdf-lib's low-level modules bm-pdf has no engine-backed version of (parsers,
 // decode streams, embedders, page tree nodes, utilities), compiled from

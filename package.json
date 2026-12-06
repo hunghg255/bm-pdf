@@ -35,7 +35,10 @@
     "fetch:references": "node scripts/fetch-references.cjs",
     "build:prebuilds": "node scripts/build-prebuilds.cjs",
     "build:site": "node scripts/build-site.cjs",
-    "test:site": "node --test test/site/run.cjs"
+    "test:site": "node --test test/site/run.cjs",
+    "build:types": "node scripts/build-types.cjs",
+    "prepack": "node scripts/build-types.cjs",
+    "test:types": "node scripts/build-types.cjs && tsc -p test/types"
   },
   "engines": {
     "node": ">=18.17"
@@ -49,7 +52,8 @@
     "buffer": "^6.0.3",
     "codemirror": "^6.0.2",
     "esbuild": "^0.28.2",
-    "pdf-lib": "1.17.1"
+    "pdf-lib": "1.17.1",
+    "typescript": "^5.9.3"
   },
   "dependencies": {
     "@emnapi/core": "^1.11.3",
@@ -57,11 +61,18 @@
   },
   "exports": {
     ".": {
+      "types": "./types/index.d.ts",
       "browser": "./dist/bm-pdf.browser.mjs",
       "default": "./index.js"
     },
-    "./browser": "./dist/bm-pdf.browser.mjs",
-    "./browser.min": "./dist/bm-pdf.browser.min.mjs",
+    "./browser": {
+      "types": "./types/browser.d.mts",
+      "default": "./dist/bm-pdf.browser.mjs"
+    },
+    "./browser.min": {
+      "types": "./types/browser.d.mts",
+      "default": "./dist/bm-pdf.browser.min.mjs"
+    },
     "./bm-pdf.wasm": "./dist/bm-pdf.wasm",
     "./package.json": "./package.json"
   },
@@ -80,6 +91,7 @@
     "browser/*.mjs",
     "browser/*.cjs",
     "!browser/entry.generated.mjs",
+    "types/",
     "README.md",
     "THIRD_PARTY_NOTICES.md"
   ],
@@ -90,5 +102,6 @@
   ],
   "publishConfig": {
     "access": "public"
-  }
+  },
+  "types": "./types/index.d.ts"
 }

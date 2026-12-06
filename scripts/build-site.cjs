@@ -128,7 +128,6 @@ const limits = `<p>All 620 tests of pdf-lib's own test suite pass against bm-pdf
         <tr><td>Custom fonts</td><td>Works with <code>@pdf-lib/fontkit</code> (TrueType and OpenType/CFF, subsetting, Unicode text). Complex scripts are shaped by fontkit as in pdf-lib.</td></tr>
         <tr><td>Low-level object API (<code>PDFContext</code>, <code>PDFDict</code>, …)</td><td>Available and used by pdf-lib's tests; a few rarely used members (<code>context.trailerInfo</code> on loaded files, <code>largestObjectNumber</code>) are not implemented yet.</td></tr>
         <tr><td>Encrypted PDFs</td><td>As in pdf-lib: loading needs <code>ignoreEncryption: true</code>, and encrypted content is not decrypted.</td></tr>
-        <tr><td>TypeScript</td><td>Type declarations are not bundled yet; pdf-lib's types describe the API.</td></tr>
       </tbody>
     </table>`;
 

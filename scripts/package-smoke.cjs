@@ -17,6 +17,11 @@ fs.writeFileSync(path.join(project, 'package.json'), JSON.stringify({ name: 'bm-
 const npm = process.platform === 'win32' ? 'npm.cmd' : 'npm';
 execFileSync(npm, ['install', '--no-audit', '--no-fund', tarball], { cwd: project, stdio: 'inherit', shell: process.platform === 'win32' });
 
+// The package ships its TypeScript declarations.
+for (const file of ['types/index.d.ts', 'types/browser.d.mts', 'types/pdf-lib/index.d.ts']) {
+  if (!fs.existsSync(path.join(project, 'node_modules', 'bm-pdf', file))) throw new Error(`The package is missing ${file}`);
+}
+
 const script = `
 const assert = require('node:assert/strict');
 const crypto = require('node:crypto');

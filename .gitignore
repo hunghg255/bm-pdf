@@ -13,3 +13,4 @@ zig-out-prebuilds/
 prebuilds/
 *.tgz
 site-out/
+/types/
