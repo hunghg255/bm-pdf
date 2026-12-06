@@ -4,7 +4,7 @@ const Object = parser.Object;
 pub const Edit = struct { reference: parser.Ref, data: ?[]const u8 = null };
 const Pending = struct { reference: parser.Ref, dictionary: Object, body: []const u8, start: usize, index: usize };
 
-pub fn apply(snapshot: *parser.Snapshot, removed: *std.AutoHashMapUnmanaged(u32, void), edits: []const Edit) !void {
+pub fn apply(snapshot: *parser.Snapshot, removed: *parser.IdMap(void), edits: []const Edit) !void {
     const allocator = snapshot.allocator;
     var pending: std.ArrayList(Pending) = .empty;
     var latest: std.AutoHashMapUnmanaged(u32, usize) = .empty;

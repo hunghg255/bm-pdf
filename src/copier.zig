@@ -15,7 +15,7 @@ pub const Copier = struct {
     /// destination keeps the source alive).
     share_source_data: bool = false,
 
-    pub const Layer = struct { graph: *const parser.Snapshot, removed: *const std.AutoHashMapUnmanaged(u32, void) };
+    pub const Layer = struct { graph: *const parser.Snapshot, removed: *const parser.IdMap(void) };
 
     fn resolve(self: *Copier, reference: parser.Ref) !struct { value: Object, formats: *const parser.objects.StringFormats } {
         var index = self.overlay.len;

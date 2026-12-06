@@ -266,7 +266,7 @@ pub const Source = struct {
     /// them (strings and streams keep their encrypted bytes).
     ignore_encryption: bool = false,
     /// Cross-reference and object-stream containers: not copied on save.
-    structural: std.AutoHashMapUnmanaged(u32, void) = .empty,
+    structural: IdMap(void) = .empty,
     max_id: u32 = 0,
     /// Offsets of every uncompressed object, ascending, then the input
     /// length: built on first use by `rawText`.
@@ -1074,7 +1074,7 @@ test "sortById orders dense and sparse object numbers" {
 pub const Snapshot = struct {
     allocator: Allocator,
     entries: IdMap(Entry) = .empty,
-    removed: std.AutoHashMapUnmanaged(u32, void) = .empty,
+    removed: IdMap(void) = .empty,
     base: ?*Source = null,
     max_id: u32 = 0,
     trailer: Object,
@@ -1084,9 +1084,11 @@ pub const Snapshot = struct {
 
     fn baseEntry(self: *const Snapshot, id: u32) ?Indirect {
         const base = self.base orelse return null;
-        if (self.removed.contains(id) or base.structural.contains(id)) return null;
         const entry = base.entries.get(id) orelse return null;
-        return if (entry.active) entry else null;
+        if (!entry.active) return null;
+        if (self.removed.count() != 0 and self.removed.contains(id)) return null;
+        if (base.structural.count() != 0 and base.structural.contains(id)) return null;
+        return entry;
     }
 
     pub fn contains(self: *const Snapshot, id: u32) bool {

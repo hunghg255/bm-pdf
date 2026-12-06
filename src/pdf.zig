@@ -183,7 +183,7 @@ const box_keys = [_][]const u8{ "CropBox", "BleedBox", "TrimBox", "ArtBox" };
 const ImportBatch = struct {
     arena: std.heap.ArenaAllocator,
     graph: parser.Snapshot,
-    removed: std.AutoHashMapUnmanaged(u32, void) = .empty,
+    removed: parser.IdMap(void) = .empty,
 };
 
 /// The source graph merged with the first `applied` import batches. Batches
