@@ -1004,9 +1004,9 @@ pub const Source = struct {
     /// dropped and references to them read as null.
     fn relocate(self: *Source, broken: *std.AutoHashMapUnmanaged(u32, void)) !void {
         const data = self.data;
-        var search: usize = 0;
-        while (std.mem.indexOfScalarPos(u8, data, search, 'j')) |j| {
-            search = j + 1;
+        var finder = ByteFinder{ .data = data, .byte = 'j' };
+        while (finder.next()) |j| {
+            const search = j + 1;
             if (j < 2 or data[j - 1] != 'b' or data[j - 2] != 'o') continue;
             const keyword_at = j - 2;
             if (search < data.len and !objects.delimiter(data[search])) continue;
@@ -1280,6 +1280,49 @@ pub const Source = struct {
 
 /// Start of `N G` before an `obj` keyword at `keyword_at`, if the bytes there
 /// form an object header.
+/// The positions of `byte` in `data`, in order, found 32 bytes at a time.
+const ByteFinder = struct {
+    data: []const u8,
+    byte: u8,
+    /// Start of the chunk `mask` covers.
+    base: usize = 0,
+    mask: u32 = 0,
+    started: bool = false,
+
+    fn next(self: *ByteFinder) ?usize {
+        while (true) {
+            if (self.mask != 0) {
+                const at = self.base + @ctz(self.mask);
+                self.mask &= self.mask - 1;
+                return at;
+            }
+            if (self.started) self.base += 32 else self.started = true;
+            if (self.base >= self.data.len) return null;
+            const rest = self.data.len - self.base;
+            if (rest >= 32) {
+                const chunk: @Vector(32, u8) = self.data[self.base..][0..32].*;
+                self.mask = @bitCast(chunk == @as(@Vector(32, u8), @splat(self.byte)));
+            } else {
+                self.mask = 0;
+                for (self.data[self.base..], 0..) |value, index| {
+                    if (value == self.byte) self.mask |= @as(u32, 1) << @intCast(index);
+                }
+            }
+        }
+    }
+};
+
+test "ByteFinder finds every occurrence" {
+    var text: [100]u8 = @splat('a');
+    const positions = [_]usize{ 0, 5, 31, 32, 63, 64, 70, 99 };
+    for (positions) |position| text[position] = 'j';
+    var finder = ByteFinder{ .data = &text, .byte = 'j' };
+    for (positions) |position| try std.testing.expectEqual(position, finder.next().?);
+    try std.testing.expect(finder.next() == null);
+    var empty = ByteFinder{ .data = "", .byte = 'j' };
+    try std.testing.expect(empty.next() == null);
+}
+
 fn objectHeaderStart(data: []const u8, keyword_at: usize) ?usize {
     var position = keyword_at;
     const backOverWhitespace = struct {
