@@ -379,6 +379,14 @@ pub const NativeDocument = struct {
         try self._document.setMetadata(field, value);
     }
 
+    pub fn updateInfo(self: *NativeDocument, producer: []const u8, date: []const u8) !void {
+        try self._document.updateInfo(producer, date);
+    }
+
+    pub fn appendExistingPage(self: *NativeDocument, id: u32) !void {
+        try self._document.appendExistingPage(id);
+    }
+
     pub fn getMetadata(self: *NativeDocument, allocator: std.mem.Allocator, field: u32) !?[]const u8 {
         return self._document.getMetadata(field, allocator);
     }

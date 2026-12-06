@@ -617,13 +617,10 @@ class PDFDocument {
   get isEncrypted() { return this._native.isEncrypted(); }
   #updateInfo() {
     const producer = 'pdf-lib (https://github.com/Hopding/pdf-lib)';
-    const now = new Date();
-    this.setProducer(producer);
-    this.setModificationDate(now);
+    // Producer and ModDate are set; Creator and CreationDate where absent.
     // Upstream checks presence, not validity: an empty Creator or an
     // unparsable (e.g. still-encrypted) CreationDate is kept.
-    if (this._native.getMetadata(4) == null) this.setCreator(producer);
-    if (this._native.getMetadata(6) == null) this.setCreationDate(now);
+    this._native.updateInfo(producer, operators.PDFString.fromDate(new Date()).asString());
   }
   getPageCount() { return this._native.getPageCount(); }
   getForm() {
@@ -700,7 +697,7 @@ class PDFDocument {
   }
   addPage(size = PageSizes.A4) {
     if (size instanceof PDFPage && size.doc === this) {
-      this._native.insertExistingPage(this.getPageCount(), pageIds.get(size));
+      this._native.appendExistingPage(pageIds.get(size));
       return size;
     }
     return this.insertPage(this.getPageCount(), size);
@@ -920,8 +917,10 @@ class PDFDocument {
 // runtime runs from its event loop. pdf-lib yields to the event loop while
 // parsing and writing; native load and save do not, so a loop that only
 // awaits them would hold every buffer until it ends, filling fresh memory
-// that is not in cache. After every MiB of input or output, yield once.
-const settleThreshold = 1024 * 1024;
+// that is not in cache. After every MiB of input or output, yield once; the
+// native addon recycles blocks below 8 MiB itself (src/warm_pool.zig), so
+// there every 4 MiB.
+const settleThreshold = (wasmMemory ? 1 : 4) * 1024 * 1024;
 let unsettledBytes = 0;
 async function settleNativeMemory(bytes) {
   unsettledBytes += bytes;

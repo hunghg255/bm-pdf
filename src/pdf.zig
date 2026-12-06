@@ -1792,6 +1792,33 @@ pub const Document = struct {
         try self.imports.append(self.allocator, batch);
     }
 
+    /// pdf-lib's metadata update on create and load, in one batch: the
+    /// producer and modification date, and the creator and creation date
+    /// where absent.
+    pub fn updateInfo(self: *Document, producer: []const u8, date: []const u8) !void {
+        const batch = try self.newFormBatch();
+        errdefer {
+            batch.arena.deinit();
+            self.allocator.destroy(batch);
+        }
+        const graph = &batch.graph;
+        const scratch = batch.arena.allocator();
+        updateFields(graph, scratch, producer, date) catch |failure| return if (failure == error.WriteFailed) error.OutOfMemory else failure;
+        try self.imports.append(self.allocator, batch);
+    }
+
+    fn updateFields(graph: *parser.Snapshot, scratch: Allocator, producer: []const u8, date: []const u8) !void {
+        try metadata.set(graph, 5, producer);
+        try metadata.set(graph, 7, date);
+        if (try metadata.read(graph, scratch, 4, decodeText) == null) try metadata.set(graph, 4, producer);
+        if (try metadata.read(graph, scratch, 6, decodeText) == null) try metadata.set(graph, 6, date);
+    }
+
+    pub fn appendExistingPage(self: *Document, id: u32) !void {
+        const page = try self.findPage(id);
+        try self.pages.append(self.allocator, page);
+    }
+
     pub fn getMetadata(self: *Document, field: u32, allocator: Allocator) !?[]const u8 {
         if (field >= metadata.keys.len) return error.InvalidMetadataField;
         var arena = std.heap.ArenaAllocator.init(self.allocator);
