@@ -19,37 +19,37 @@ Run 1:
 
 | Scenario | pdf-lib | bm-pdf native | bm-pdf wasm | native speedup | wasm speedup | size pdf-lib / bm-pdf |
 |---|---|---|---|---|---|---|
-| create: 100 pages of text | 62.6 ms | 1.7 ms | 8.8 ms | 36.1x | 7.2x | 41 KB / 335 KB |
-| create: 50 pages x 300 shapes | 306 ms | 8.5 ms | 18.7 ms | 35.8x | 16.3x | 460 KB / 2317 KB |
-| images: JPG + PNG(alpha) on 20 pages | 99.4 ms | 0.7 ms | 3.6 ms | 141.8x | 27.9x | 585 KB / 623 KB |
-| custom font: TTF subset, 20 pages | 181 ms | 1.9 ms | 10.3 ms | 97.4x | 17.6x | 15 KB / 113 KB |
-| load + save: normal.pdf (78 KB) | 5.1 ms | 0.1 ms | 1.7 ms | 35.1x | 3.0x | 66 KB / 76 KB |
-| load + edit + save: bixby_guide.pdf (24 MB) | 1235 ms | 29.6 ms | 44.6 ms | 41.7x | 27.7x | 21913 KB / 22485 KB |
-| load + save: with_large_page_count.pdf (8.5 MB) | 607 ms | 16.2 ms | 21.1 ms | 37.4x | 28.8x | 7259 KB / 8557 KB |
-| copyPages: us_constitution x 3 into a new doc | 25.1 ms | 0.9 ms | 3.0 ms | 26.8x | 8.5x | 1082 KB / 1128 KB |
-| forms: fill every text field (fancy_fields) | 27.2 ms | 1.4 ms | 3.1 ms | 19.1x | 8.7x | 89 KB / 122 KB |
-| forms: load + save 726-field combed form | 55.6 ms | 0.9 ms | 1.7 ms | 58.8x | 33.6x | 207 KB / 568 KB |
-| forms: flatten (form_to_flatten) | 9.4 ms | 0.3 ms | 0.5 ms | 35.7x | 20.2x | 31 KB / 37 KB |
-| module load | 55.0 ms | 15.6 ms | 27.2 ms |  |  |  |
-| peak RSS | 531 MB | 568 MB | 668 MB |  |  |  |
+| create: 100 pages of text | 49.8 ms | 2.1 ms | 7.2 ms | 24.0x | 6.9x | 41 KB / 335 KB |
+| create: 50 pages x 300 shapes | 310 ms | 7.2 ms | 13.8 ms | 42.9x | 22.5x | 460 KB / 2317 KB |
+| images: JPG + PNG(alpha) on 20 pages | 96.0 ms | 1.1 ms | 3.1 ms | 84.8x | 31.2x | 585 KB / 623 KB |
+| custom font: TTF subset, 20 pages | 170 ms | 3.0 ms | 12.4 ms | 56.6x | 13.7x | 15 KB / 113 KB |
+| load + save: normal.pdf (78 KB) | 5.0 ms | 0.2 ms | 1.9 ms | 26.8x | 2.7x | 66 KB / 76 KB |
+| load + edit + save: bixby_guide.pdf (24 MB) | 1185 ms | 31.4 ms | 52.2 ms | 37.8x | 22.7x | 21913 KB / 22485 KB |
+| load + save: with_large_page_count.pdf (8.5 MB) | 563 ms | 15.4 ms | 22.9 ms | 36.5x | 24.6x | 7259 KB / 8557 KB |
+| copyPages: us_constitution x 3 into a new doc | 27.2 ms | 1.3 ms | 3.3 ms | 20.5x | 8.2x | 1082 KB / 1128 KB |
+| forms: fill every text field (fancy_fields) | 28.8 ms | 1.2 ms | 2.7 ms | 24.5x | 10.8x | 89 KB / 122 KB |
+| forms: load + save 726-field combed form | 53.4 ms | 1.0 ms | 1.6 ms | 56.1x | 33.8x | 207 KB / 568 KB |
+| forms: flatten (form_to_flatten) | 10.6 ms | 0.3 ms | 0.4 ms | 31.6x | 24.5x | 31 KB / 37 KB |
+| module load | 45.0 ms | 11.8 ms | 29.4 ms |  |  |  |
+| peak RSS | 512 MB | 540 MB | 694 MB |  |  |  |
 
 Run 2:
 
 | Scenario | pdf-lib | bm-pdf native | bm-pdf wasm | native speedup | wasm speedup | size pdf-lib / bm-pdf |
 |---|---|---|---|---|---|---|
-| create: 100 pages of text | 48.6 ms | 1.7 ms | 5.4 ms | 28.3x | 9.1x | 41 KB / 335 KB |
-| create: 50 pages x 300 shapes | 304 ms | 9.0 ms | 18.8 ms | 33.6x | 16.2x | 460 KB / 2317 KB |
-| images: JPG + PNG(alpha) on 20 pages | 100 ms | 0.9 ms | 3.7 ms | 110.0x | 27.1x | 585 KB / 623 KB |
-| custom font: TTF subset, 20 pages | 197 ms | 1.7 ms | 11.7 ms | 114.2x | 16.9x | 15 KB / 113 KB |
-| load + save: normal.pdf (78 KB) | 4.7 ms | 0.1 ms | 2.1 ms | 35.7x | 2.2x | 66 KB / 76 KB |
-| load + edit + save: bixby_guide.pdf (24 MB) | 1197 ms | 31.9 ms | 44.6 ms | 37.6x | 26.9x | 21913 KB / 22485 KB |
-| load + save: with_large_page_count.pdf (8.5 MB) | 583 ms | 14.7 ms | 23.8 ms | 39.6x | 24.4x | 7259 KB / 8557 KB |
-| copyPages: us_constitution x 3 into a new doc | 28.6 ms | 1.0 ms | 3.3 ms | 29.1x | 8.6x | 1082 KB / 1128 KB |
-| forms: fill every text field (fancy_fields) | 23.2 ms | 1.1 ms | 3.6 ms | 20.8x | 6.5x | 89 KB / 122 KB |
-| forms: load + save 726-field combed form | 57.9 ms | 0.9 ms | 2.1 ms | 64.2x | 27.8x | 207 KB / 568 KB |
-| forms: flatten (form_to_flatten) | 7.9 ms | 0.4 ms | 0.7 ms | 18.3x | 12.1x | 31 KB / 37 KB |
-| module load | 48.8 ms | 8.0 ms | 30.5 ms |  |  |  |
-| peak RSS | 542 MB | 563 MB | 674 MB |  |  |  |
+| create: 100 pages of text | 55.1 ms | 1.7 ms | 5.7 ms | 31.7x | 9.6x | 41 KB / 335 KB |
+| create: 50 pages x 300 shapes | 339 ms | 8.9 ms | 17.0 ms | 38.1x | 19.9x | 460 KB / 2317 KB |
+| images: JPG + PNG(alpha) on 20 pages | 119 ms | 1.0 ms | 3.1 ms | 115.9x | 37.7x | 585 KB / 623 KB |
+| custom font: TTF subset, 20 pages | 202 ms | 2.4 ms | 9.9 ms | 82.8x | 20.4x | 15 KB / 113 KB |
+| load + save: normal.pdf (78 KB) | 4.9 ms | 0.1 ms | 1.7 ms | 35.3x | 2.9x | 66 KB / 76 KB |
+| load + edit + save: bixby_guide.pdf (24 MB) | 1296 ms | 38.9 ms | 43.4 ms | 33.3x | 29.9x | 21913 KB / 22485 KB |
+| load + save: with_large_page_count.pdf (8.5 MB) | 560 ms | 13.8 ms | 25.3 ms | 40.6x | 22.2x | 7259 KB / 8557 KB |
+| copyPages: us_constitution x 3 into a new doc | 23.2 ms | 0.7 ms | 3.2 ms | 31.6x | 7.3x | 1082 KB / 1128 KB |
+| forms: fill every text field (fancy_fields) | 27.2 ms | 1.0 ms | 2.4 ms | 26.7x | 11.1x | 89 KB / 122 KB |
+| forms: load + save 726-field combed form | 47.9 ms | 0.8 ms | 1.6 ms | 58.3x | 30.7x | 207 KB / 568 KB |
+| forms: flatten (form_to_flatten) | 8.0 ms | 0.3 ms | 0.4 ms | 24.6x | 18.3x | 31 KB / 37 KB |
+| module load | 50.9 ms | 8.0 ms | 32.7 ms |  |  |  |
+| peak RSS | 509 MB | 547 MB | 676 MB |  |  |  |
 
 ## Browser
 
@@ -76,10 +76,13 @@ From an earlier build (before the changes listed under "Recent changes"); Chromi
 - Large saved outputs (512 KiB and up) are copied with non-temporal stores, which skip reading the destination into the cache.
 - Plain integers are read in one pass. Copy maps are presized. copyPages returns typed arrays.
 - drawText with a standard font passes its options as packed numbers, as shapes do. Reading an options object cost one Node-API property lookup per field.
+- Text field appearances for ASCII text in a standard font are laid out natively (src/text_layout.zig, a step-for-step port of text-layout.js; test/native-text-layout.test.cjs checks the saved bytes match). Other text and fonts use the JavaScript layout.
+- Blocks freed by the warm pool are unmapped on its own thread. On the main thread, munmap after a garbage-collection burst cost about 300 µs of kernel time per form-fill run (TLB shootdowns).
+- Object tables are sized from the cross-reference stream's /Size instead of doubling.
 
 ## Where the time goes, and the limits
 
-- **Below or near 30x (native)**: fill every field (19-22x), and in some runs flatten (18-36x), copyPages (27-29x) and 100 pages of text (28-36x). Each takes 0.3-1.7 ms, so the median of 15 runs moves by a few tenths of a millisecond with machine noise. Instruction counts (callgrind, native code only, per run) are steadier:
+- **Below or near 30x (native)**: fill every field (24-28x), and in some runs 100 pages of text (24-32x), copyPages (20-34x), flatten (25-34x) and normal.pdf (27-40x). Each takes 0.3-1.7 ms, so the median of 15 runs moves by a few tenths of a millisecond with machine noise. Instruction counts (callgrind, native code only, per run) are steadier:
 
   | Scenario | Native instructions |
   |---|---|
