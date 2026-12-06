@@ -1225,17 +1225,24 @@ pub const Snapshot = struct {
 
 pub fn put(allocator: Allocator, dictionary: Object, key: []const u8, value: Object) !Object {
     if (dictionary != .dictionary) return error.ExpectedDictionary;
-    var found = false;
-    for (dictionary.dictionary) |entry| if (std.mem.eql(u8, entry.key, key)) {
-        found = true;
+    const old = dictionary.dictionary;
+    var found: ?usize = null;
+    for (old, 0..) |entry, index| if (entry.key.len == key.len and std.mem.eql(u8, entry.key, key)) {
+        found = index;
         break;
     };
-    const entries = try allocator.alloc(objects.Entry, dictionary.dictionary.len + @intFromBool(!found));
-    @memcpy(entries[0..dictionary.dictionary.len], dictionary.dictionary);
-    for (entries[0..dictionary.dictionary.len]) |*entry| {
-        if (std.mem.eql(u8, entry.key, key)) entry.value = value;
-    }
-    if (!found) entries[entries.len - 1] = .{ .key = key, .value = value };
+    // Every slot is written below, so the copy skips the safety fill.
+    const length = old.len + @intFromBool(found == null);
+    const raw = allocator.rawAlloc(length * @sizeOf(objects.Entry), .of(objects.Entry), @returnAddress()) orelse return error.OutOfMemory;
+    const entries = @as([*]objects.Entry, @ptrCast(@alignCast(raw)))[0..length];
+    @memcpy(entries[0..old.len], old);
+    if (found) |index| {
+        entries[index].value = value;
+        // Later duplicates of the key take the value too.
+        for (entries[index + 1 ..]) |*entry| if (std.mem.eql(u8, entry.key, key)) {
+            entry.value = value;
+        };
+    } else entries[length - 1] = .{ .key = key, .value = value };
     return .{ .dictionary = entries };
 }
 
