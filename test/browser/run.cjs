@@ -80,6 +80,8 @@ for (const engine of engines) {
       const helvetica = await reference.embedFont(upstream.StandardFonts.Helvetica);
       assert.deepEqual(observations.widths, [helvetica.widthOfTextAtSize('Hello', 24), font.widthOfTextAtSize('café', 18), font.heightAtSize(18)]);
       assert.equal(observations.base64Matches, true);
+      assert.equal(observations.compression.compressed, observations.compression.explicit, 'save() compresses by default in the browser');
+      assert.ok(observations.compression.compressed * 3 < observations.compression.plain, JSON.stringify(observations.compression));
       assert.deepEqual(observations.loaded, { pages: 1, title: 'Browser WASM test', author: 'bm-pdf', fields: ['person.agree', 'person.color', 'person.name', 'person.size'], text: 'Ada Lovelace' });
 
       const parsedFirst = await upstream.PDFDocument.load(first);

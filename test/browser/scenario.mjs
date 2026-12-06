@@ -63,6 +63,13 @@ export async function scenario({ fontBase64, pngBase64, jpgBase64 }) {
   loaded.addPage([300, 400]).drawPage(embedded, { x: 10, y: 10, xScale: 0.4, yScale: 0.4 });
   const flattened = await PDFDocument.load(first);
   flattened.getForm().flatten();
+  // Drawn content is compressed by default in the browser build.
+  const text = await PDFDocument.create();
+  const textPage = text.addPage();
+  for (let line = 0; line < 40; line++) textPage.drawText(`Line ${line} of text that repeats to show compression`, { x: 20, y: 760 - line * 18, size: 12 });
+  const compressedBytes = await text.save();
+  const plainBytes = await text.save({ compress: false });
+  observations.compression = { compressed: compressedBytes.length, plain: plainBytes.length, explicit: (await text.save({ compress: true })).length };
   const second = await loaded.save({ updateFieldAppearances: true });
   const third = await flattened.save();
   return { first: toBase64(first), second: toBase64(second), third: toBase64(third), observations };

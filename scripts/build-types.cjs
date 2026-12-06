@@ -44,7 +44,8 @@ const saveOptions = 'export interface SaveOptions {\n';
 if (!options.includes(saveOptions)) throw new Error('SaveOptions not found in PDFDocumentOptions.d.ts');
 fs.writeFileSync(optionsFile, options.replace(saveOptions, `${saveOptions}    /**
      * bm-pdf: Flate-compress the page content drawn with this library, as
-     * pdf-lib always does. Smaller files, slower saves. Default: false.
+     * pdf-lib always does. Smaller files, slightly slower saves. Default:
+     * true in the browser build, false in Node.js.
      */
     compress?: boolean;
 `));

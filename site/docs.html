@@ -94,7 +94,7 @@
       <thead><tr><th>Name</th><th>Where</th><th>What it does</th></tr></thead>
       <tbody>
         <tr><td><code>init(input?)</code></td><td>browser build (default and named export); Node.js (named export)</td><td>Loads the WebAssembly engine once and resolves to the library namespace. <code>input</code>: URL, <code>Response</code>, bytes or <code>WebAssembly.Module</code>. In Node.js the engine is ready on import and <code>init()</code> resolves at once, so code that calls it runs in both.</td></tr>
-        <tr><td><code>save({ compress: true })</code></td><td><code>PDFDocument.save</code>, <code>saveAsBase64</code></td><td>Flate-compresses the page content drawn with bm-pdf, as pdf-lib does. Smaller files, slower saves; off by default.</td></tr>
+        <tr><td><code>save({ compress })</code></td><td><code>PDFDocument.save</code>, <code>saveAsBase64</code></td><td>Flate-compresses the page content drawn with bm-pdf, as pdf-lib does: smaller files, slightly slower saves. Default: on in browsers, off in Node.js.</td></tr>
         <tr><td><code>BM_PDF_WASM</code>, <code>BM_PDF_WASM_PATH</code></td><td>Node.js environment</td><td>Choose the engine; see <a href="#engine">Which engine runs</a>.</td></tr>
       </tbody>
     </table>

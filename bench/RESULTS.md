@@ -55,21 +55,22 @@ Run 4 (bm-pdf slowed by the machine):
 
 ## Browser
 
-From an earlier build (before the changes listed under "Recent changes"); Chromium 158.0.8127.88
+`node bench/run-browser.cjs`, Chromium 158.0.8127.88. The WebAssembly module is built with ReleaseSmall (278 KB gzipped instead of 418 KB for ReleaseSafe), and the browser build compresses drawn page content by default, as pdf-lib does. Measured against a ReleaseSafe module on the same machine, the times are within the run-to-run noise; compression adds about 4 ms to the 300-shapes scenario (2.3 MB of content).
+
 | Scenario | pdf-lib | bm-pdf (wasm) | speedup |
 |---|---|---|---|
-| create: 100 pages of text | 73.3 ms | 7.5 ms | 9.8x |
-| create: 50 pages x 300 shapes | 282 ms | 17.5 ms | 16.1x |
-| images: JPG + PNG(alpha) on 20 pages | 98.2 ms | 6.1 ms | 16.1x |
-| custom font: TTF subset, 20 pages | 148 ms | 8.0 ms | 18.6x |
-| load + save: normal.pdf (78 KB) | 8.2 ms | 0.7 ms | 11.7x |
-| load + edit + save: bixby_guide.pdf (24 MB) | 2565 ms | 77.5 ms | 33.1x |
-| load + save: with_large_page_count.pdf (8.5 MB) | 990 ms | 44.9 ms | 22.0x |
-| copyPages: us_constitution x 3 into a new doc | 38.9 ms | 7.1 ms | 5.5x |
-| forms: fill every text field (fancy_fields) | 64.8 ms | 2.4 ms | 27.0x |
-| forms: load + save 726-field combed form | 95.2 ms | 6.4 ms | 14.9x |
-| forms: flatten (form_to_flatten) | 19.5 ms | 0.9 ms | 21.7x |
-| library load (incl. wasm compile) | 24.9 ms | 80.4 ms | |
+| create: 100 pages of text | 68.9 ms | 5.5 ms | 12.5x |
+| create: 50 pages x 300 shapes | 270 ms | 22.3 ms | 12.1x |
+| images: JPG + PNG(alpha) on 20 pages | 97.0 ms | 2.1 ms | 46.2x |
+| custom font: TTF subset, 20 pages | 161 ms | 7.6 ms | 21.1x |
+| load + save: normal.pdf (78 KB) | 8.3 ms | 0.4 ms | 20.7x |
+| load + edit + save: bixby_guide.pdf (24 MB) | 2613 ms | 72.4 ms | 36.1x |
+| load + save: with_large_page_count.pdf (8.5 MB) | 972 ms | 37.9 ms | 25.7x |
+| copyPages: us_constitution x 3 into a new doc | 42.6 ms | 6.3 ms | 6.8x |
+| forms: fill every text field (fancy_fields) | 52.8 ms | 1.7 ms | 31.1x |
+| forms: load + save 726-field combed form | 94.4 ms | 6.0 ms | 15.7x |
+| forms: flatten (form_to_flatten) | 17.5 ms | 0.7 ms | 25.0x |
+| library load (incl. wasm compile) | 20.2 ms | 65.5 ms | |
 
 ## Recent changes
 

@@ -115,7 +115,7 @@ await init(wasmUrl);`,
 
 const differences = [
   'In browsers the engine loads asynchronously: <code>await init()</code> before the first call. In Node.js nothing changes.',
-  'Page content you draw is saved uncompressed by default, which is faster but makes files larger than pdf-lib\'s (often 5–8 times for text-heavy pages). Pass <code>save({ compress: true })</code> to Flate-compress it as pdf-lib does; files are then about as small as pdf-lib\'s or smaller. Loaded content keeps its compression; images, fonts and embedded pages are always compressed.',
+  'In browsers, page content you draw is Flate-compressed as in pdf-lib, and files are about as small as pdf-lib\'s or smaller. In Node.js it is saved uncompressed by default, which is faster but makes files with a lot of drawn text often 5–8 times larger. <code>save({ compress: true })</code> or <code>{ compress: false }</code> chooses explicitly. Loaded content keeps its compression; images, fonts and embedded pages are always compressed.',
   'Errors from the engine have a readable message and the engine\'s error name in <code>error.code</code> (for example <code>InvalidPdfHeader</code>). Where pdf-lib throws one of its error classes, bm-pdf throws the same class with the same message.',
   'pdf-lib prints <code>console.warn</code> messages while parsing damaged files; bm-pdf repairs them without printing.',
   'For loaded documents, <code>context.trailerInfo</code> is read-only (the engine writes the trailer), and objects the engine creates when it saves, such as a rebuilt page tree, have temporary object numbers above 2<sup>30</sup> until then. <code>largestObjectNumber</code> also counts the file\'s cross-reference streams, so it can be a little larger than pdf-lib\'s.',

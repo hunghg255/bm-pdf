@@ -16,7 +16,8 @@ Create and modify PDF documents in Node.js and browsers, with
   2.5–35 times.
 - **Runs everywhere.** Prebuilt native addons for Linux, macOS and Windows on
   x64 and arm64; a WebAssembly build for every other Node.js platform and for
-  browsers. Nothing is compiled at install time.
+  browsers (about 515 KB gzipped: 278 KB engine and 236 KB JavaScript; pdf-lib
+  is 201 KB). Nothing is compiled at install time.
 
 ## Install
 
@@ -71,11 +72,12 @@ resolves at once). `BM_PDF_WASM=1` forces the WebAssembly engine,
 Replace `pdf-lib` with `bm-pdf` in your imports; in browser code, `await init()`
 once. Differences to know about:
 
-- **Saved file size.** Page content you draw is saved uncompressed by default,
-  which is faster; files with a lot of drawn text are often 5–8 times larger
-  than pdf-lib's. `doc.save({ compress: true })` Flate-compresses it (608 KB →
-  79 KB for 100 pages of text; pdf-lib: 103 KB). Loaded files keep their
-  unmodified objects byte for byte.
+- **Saved file size.** In browsers, page content you draw is Flate-compressed
+  as in pdf-lib (100 pages of text: 79 KB; pdf-lib: 103 KB). In Node.js it is
+  saved uncompressed by default, which is faster but makes text-heavy files
+  often 5–8 times larger (608 KB); `doc.save({ compress: true })` compresses
+  there too, and `{ compress: false }` turns it off in browsers. Loaded files
+  keep their unmodified objects byte for byte.
 - **Errors** have a readable message and the engine's error name in
   `error.code` (for example `InvalidPdfHeader`). Where pdf-lib throws one of its
   error classes (`EncryptedPDFError`, `MissingDAEntryError`, …), bm-pdf throws

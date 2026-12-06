@@ -227,6 +227,7 @@ const blendModeIndexes = new Map(['Normal', 'Multiply', 'Screen', 'Overlay', 'Da
 // without copying.
 const packedLength = 32768;
 const wasmMemory = binding.wasmMemory;
+const compressByDefault = binding.compressByDefault === true;
 const packedAddress = wasmMemory ? binding.packedScratchAddress() : 0;
 let packed = wasmMemory ? new Float64Array(wasmMemory.buffer, packedAddress, packedLength) : new Float64Array(packedLength);
 // Drawing calls whose numbers are all in range (so drawing cannot fail) are
@@ -965,7 +966,11 @@ class PDFDocument {
     // `compress: true` (a bm-pdf option) Flate-compresses the page content
     // drawn here, as pdf-lib always does: smaller files, slower saves.
     const format = options.useObjectStreams === true ? 2 : options.useObjectStreams === false ? 1 : 0;
-    const bytes = options.compress === true ? this._native.saveWith(format, 50, true)
+    // The browser build compresses by default (files there usually travel
+    // over the network); Node.js does not. `compress` overrides either.
+    if (options.compress !== undefined && typeof options.compress !== 'boolean') throw new TypeError('Expected compress boolean');
+    const compress = options.compress ?? compressByDefault;
+    const bytes = compress ? this._native.saveWith(format, 50, true)
       : format === 2 ? this._native.saveObjectStreams(50)
         : format === 1 ? this._native.saveClassic() : this._native.save();
     await settleNativeMemory(bytes.length);
