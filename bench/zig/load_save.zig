@@ -43,25 +43,27 @@ fn text(allocator: std.mem.Allocator, io: std.Io) !void {
         for (0..12) |_| repeated = repeated ++ "Lorem ipsum dolor sit amet, consectetur adipiscing elit, sed do eiusmod tempor incididunt ut labore et dolore magna aliqua. ";
         break :block repeated;
     };
-    for (0..5) |_| {
+    for (0..300) |iteration| {
         const t0 = std.Io.Clock.awake.now(io);
         var document = pdf.Document.init(allocator);
         defer document.deinit();
-        for (0..100) |index| {
-            const page = try document.insertPage(@intCast(index), 595.28, 841.89);
-            try document.drawText(page, lorem, .{ .x = 40, .y = 750, .size = 10, .max_width = 520, .line_height = 13 });
-        }
+        var pages: [100]u32 = undefined;
+        for (&pages, 0..) |*page, index| page.* = try document.insertPage(@intCast(index), 595.28, 841.89);
+        const ta = std.Io.Clock.awake.now(io);
+        for (pages) |page| try document.drawText(page, lorem, .{ .x = 40, .y = 750, .size = 10, .max_width = 520, .line_height = 13 });
+        const tb = std.Io.Clock.awake.now(io);
+        if (iteration % 60 == 59) std.debug.print("pages {d:.3} ms  text {d:.3} ms\n", .{ ms(t0, ta), ms(ta, tb) });
         const t1 = std.Io.Clock.awake.now(io);
         const output = try document.save(allocator);
         defer allocator.free(output);
         const t2 = std.Io.Clock.awake.now(io);
-        std.debug.print("draw {d:.2} ms  save {d:.2} ms  out {d}\n", .{ ms(t0, t1), ms(t1, t2), output.len });
+        if (iteration % 60 == 59) std.debug.print("draw {d:.2} ms  save {d:.2} ms  out {d}\n", .{ ms(t0, t1), ms(t1, t2), output.len });
     }
 }
 
 /// `--shapes`: 50 pages x 100 rectangles, ellipses and lines, then save.
 fn shapes(allocator: std.mem.Allocator, io: std.Io) !void {
-    for (0..5) |_| {
+    for (0..300) |iteration| {
         const t0 = std.Io.Clock.awake.now(io);
         var document = pdf.Document.init(allocator);
         defer document.deinit();
@@ -78,7 +80,7 @@ fn shapes(allocator: std.mem.Allocator, io: std.Io) !void {
         const output = try document.save(allocator);
         defer allocator.free(output);
         const t2 = std.Io.Clock.awake.now(io);
-        std.debug.print("draw {d:.2} ms  save {d:.2} ms  out {d}\n", .{ ms(t0, t1), ms(t1, t2), output.len });
+        if (iteration % 60 == 59) std.debug.print("draw {d:.2} ms  save {d:.2} ms  out {d}\n", .{ ms(t0, t1), ms(t1, t2), output.len });
     }
 }
 
