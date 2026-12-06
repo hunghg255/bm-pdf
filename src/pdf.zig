@@ -241,7 +241,7 @@ pub const Document = struct {
             page.image_ids.deinit(self.allocator);
             page.embedded_ids.deinit(self.allocator);
             page.selected_fonts.deinit(self.allocator);
-            self.allocator.destroy(page);
+            destroyPage(self.allocator, page);
         }
         self.registry.deinit(self.allocator);
         self.pages.deinit(self.allocator);
@@ -465,7 +465,7 @@ pub const Document = struct {
             page.image_ids.deinit(self.allocator);
             page.embedded_ids.deinit(self.allocator);
             page.selected_fonts.deinit(self.allocator);
-            self.allocator.destroy(page);
+            destroyPage(self.allocator, page);
         }
         self.registry.clearRetainingCapacity();
         self.pages.clearRetainingCapacity();
@@ -595,13 +595,25 @@ pub const Document = struct {
         page.prefixes_pending = false;
     }
 
+    /// A page's memory, for the caller to fill with `page.* = .{...}`.
+    /// Pages are large, and safe builds would fill them with 0xAA on
+    /// allocation and again when freed.
+    fn createPage(allocator: Allocator) !*Page {
+        const raw = allocator.rawAlloc(@sizeOf(Page), .of(Page), @returnAddress()) orelse return error.OutOfMemory;
+        return @ptrCast(@alignCast(raw));
+    }
+
+    fn destroyPage(allocator: Allocator, page: *Page) void {
+        allocator.rawFree(@as([*]u8, @ptrCast(page))[0..@sizeOf(Page)], .of(Page), @returnAddress());
+    }
+
     pub fn insertPage(self: *Document, index: u32, width: f64, height: f64) !u32 {
         if (index > self.pages.items.len) return error.InvalidPageIndex;
         try validSize(width, height);
         if (self.next_id == std.math.maxInt(u32)) return error.TooManyPages;
         const id = self.next_id;
-        const page = try self.allocator.create(Page);
-        errdefer self.allocator.destroy(page);
+        const page = try createPage(self.allocator);
+        errdefer destroyPage(self.allocator, page);
         try self.registry.ensureUnusedCapacity(self.allocator, 1);
         try self.pages.ensureUnusedCapacity(self.allocator, 1);
         page.* = .{ .id = id, .size = .{ .width = width, .height = height } };
@@ -731,7 +743,7 @@ pub const Document = struct {
             if (!copier.references.contains(reference)) try copier.references.put(owned, reference, target.reference);
         }
         var staged: std.ArrayList(*Page) = .empty;
-        errdefer for (staged.items) |page| self.allocator.destroy(page);
+        errdefer for (staged.items) |page| destroyPage(self.allocator, page);
         try staged.ensureTotalCapacity(owned, indices.len);
         for (indices, targets, ids, 0..) |index, target, *id, offset| {
             const original = parsed.pages.items[index];
@@ -741,7 +753,7 @@ pub const Document = struct {
             const prefix = try owned.dupe(u8, original.font_prefix);
             const state_prefix = try owned.dupe(u8, original.state_prefix);
             const image_prefix = try owned.dupe(u8, original.image_prefix);
-            const page = try self.allocator.create(Page);
+            const page = try createPage(self.allocator);
             page.* = .{
                 .id = self.next_id + @as(u32, @intCast(offset)),
                 .size = original.size,
