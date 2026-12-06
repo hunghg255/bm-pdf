@@ -1024,18 +1024,20 @@ fn radixSort(allocator: Allocator, items: []usize) !void {
     defer allocator.free(scratch);
     var source = items;
     var target = scratch;
-    var shift: u6 = 0;
+    // usize's shift type (u6 on 64-bit targets, u5 on wasm32).
+    const Shift = std.math.Log2Int(usize);
+    var shift: Shift = 0;
     while (true) {
         var counts: [257]usize = @splat(0);
-        for (source) |item| counts[(@as(usize, @truncate(item >> shift)) & 0xff) + 1] += 1;
+        for (source) |item| counts[((item >> shift) & 0xff) + 1] += 1;
         for (1..counts.len) |index| counts[index] += counts[index - 1];
         for (source) |item| {
-            const slot = &counts[@as(usize, @truncate(item >> shift)) & 0xff];
+            const slot = &counts[(item >> shift) & 0xff];
             target[slot.*] = item;
             slot.* += 1;
         }
         std.mem.swap([]usize, &source, &target);
-        if (shift >= 56 or max >> (shift + 8) == 0) break;
+        if (shift >= @bitSizeOf(usize) - 8 or max >> (shift + 8) == 0) break;
         shift += 8;
     }
     if (source.ptr != items.ptr) @memcpy(items, source);
