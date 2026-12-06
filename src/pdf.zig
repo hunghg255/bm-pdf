@@ -1,7 +1,7 @@
 const std = @import("std");
 const Allocator = std.mem.Allocator;
 const Writer = std.Io.Writer;
-const parser = @import("parser.zig");
+pub const parser = @import("parser.zig");
 const Copier = @import("copier.zig").Copier;
 const graphics = @import("graphics.zig");
 const svg = @import("svg.zig");
@@ -22,6 +22,7 @@ pub const embedded_pages = @import("embedded_pages.zig");
 test {
     _ = @import("objects.zig");
     _ = @import("parser.zig");
+    _ = @import("huge_pages.zig");
     _ = @import("filters.zig");
     _ = @import("svg.zig");
     _ = @import("number_format.zig");

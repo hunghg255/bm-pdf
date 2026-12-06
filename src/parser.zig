@@ -31,6 +31,8 @@ pub const Source = struct {
     /// Set for documents rebuilt by `recover`: references to missing or
     /// unreadable objects resolve to null, as PDF readers treat them.
     lenient: bool = false,
+    /// The private copy of a large input, when it lives in huge pages.
+    huge_input: ?@import("huge_pages.zig").Buffer = null,
     /// pdf-lib's `ignoreEncryption`: load encrypted files without decrypting
     /// them (strings and streams keep their encrypted bytes).
     ignore_encryption: bool = false,
@@ -68,7 +70,7 @@ pub const Source = struct {
         source.* = .{ .arena = .init(allocator), .ignore_encryption = options.ignore_encryption };
         errdefer source.deinit(allocator);
         const owned = source.arena.allocator();
-        source.data = if (options.borrow_input) input else try owned.dupe(u8, input);
+        source.data = if (options.borrow_input) input else try source.copyInput(input);
         source.header_version = try @import("document_format.zig").readVersion(source.data);
         const marker = std.mem.lastIndexOf(u8, input, "startxref") orelse return error.MissingStartXref;
         var tail = Parser{ .allocator = owned, .data = input, .position = marker + 9 };
@@ -108,8 +110,18 @@ pub const Source = struct {
     }
 
     pub fn deinit(self: *Source, allocator: Allocator) void {
+        if (self.huge_input) |buffer| buffer.deinit();
         self.arena.deinit();
         allocator.destroy(self);
+    }
+
+    fn copyInput(self: *Source, input: []const u8) ![]const u8 {
+        if (@import("huge_pages.zig").alloc(input.len)) |buffer| {
+            @memcpy(buffer.bytes, input);
+            self.huge_input = buffer;
+            return buffer.bytes;
+        }
+        return self.arena.allocator().dupe(u8, input);
     }
 
     fn readXref(self: *Source, offset: usize) !Object {
@@ -395,7 +407,7 @@ pub const Source = struct {
         source.* = .{ .arena = .init(allocator), .lenient = true, .ignore_encryption = options.ignore_encryption };
         errdefer source.deinit(allocator);
         const owned = source.arena.allocator();
-        source.data = if (options.borrow_input) input else try owned.dupe(u8, input);
+        source.data = if (options.borrow_input) input else try source.copyInput(input);
         const data = source.data;
         const header = std.mem.indexOf(u8, data, "%PDF-") orelse return error.InvalidPdfHeader;
         source.header_version = try @import("document_format.zig").readVersion(data[header..]);
