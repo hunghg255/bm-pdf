@@ -465,6 +465,7 @@ pub const Source = struct {
 
     fn finishIndex(self: *Source, validate: bool) !void {
         const allocator = self.arena.allocator();
+        var broken: std.AutoHashMapUnmanaged(u32, void) = .empty;
         var iterator = self.entries.iterator();
         while (iterator.next()) |entry| {
             const id = entry.key_ptr.*;
@@ -472,8 +473,41 @@ pub const Source = struct {
             if (!entry.value_ptr.active) continue;
             if (entry.value_ptr.compressed) |compressed| {
                 try self.structural.put(allocator, compressed.container, {});
-            } else if (validate and !headerMatches(self.data, entry.value_ptr.offset, id, entry.value_ptr.generation)) return error.InvalidObjectHeader;
+            } else if (validate and !headerMatches(self.data, entry.value_ptr.offset, id, entry.value_ptr.generation)) try broken.put(allocator, id, {});
         }
+        if (broken.count() == 0) return;
+        // Many wrong rows (e.g. shifted offsets): rebuild everything by scanning.
+        if (broken.count() * 16 > self.entries.count()) return error.InvalidObjectHeader;
+        try self.relocate(&broken);
+    }
+
+    /// A few cross-reference rows do not point at their object (often rows
+    /// with offset 0 for objects that were never written). Look those
+    /// objects up by their headers, as a sequential parser would find them
+    /// (the last definition wins); rows whose object is not in the file are
+    /// dropped and references to them read as null.
+    fn relocate(self: *Source, broken: *std.AutoHashMapUnmanaged(u32, void)) !void {
+        const data = self.data;
+        var search: usize = 0;
+        while (std.mem.indexOfScalarPos(u8, data, search, 'j')) |j| {
+            search = j + 1;
+            if (j < 2 or data[j - 1] != 'b' or data[j - 2] != 'o') continue;
+            const keyword_at = j - 2;
+            if (search < data.len and !objects.delimiter(data[search])) continue;
+            const start = objectHeaderStart(data, keyword_at) orelse continue;
+            var parser = Parser{ .allocator = undefined, .data = data, .position = start };
+            const id = parser.readUnsigned(u32) catch continue;
+            const generation = parser.readUnsigned(u16) catch continue;
+            if (!broken.contains(id)) continue;
+            const entry = self.entries.getPtr(id).?;
+            if (entry.generation == generation) entry.offset = start;
+        }
+        var ids = broken.keyIterator();
+        while (ids.next()) |id| {
+            const entry = self.entries.getPtr(id.*).?;
+            if (!headerMatches(data, entry.offset, id.*, entry.generation)) entry.active = false;
+        }
+        self.lenient = true;
     }
 
     fn headerMatches(data: []const u8, offset: usize, id: u32, generation: u16) bool {
@@ -484,7 +518,22 @@ pub const Source = struct {
         return found_id == id and found_generation == generation and parser.keyword("obj");
     }
 
-    pub const Raw = struct { text: []const u8, stream: bool };
+    pub const Raw = struct {
+        text: []const u8,
+        stream: bool,
+        /// An indirect /Length (`text[span[0]..span[1]]`), written as the
+        /// direct `length`: readers such as pdf-lib's cannot resolve
+        /// indirect lengths while parsing.
+        length_span: ?[2]usize = null,
+        length: usize = 0,
+
+        pub fn write(self: Raw, writer: *std.Io.Writer) !void {
+            const span = self.length_span orelse return writer.writeAll(self.text);
+            try writer.writeAll(self.text[0..span[0]]);
+            try writer.print("{d}", .{self.length});
+            try writer.writeAll(self.text[span[1]..]);
+        }
+    };
 
     /// The original text of an unmodified object (its value, plus stream
     /// data through `endstream`), or null when it must be re-serialized
@@ -512,17 +561,26 @@ pub const Source = struct {
         const value_end = parser.position;
         if (!parser.keyword("stream")) return .{ .text = data[start..value_end], .stream = false };
         const length_bytes = length_text orelse return null;
-        var length_parser = Parser{ .allocator = self.arena.allocator(), .data = length_bytes };
-        // Indirect lengths are re-serialized as direct ones (readers such as
-        // pdf-lib's cannot resolve them while parsing).
-        const length = (length_parser.value(0) catch return null).unsigned() catch return null;
+        var length_parser = Parser{ .allocator = self.arena.allocator(), .data = length_bytes, .borrow = true };
+        const length_value = length_parser.value(0) catch return null;
+        var length_span: ?[2]usize = null;
+        const length = switch (length_value) {
+            .reference => |reference| blk: {
+                if (reference.id == id) return null;
+                const resolved = self.resolve(reference, 0) catch return null;
+                const at = @intFromPtr(length_bytes.ptr) - @intFromPtr(data.ptr) - start;
+                length_span = .{ at, at + length_bytes.len };
+                break :blk resolved.unsigned() catch return null;
+            },
+            else => length_value.unsigned() catch return null,
+        };
         while (parser.position < data.len and (data[parser.position] == 32 or data[parser.position] == 9)) parser.position += 1;
         if (parser.position < data.len and data[parser.position] == 13) parser.position += 1;
         if (parser.position < data.len and data[parser.position] == 10) parser.position += 1;
         if (length > data.len - parser.position) return null;
         parser.position += length;
         if (!parser.keyword("endstream")) return null;
-        return .{ .text = data[start..parser.position], .stream = true };
+        return .{ .text = data[start..parser.position], .stream = true, .length_span = length_span, .length = length };
     }
 
     /// Like pdf-lib's `maybeRecoverRoot`: when /Root does not name a catalog
@@ -695,7 +753,7 @@ pub const Snapshot = struct {
 
     fn writeBody(self: *const Snapshot, writer: *std.Io.Writer, item: Body) !void {
         switch (item) {
-            .raw => |raw| try writer.writeAll(raw.text),
+            .raw => |raw| try raw.write(writer),
             .value => |value| try value.writeWithStringFormats(writer, &self.string_formats),
         }
     }
@@ -892,7 +950,7 @@ pub const Snapshot = struct {
             if (raw) |text| {
                 try rows.append(temporary, .{ .id = id, .kind = 1, .second = output.written().len, .third = entry.generation });
                 try writer.print("{d} {d} obj\n", .{ id, entry.generation });
-                try writer.writeAll(text.text);
+                try text.write(writer);
                 try writer.writeAll("\nendobj\n");
             }
         }
