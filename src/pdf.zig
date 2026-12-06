@@ -143,6 +143,52 @@ const Page = struct {
     // Fonts selected with setFont: listed in the page resources even when no
     // drawn text uses them yet, as pdf-lib does.
     selected_fonts: std.ArrayList(u32) = .empty,
+    /// For a page copied unchanged from a source page: see CopiedPage.
+    copied_text: ?*const CopiedPage = null,
+};
+
+/// A copied page written from its source text (with the new /Parent)
+/// instead of being rebuilt, while it is as copied: the same dictionary,
+/// geometry and object, nothing drawn or added. The page then saves as
+/// the source page with its references renumbered, which is what the
+/// rebuilt dictionary holds too.
+const CopiedPage = struct {
+    template: *const parser.Source.Template,
+    /// The copy's references, one per template reference; `parent` is the
+    /// index of the /Parent one, filled in on save.
+    references: []const parser.Ref,
+    parent: usize,
+    original: []const parser.objects.Entry,
+    reference: parser.Ref,
+    size: Size,
+    origin: [2]f64,
+    rotation: i32,
+    boxes: [4]?Box,
+
+    fn applies(self: *const CopiedPage, page: *const Page) bool {
+        const original = page.original orelse return false;
+        if (original != .dictionary or original.dictionary.ptr != self.original.ptr or original.dictionary.len != self.original.len) return false;
+        const reference = page.reference orelse return false;
+        if (reference.id != self.reference.id or reference.generation != self.reference.generation) return false;
+        if (page.form_annots != null or page.form_xobjects != null) return false;
+        if (page.contents.items.len != 0 or page.states.items.len != 0 or page.boundaries.items.len != 0 or page.transforms.items.len != 0) return false;
+        if (page.image_ids.items.len != 0 or page.embedded_ids.items.len != 0 or page.selected_fonts.items.len != 0) return false;
+        if (page.rotation != self.rotation or !std.meta.eql(page.size, self.size) or !std.meta.eql(page.origin, self.origin)) return false;
+        for (page.boxes, self.boxes) |left, right| {
+            if ((left == null) != (right == null)) return false;
+            if (left) |box| if (!std.meta.eql(box, right.?)) return false;
+        }
+        return true;
+    }
+
+    /// The page's text with `parent` as its /Parent.
+    fn copied(self: *const CopiedPage, allocator: Allocator, parent: parser.Ref) !*const parser.Snapshot.Copied {
+        const references = try allocator.dupe(parser.Ref, self.references);
+        references[self.parent] = parent;
+        const result = try allocator.create(parser.Snapshot.Copied);
+        result.* = .{ .template = self.template, .references = references };
+        return result;
+    }
 };
 
 const graph_synthetic_base: u32 = 1 << 30;
@@ -496,7 +542,14 @@ pub const Document = struct {
         defer if (raw == .reference) {
             _ = seen.remove(raw.reference.id);
         };
-        var node = try source.dereference(raw);
+        // Page tree nodes keep their text (copied pages are written from it).
+        const recording = source.record_templates;
+        source.record_templates = true;
+        var node = source.dereference(raw) catch |failure| {
+            source.record_templates = recording;
+            return failure;
+        };
+        source.record_templates = recording;
         if (node != .dictionary) return error.InvalidPageTree;
         var attributes = inherited;
         const keys = [_][]const u8{ "MediaBox", "Resources", "Rotate", "CropBox" };
@@ -778,8 +831,10 @@ pub const Document = struct {
             const prefix = try owned.dupe(u8, original.font_prefix);
             const state_prefix = try owned.dupe(u8, original.state_prefix);
             const image_prefix = try owned.dupe(u8, original.image_prefix);
+            const text = try copiedPageText(&copier, original, dictionary, target.reference, owned);
             const page = try createPage(self.allocator);
             page.* = .{
+                .copied_text = text,
                 .id = self.next_id + @as(u32, @intCast(offset)),
                 .size = original.size,
                 .rotation = original.rotation,
@@ -800,6 +855,47 @@ pub const Document = struct {
         self.imports.appendAssumeCapacity(batch);
         self.next_id += @intCast(indices.len);
         return ids;
+    }
+
+    /// The CopiedPage for `copy` (the copy of `page`, object `target`):
+    /// null unless the source page's text says what the copy holds, that
+    /// is, the copy shares the source's bytes, the page has no inherited
+    /// attributes (which its dictionary holds but its text does not), and
+    /// every reference in the text but /Parent has a copy.
+    fn copiedPageText(copier: *Copier, page: *const Page, copy: parser.Object, target: parser.Ref, allocator: Allocator) !?*const CopiedPage {
+        if (!copier.share_source_data or copier.formats != null or copy != .dictionary) return null;
+        const reference = page.reference orelse return null;
+        const own = page.original orelse return null;
+        const source = copier.source;
+        const raw = try source.resolve(reference, 0);
+        if (raw != .dictionary or own != .dictionary or raw.dictionary.len != own.dictionary.len) return null;
+        const parent = raw.get("Parent") orelse return null;
+        if (parent != .reference) return null;
+        const template = (try source.templateOf(reference)) orelse return null;
+        if (template.raw.stream) return null;
+        const references = try allocator.alloc(parser.Ref, template.references.len);
+        var parent_index: ?usize = null;
+        for (template.references, references, 0..) |span, *mapped, index| {
+            if (span.reference.id == parent.reference.id and span.reference.generation == parent.reference.generation) {
+                // Another reference to the parent could be another key's.
+                if (parent_index != null) return null;
+                parent_index = index;
+                mapped.* = span.reference;
+            } else mapped.* = copier.references.get(span.reference) orelse return null;
+        }
+        const result = try allocator.create(CopiedPage);
+        result.* = .{
+            .template = template,
+            .references = references,
+            .parent = parent_index orelse return null,
+            .original = copy.dictionary,
+            .reference = target,
+            .size = page.size,
+            .origin = page.origin,
+            .rotation = page.rotation,
+            .boxes = page.boxes,
+        };
+        return result;
     }
 
     pub fn getSize(self: *Document, id: u32) !Size {
@@ -2357,6 +2453,14 @@ pub const Document = struct {
         var kids: std.ArrayList(parser.Object) = .empty;
         var emitted: std.AutoHashMapUnmanaged(u32, parser.Object) = .empty;
         for (self.registry.items, page_fonts) |page, names| {
+            // A page as copied: its source text (embedded pages read the
+            // rebuilt dictionary).
+            if (page.copied_text) |text| if (self.embedded.items.len == 0 and !annotation_overrides.contains(page.id) and text.applies(page)) {
+                const dictionary = try parser.put(temporary, page.original.?, "Parent", page_tree);
+                try snapshot.replaceCopied(text.reference, dictionary, try text.copied(temporary, page_tree.reference));
+                try emitted.put(temporary, page.id, .{ .reference = text.reference });
+                continue;
+            };
             var page_entries = try parser.DictionaryBuilder.init(temporary, page.original orelse empty, 12);
             if (page.form_annots) |annots| try page_entries.set(temporary, "Annots", annots);
             if (annotation_overrides.get(page.id)) |value| try page_entries.set(temporary, "Annots", value);
@@ -2703,6 +2807,51 @@ test "imported graph remains valid after donor destruction" {
     const bytes = try target.save(std.testing.allocator);
     defer std.testing.allocator.free(bytes);
     try std.testing.expect(std.mem.indexOf(u8, bytes, "436F706965642074657874") != null);
+}
+
+test "copied pages are written from their source text until they change" {
+    const allocator = std.testing.allocator;
+    var original = Document.init(allocator);
+    defer original.deinit();
+    const page = try original.insertPage(0, 200, 300);
+    try original.drawText(page, "Copied text", .{});
+    const bytes = try original.save(allocator);
+    defer allocator.free(bytes);
+
+    var donor = try Document.load(allocator, bytes);
+    defer donor.deinit();
+    var target = Document.init(allocator);
+    defer target.deinit();
+    for (0..3) |_| {
+        const ids = try target.copyPages(&donor, &.{0}, allocator);
+        defer allocator.free(ids);
+        try target.insertExistingPage(@intCast(target.pages.items.len), ids[0]);
+    }
+    try target.setRotation(target.pages.items[1].id, 90);
+    try target.drawText(target.pages.items[2].id, "Added", .{});
+    for (target.pages.items, [_]bool{ true, false, false }) |copied, unchanged| {
+        try std.testing.expect(copied.copied_text != null);
+        try std.testing.expectEqual(unchanged, copied.copied_text.?.applies(copied));
+    }
+    const saved = try target.save(allocator);
+    defer allocator.free(saved);
+    // The source text, with the new page tree as /Parent.
+    const text = (try donor.source.?.templateOf(donor.pages.items[0].reference.?)).?.raw.text;
+    const parent = std.mem.indexOf(u8, text, "/Parent ").? + "/Parent ".len;
+    const after = parent + std.mem.indexOf(u8, text[parent..], " R").? + " R".len;
+    var reopened = try Document.load(allocator, saved);
+    defer reopened.deinit();
+    const tree = reopened.source.?.trailer;
+    const catalog = try reopened.source.?.dereference(tree.get("Root").?);
+    var expected: std.Io.Writer.Allocating = .init(allocator);
+    defer expected.deinit();
+    try expected.writer.print("{s}{d} 0 R{s}", .{ text[0..parent], catalog.get("Pages").?.reference.id, text[after..] });
+    try std.testing.expect(std.mem.indexOf(u8, saved, expected.written()) != null);
+    try std.testing.expectEqual(@as(usize, 3), reopened.pages.items.len);
+    for (reopened.pages.items, [_]i32{ 0, 90, 0 }) |copied, rotation| {
+        try std.testing.expectEqual(rotation, copied.rotation);
+        try std.testing.expectEqual(@as(f64, 200), copied.size.width);
+    }
 }
 
 test "pages copied from an unmodified loaded document keep its stream data after it is freed" {

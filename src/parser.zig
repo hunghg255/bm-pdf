@@ -971,6 +971,30 @@ pub const Source = struct {
         references: []const objects.ReferenceSpan,
     };
 
+    /// Object `reference`'s template, reading its text again when the object
+    /// was parsed without one (its parsed value stays the one returned
+    /// before). Null where the text cannot serve as one (see keepTemplate).
+    pub fn templateOf(self: *Source, reference: Ref) !?*const Template {
+        if (self.templates.get(reference.id)) |template| return template;
+        const entry = self.entries.getPtr(reference.id) orelse return null;
+        if (!entry.active or entry.generation != reference.generation or entry.loading) return null;
+        const cached = entry.value;
+        const recording = self.record_templates;
+        self.record_templates = true;
+        entry.value = null;
+        defer {
+            self.record_templates = recording;
+            if (cached) |value| if (self.entries.getPtr(reference.id)) |current| {
+                current.value = value;
+            };
+        }
+        _ = self.resolve(reference, 0) catch |failure| switch (failure) {
+            error.OutOfMemory => return failure,
+            else => return null,
+        };
+        return self.templates.get(reference.id);
+    }
+
     /// Records `text` (the object's value, through `endstream` for a
     /// stream) as object `id`'s template, unless its parse makes the text
     /// unusable as it is: a repeated dictionary key, or an indirect stream
