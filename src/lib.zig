@@ -153,6 +153,13 @@ pub fn encodeGlyphs(allocator: std.mem.Allocator, glyphs: []const u32) ![]const 
     return pdf.custom_fonts.encode(allocator, glyphs);
 }
 
+/// A 64-bit content hash (hex) of a byte buffer, used as a cache key for
+/// parsed fonts.
+pub fn contentHash(allocator: std.mem.Allocator, data: napi.Buffer) ![]const u8 {
+    const hash = std.hash.Wyhash.hash(0x6d2f5a1b, data.data);
+    return std.fmt.allocPrint(allocator, "{x:0>16}-{d}", .{ hash, data.data.len });
+}
+
 pub fn cleanFontText(allocator: std.mem.Allocator, text: []const u8) ![]const u8 {
     return standard_fonts.cleanText(allocator, text);
 }

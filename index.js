@@ -27,32 +27,27 @@ const standardFontIds = new WeakMap();
 // entry costs speed, never correctness.
 const readOnlyNativeMethods = new Set(['getPageIds', 'getPageCount', 'getSize', 'getBox', 'getRotation', 'getMetadata', 'hasViewerPreferences', 'getViewerPreference', 'contextObjectLimit', 'contextHeaderVersion', 'contextObjectState', 'contextObjectIsStream', 'readContextScalar', 'readContextObject', 'findAnnotationPage', 'customFontWidth', 'customFontHeight', 'customFontSizeAtHeight', 'validateTextOptions', 'formFields', 'formHasXFA', 'buttonCaptions', 'textWidgetInfos', 'isEncrypted', 'graphObject', 'graphReferences', 'graphRoot']);
 const nativeVersions = nativeState.versions;
-function trackNative(native) {
-  // `hooks` is set by the document's PDFContext once it lends out objects
-  // read from the native graph (see pdf-context.js).
-  const state = { version: 0, hooks: undefined };
-  nativeVersions.set(native, state);
-  let prototype = Object.getPrototypeOf(native);
-  for (const name of Object.getOwnPropertyNames(prototype)) {
-    const method = prototype[name];
-    if (name === 'constructor' || typeof method !== 'function') continue;
-    if (readOnlyNativeMethods.has(name)) {
-      Object.defineProperty(native, name, {
-        configurable: true,
-        writable: true,
-        value(...args) {
-          if (queued) flushQueue();
-          state.hooks?.before(name);
-          return method.apply(this, args);
-        },
-      });
-      continue;
-    }
-    Object.defineProperty(native, name, {
-      configurable: true,
-      writable: true,
-      value(...args) {
+// The wrapped methods live on one prototype between each NativeDocument
+// and its class prototype (built once), so tracking a document is cheap.
+const trackedState = Symbol('bm-pdf native state');
+const rawNativeMethods = {};
+const trackedPrototype = Object.create(NativeDocument.prototype);
+for (const name of Object.getOwnPropertyNames(NativeDocument.prototype)) {
+  const method = NativeDocument.prototype[name];
+  if (name === 'constructor' || typeof method !== 'function') continue;
+  rawNativeMethods[name] = method;
+  Object.defineProperty(trackedPrototype, name, {
+    configurable: true,
+    writable: true,
+    value: readOnlyNativeMethods.has(name)
+      ? function (...args) {
         if (queued) flushQueue();
+        this[trackedState].hooks?.before(name);
+        return method.apply(this, args);
+      }
+      : function (...args) {
+        if (queued) flushQueue();
+        const state = this[trackedState];
         const hooks = state.hooks;
         if (hooks) hooks.before(name);
         state.version++;
@@ -61,8 +56,16 @@ function trackNative(native) {
           if (hooks) hooks.after(name);
         }
       },
-    });
-  }
+  });
+}
+nativeState.rawMethods = rawNativeMethods;
+function trackNative(native) {
+  // `hooks` is set by the document's PDFContext once it lends out objects
+  // read from the native graph (see pdf-context.js).
+  const state = { version: 0, hooks: undefined };
+  nativeVersions.set(native, state);
+  Object.setPrototypeOf(native, trackedPrototype);
+  native[trackedState] = state;
   return native;
 }
 
