@@ -39,6 +39,8 @@ jobs:
           version: ${{ env.ZIG_VERSION }}
       - name: Fetch pinned references (napi-zig, pdf-lib)
         run: node scripts/fetch-references.cjs
+      - name: poppler (tests compare extracted text and rendered pages)
+        run: sudo apt-get update -q && sudo apt-get install -y -q poppler-utils
       - run: npm ci
       - name: Zig unit tests, native build and Node tests
         run: npm test
