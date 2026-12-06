@@ -52,6 +52,9 @@ var last_use: [class_count]u64 = @splat(0);
 var clock: u64 = 0;
 /// Bytes held ready, plus those the thread is preparing.
 var reserve_bytes: usize = 0;
+/// The size class of each block handed out: a block keeps its size when
+/// the caller shrinks it.
+var live: std.AutoHashMapUnmanaged(usize, u8) = .empty;
 
 var started = std.atomic.Value(u8).init(0); // 0 not yet, 1 running, 2 off
 var wake = std.atomic.Value(u32).init(0);
@@ -219,17 +222,30 @@ fn alloc(_: *anyopaque, length: usize, alignment: std.mem.Alignment, return_addr
     const short = ready_count[class] < target[class];
     release();
     if (short) signal();
-    if (block) |found| {
+    const result = if (block) |found| result: {
         if (excess != 0) unmapBlock(@alignCast(found + size), excess);
-        return found;
-    }
-    return mapBlock(size);
+        break :result found;
+    } else mapBlock(size) orelse return null;
+    acquire();
+    const registered = live.put(backing, @intFromPtr(result), class);
+    release();
+    registered catch {
+        unmapBlock(result, size);
+        return null;
+    };
+    return result;
 }
 
 fn resize(_: *anyopaque, memory: []u8, alignment: std.mem.Alignment, new_length: usize, return_address: usize) bool {
     const was = pooled(memory.len, alignment);
     const will = pooled(new_length, alignment);
-    if (was or will) return was and will and classOf(memory.len) == classOf(new_length);
+    if (was or will) {
+        if (!was or !will) return false;
+        acquire();
+        const class = live.get(@intFromPtr(memory.ptr));
+        release();
+        return new_length <= classSize(class.?);
+    }
     return backing.rawResize(memory, alignment, new_length, return_address);
 }
 
@@ -240,11 +256,11 @@ fn remap(context: *anyopaque, memory: []u8, alignment: std.mem.Alignment, new_le
 
 fn free(_: *anyopaque, memory: []u8, alignment: std.mem.Alignment, return_address: usize) void {
     if (!pooled(memory.len, alignment)) return backing.rawFree(memory, alignment, return_address);
-    const class = classOf(memory.len).?;
-    const size = classSize(class);
     const block: Block = @alignCast(memory.ptr);
     var evicted: Evicted = .{};
     acquire();
+    const class = live.fetchRemove(@intFromPtr(block)).?.value;
+    const size = classSize(class);
     const kept = ready_count[class] < per_class and makeRoom(class, size, &evicted);
     if (kept) {
         ready[class][ready_count[class]] = block;
@@ -284,7 +300,13 @@ test "pooled blocks are writable, resize within their class and are reused" {
         @memset(block, 3);
         try std.testing.expect(a.resize(block, 195 * 1024));
         try std.testing.expect(!a.resize(block[0 .. 195 * 1024], 300 * 1024));
-        a.free(block[0 .. 195 * 1024]);
+        try std.testing.expect(a.resize(block[0 .. 195 * 1024], 70 * 1024));
+        try std.testing.expect(a.resize(block[0 .. 70 * 1024], 256 * 1024));
+        const whole = block.ptr[0 .. 256 * 1024];
+        try std.testing.expect(!a.resize(whole, 256 * 1024 + 1));
+        try std.testing.expect(!a.resize(whole, min_block - 1));
+        @memset(whole, 4);
+        a.free(whole);
     }
     const aligned = try a.alignedAlloc(u8, .fromByteUnits(2 * page), min_block);
     a.free(aligned);
