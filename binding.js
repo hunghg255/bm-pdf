@@ -39,11 +39,23 @@ function loadWasmInNode() {
   return napiModule.exports;
 }
 
+// A local build (zig-out, from `npm run build`) first, then the prebuilt
+// addon the package ships for this platform (prebuilds/<platform>-<arch>).
+// Linux prebuilds link glibc; on musl they fail to load and the caller
+// falls back to WebAssembly.
+function requireNative() {
+  const fs = require('node:fs');
+  const path = require('node:path');
+  const local = path.join(__dirname, 'zig-out', 'bm-pdf.node');
+  if (fs.existsSync(local)) return require(local);
+  return require(path.join(__dirname, 'prebuilds', `${process.platform}-${process.arch}`, 'bm-pdf.node'));
+}
+
 function load() {
   if (globalThis.__bmPdfBinding) return globalThis.__bmPdfBinding;
   if (typeof process !== 'undefined' && process.env && process.env.BM_PDF_WASM === '1') return loadWasmInNode();
   try {
-    return require('./zig-out/bm-pdf.node');
+    return requireNative();
   } catch (error) {
     // No usable native addon (not built, or built for another platform/ABI):
     // the portable WebAssembly build works everywhere Node.js has WASI.

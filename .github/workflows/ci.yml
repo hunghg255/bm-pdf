@@ -1,0 +1,164 @@
+name: CI
+
+# Every push and pull request: full test suites on Linux, prebuilt native
+# addons for every published platform, and a package smoke test on each of
+# those platforms. A tag v<version> (matching package.json) also publishes
+# the tested package to npm with the NPM_TOKEN secret.
+
+on:
+  push:
+    branches: ['**']
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
+
+env:
+  ZIG_VERSION: 0.17.0
+  NODE_VERSION: 22
+
+jobs:
+  test:
+    name: Tests (Linux)
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+      - uses: mlugg/setup-zig@v2
+        with:
+          version: ${{ env.ZIG_VERSION }}
+      - name: Fetch pinned references (napi-zig, pdf-lib)
+        run: node scripts/fetch-references.cjs
+      - run: npm ci
+      - name: Zig unit tests, native build and Node tests
+        run: npm test
+      - name: WebAssembly build and Node tests against it
+        run: |
+          npm run build:wasm
+          npm run test:wasm
+      - name: pdf-lib's own test suite
+        run: npm run test:upstream
+      - name: API inventory is current
+        run: npm run api:check
+      - name: Browser bundle and end-to-end test (Chromium)
+        run: |
+          npm run build:browser
+          npm install --no-save playwright
+          npx playwright install --with-deps chromium
+          npm run test:browser
+
+  package:
+    name: Build package
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+      - uses: mlugg/setup-zig@v2
+        with:
+          version: ${{ env.ZIG_VERSION }}
+      - run: node scripts/fetch-references.cjs napi-zig
+      - run: npm ci
+      - name: Cross-compile native addons for all platforms
+        run: npm run build:prebuilds
+      - name: WebAssembly and browser builds
+        run: |
+          npm run build:wasm
+          npm run build:browser
+      - name: Pack
+        run: |
+          npm pack
+          mkdir package-out
+          mv bm-pdf-*.tgz package-out/
+      - uses: actions/upload-artifact@v4
+        with:
+          name: package
+          path: package-out/*.tgz
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        with:
+          name: prebuilds
+          path: prebuilds/
+          if-no-files-found: error
+
+  platforms:
+    name: Package on ${{ matrix.name }}
+    needs: package
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: linux-x64, os: ubuntu-latest, node: 22, tests: true }
+          - { name: linux-x64 (Node 18), os: ubuntu-latest, node: 18 }
+          - { name: linux-x64 (Node 20), os: ubuntu-latest, node: 20 }
+          - { name: linux-arm64, os: ubuntu-24.04-arm, node: 22, tests: true }
+          - { name: darwin-arm64, os: macos-latest, node: 22, tests: true }
+          - { name: darwin-x64, os: macos-13, node: 22, tests: true }
+          - { name: win32-x64, os: windows-latest, node: 22, tests: true }
+          - { name: win32-arm64, os: windows-11-arm, node: 22, tests: true }
+    steps:
+      - name: Keep line endings (PDF fixtures)
+        run: git config --global core.autocrlf false
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ matrix.node }}
+      - uses: actions/download-artifact@v4
+        with:
+          name: package
+          path: package-out
+      - name: Install the package in a clean project and run it
+        shell: bash
+        run: node scripts/package-smoke.cjs package-out/bm-pdf-*.tgz
+      - uses: actions/download-artifact@v4
+        if: matrix.tests
+        with:
+          name: prebuilds
+          path: prebuilds
+      - name: Node test suite against this platform's prebuilt addon
+        if: matrix.tests
+        shell: bash
+        run: |
+          node scripts/fetch-references.cjs pdf-lib
+          npm ci
+          BM_PDF_WASM=0 node scripts/run-tests.cjs
+
+  publish:
+    name: Publish to npm
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [test, package, platforms]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          registry-url: https://registry.npmjs.org
+      - uses: actions/download-artifact@v4
+        with:
+          name: package
+          path: package-out
+      - name: Tag matches package.json version
+        run: |
+          version="$(node -p "require('./package.json').version")"
+          test "${GITHUB_REF_NAME}" = "v${version}" || { echo "Tag ${GITHUB_REF_NAME} does not match version ${version}"; exit 1; }
+      - name: Publish
+        run: npm publish package-out/bm-pdf-*.tgz --access public
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}

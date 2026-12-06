@@ -2,6 +2,21 @@
   "name": "bm-pdf",
   "version": "0.1.0",
   "description": "pdf-lib-compatible PDF library with a Zig engine for Node.js (native or WebAssembly) and browsers",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/hunghg255/bm-pdf.git"
+  },
+  "homepage": "https://github.com/hunghg255/bm-pdf#readme",
+  "bugs": {
+    "url": "https://github.com/hunghg255/bm-pdf/issues"
+  },
+  "keywords": [
+    "pdf",
+    "pdf-lib",
+    "zig",
+    "napi",
+    "wasm"
+  ],
   "main": "index.js",
   "scripts": {
     "build": "zig build -Doptimize=ReleaseSafe",
@@ -16,12 +31,13 @@
     "build:browser": "node scripts/build-browser.cjs",
     "test:browser": "node --test test/browser/run.cjs",
     "bench": "node bench/compare.cjs",
-    "bench:browser": "node bench/run-browser.cjs"
+    "bench:browser": "node bench/run-browser.cjs",
+    "fetch:references": "node scripts/fetch-references.cjs",
+    "build:prebuilds": "node scripts/build-prebuilds.cjs"
   },
   "engines": {
     "node": ">=18.17"
   },
-  "private": true,
   "devDependencies": {
     "@pdf-lib/fontkit": "^1.1.1",
     "buffer": "^6.0.3",
@@ -48,6 +64,7 @@
   "files": [
     "*.js",
     "!scripts",
+    "prebuilds/*/bm-pdf.node",
     "dist/bm-pdf.wasm",
     "dist/bm-pdf.browser.mjs",
     "dist/bm-pdf.browser.min.mjs",
@@ -63,5 +80,8 @@
     "./dist/bm-pdf.browser.mjs",
     "./dist/bm-pdf.browser.min.mjs",
     "./browser/buffer-global.mjs"
-  ]
+  ],
+  "publishConfig": {
+    "access": "public"
+  }
 }

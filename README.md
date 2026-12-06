@@ -10,13 +10,26 @@ This is not yet a drop-in replacement. See [ROADMAP.md](ROADMAP.md).
 
 Requires Zig 0.17 and Node.js >=18.17.
 
-```powershell
-git clone https://github.com/hunghg255/napi-zig reference/napi-zig
-git -C reference/napi-zig checkout 31c6d4aed9fd4511ab2f4e52c0c99dbb0ff6332f
+```sh
+npm run fetch:references   # pinned napi-zig (build) and pdf-lib (tests, assets) into reference/
 npm ci
 npm run build
 npm test
 ```
+
+## Installing and releases
+
+`npm install bm-pdf` ships prebuilt native addons (`prebuilds/<platform>-<arch>`)
+for linux-x64/arm64 (glibc 2.17+), darwin-x64/arm64 and win32-x64/arm64, plus the
+WebAssembly build, which is used where no prebuilt addon loads (e.g. musl).
+`BM_PDF_WASM=1` forces WebAssembly; `BM_PDF_WASM=0` requires the native addon.
+A local `npm run build` (zig-out/) takes precedence over the prebuilt addons.
+
+CI (`.github/workflows/ci.yml`) runs every test suite on Linux, cross-compiles
+the addons (`npm run build:prebuilds`), installs the packed package on every
+platform above (`scripts/package-smoke.cjs`) and runs the Node test suite against
+each platform's addon. Pushing a tag `v<version>` matching package.json publishes
+the tested package to npm with the `NPM_TOKEN` secret.
 
 `npm run api:inventory` regenerates `docs/API_INVENTORY.md` and its detailed JSON
 matrix from the installed pdf-lib oracle, emitted class declarations and local
