@@ -58,8 +58,8 @@ pub const Object = union(enum) {
         switch (self) {
             .null => try writer.writeAll("null"),
             .boolean => |value| try writer.writeAll(if (value) "true" else "false"),
-            .integer => |value| try writer.print("{d}", .{value}),
-            .real => |value| try writer.print("{d}", .{value}),
+            .integer => |value| try writeInteger(writer, value),
+            .real => |value| try @import("number_format.zig").write(writer, value),
             .name => |value| try writeName(writer, value),
             .string => |value| {
                 if (formats) |styles| if (styles.get(@intFromPtr(value.ptr))) |style| {
@@ -69,10 +69,15 @@ pub const Object = union(enum) {
                     return;
                 };
                 try writer.writeByte('<');
-                for (value) |byte| try writer.print("{X:0>2}", .{byte});
+                for (value) |byte| try writer.writeAll(&.{ "0123456789ABCDEF"[byte >> 4], "0123456789ABCDEF"[byte & 15] });
                 try writer.writeByte('>');
             },
-            .reference => |reference| try writer.print("{d} {d} R", .{ reference.id, reference.generation }),
+            .reference => |reference| {
+                try writeInteger(writer, reference.id);
+                try writer.writeByte(' ');
+                try writeInteger(writer, reference.generation);
+                try writer.writeAll(" R");
+            },
             .array => |values| {
                 try writer.writeByte('[');
                 for (values) |value| {
@@ -120,6 +125,20 @@ const byte_classes = blk: {
     for ("()<>[]{}/%") |byte| table[byte] = 2;
     break :blk table;
 };
+
+fn writeInteger(writer: *std.Io.Writer, value: i64) std.Io.Writer.Error!void {
+    var digits: [20]u8 = undefined;
+    var at: usize = digits.len;
+    var rest: u64 = @abs(value);
+    while (true) {
+        at -= 1;
+        digits[at] = '0' + @as(u8, @intCast(rest % 10));
+        rest /= 10;
+        if (rest == 0) break;
+    }
+    if (value < 0) try writer.writeByte('-');
+    try writer.writeAll(digits[at..]);
+}
 
 pub inline fn whitespace(byte: u8) bool {
     return byte_classes[byte] == 3;
@@ -177,7 +196,17 @@ pub const Parser = struct {
     }
 
     pub fn readUnsigned(self: *Parser, comptime Integer: type) !Integer {
-        return std.fmt.parseInt(Integer, try self.token(), 10) catch error.InvalidInteger;
+        const text = try self.token();
+        // Common case: a few plain digits.
+        if (text.len <= 9) {
+            var result: u32 = 0;
+            for (text) |byte| {
+                if (byte < '0' or byte > '9') return std.fmt.parseInt(Integer, text, 10) catch error.InvalidInteger;
+                result = result * 10 + (byte - '0');
+            }
+            return std.math.cast(Integer, result) orelse error.InvalidInteger;
+        }
+        return std.fmt.parseInt(Integer, text, 10) catch error.InvalidInteger;
     }
 
     pub fn value(self: *Parser, depth: usize) anyerror!Object {

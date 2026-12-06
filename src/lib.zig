@@ -305,6 +305,18 @@ pub const NativeDocument = struct {
         return ids;
     }
 
+    /// Every page's id with its object reference, `[id, number, generation]`
+    /// per page in page order (references reserved where missing).
+    pub fn pageIdsAndReferences(self: *NativeDocument, allocator: std.mem.Allocator) ![]u32 {
+        const pages = self._document.pages.items;
+        const values = try allocator.alloc(u32, pages.len * 3);
+        for (pages, 0..) |page, index| {
+            const reference = page.reference orelse try self._document.pageReference(page.id);
+            values[index * 3 ..][0..3].* = .{ page.id, reference.id, reference.generation };
+        }
+        return values;
+    }
+
     pub fn getPageCount(self: *NativeDocument) u32 {
         return @intCast(self._document.pages.items.len);
     }

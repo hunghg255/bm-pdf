@@ -406,7 +406,7 @@ class PDFPage {
   #lineHeight = 24;
   #fontColor = rgb(0, 0, 0);
 
-  constructor(document, id) { this.#document = document; this.#id = id; this.ref = publicReference(document._native.pageReference(id)); pageIds.set(this, id); }
+  constructor(document, id, ref) { this.#document = document; this.#id = id; this.ref = ref ?? publicReference(document._native.pageReference(id)); pageIds.set(this, id); }
   /** pdf-lib's PDFPageLeaf over this page's dictionary as it would be saved now; entry edits reach the page. */
   get node() { return this.#document.context.lookup(this.ref); }
   get doc() { return this.#document; }
@@ -607,7 +607,8 @@ class PDFDocument {
     }
     const version = document._native.contextHeaderVersion();
     document.context.header = documentStructures.PDFHeader.forVersion(parseInt(version.major, 10), parseInt(version.minor, 10));
-    for (const id of document._native.getPageIds()) document.#pages.set(id, new PDFPage(document, id));
+    const pages = document._native.pageIdsAndReferences();
+    for (let index = 0; index < pages.length; index += 3) document.#pages.set(pages[index], new PDFPage(document, pages[index], operators.PDFRef.of(pages[index + 1], pages[index + 2])));
     if (options.updateMetadata === undefined || options.updateMetadata) document.#updateInfo();
     return document;
   }

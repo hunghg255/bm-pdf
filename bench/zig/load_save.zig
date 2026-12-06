@@ -13,6 +13,7 @@ pub fn main(init: std.process.Init) !void {
     if (std.mem.eql(u8, path, "--text")) return text(allocator, init.io);
     if (std.mem.eql(u8, path, "--png")) return png(allocator, init.io, args[2]);
     if (std.mem.eql(u8, path, "--shapes")) return shapes(allocator, init.io);
+    if (std.mem.eql(u8, path, "--copy")) return copy(allocator, init.io, args[2]);
     const iterations = if (args.len > 2) try std.fmt.parseInt(usize, args[2], 10) else 5;
     const io = init.io;
     const bytes = try std.Io.Dir.cwd().readFileAlloc(io, path, allocator, .unlimited);
@@ -76,6 +77,34 @@ fn shapes(allocator: std.mem.Allocator, io: std.Io) !void {
         defer allocator.free(output);
         const t2 = std.Io.Clock.awake.now(io);
         std.debug.print("draw {d:.2} ms  save {d:.2} ms  out {d}\n", .{ ms(t0, t1), ms(t1, t2), output.len });
+    }
+}
+
+/// `--copy <file.pdf>`: copy every page three times into a new document, then save.
+fn copy(allocator: std.mem.Allocator, io: std.Io, path: []const u8) !void {
+    const bytes = try std.Io.Dir.cwd().readFileAlloc(io, path, allocator, .unlimited);
+    defer allocator.free(bytes);
+    for (0..10) |_| {
+        const t0 = std.Io.Clock.awake.now(io);
+        var source = try pdf.Document.load(allocator, bytes);
+        defer source.deinit();
+        var document = pdf.Document.init(allocator);
+        defer document.deinit();
+        const count = source.pages.items.len;
+        const indices = try allocator.alloc(u32, count);
+        defer allocator.free(indices);
+        for (indices, 0..) |*index, value| index.* = @intCast(value);
+        const t1 = std.Io.Clock.awake.now(io);
+        for (0..3) |_| {
+            const ids = try document.copyPages(&source, indices, allocator);
+            defer allocator.free(ids);
+            for (ids) |id| try document.insertExistingPage(@intCast(document.pages.items.len), id);
+        }
+        const t2 = std.Io.Clock.awake.now(io);
+        const output = try document.save(allocator);
+        defer allocator.free(output);
+        const t3 = std.Io.Clock.awake.now(io);
+        std.debug.print("load {d:.2} ms  copy {d:.2} ms  save {d:.2} ms  out {d}\n", .{ ms(t0, t1), ms(t1, t2), ms(t2, t3), output.len });
     }
 }
 
