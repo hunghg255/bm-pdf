@@ -82,24 +82,15 @@ pub fn submit(jobs: []const *Job) void {
 /// The inflated bytes of `job`, waiting for the helper if it is at work on
 /// it; null when the caller must inflate (not started, or failed).
 pub fn take(job: *Job) ?[]const u8 {
-    acquire();
-    if (job.state.load(.monotonic) == queued) {
-        for (queue[0..queue_length], 0..) |item, index| if (item == job) {
-            std.mem.copyForwards(*Job, queue[index .. queue_length - 1], queue[index + 1 .. queue_length]);
-            queue_length -= 1;
-            break;
-        };
-        job.state.store(taken, .monotonic);
-        release();
-        return null;
-    }
-    release();
+    // Without the lock: the helper skips a job taken back here (it stays
+    // queued until the helper or `cancel` removes it).
+    if (job.state.cmpxchgStrong(queued, taken, .acq_rel, .acquire) == null) return null;
     return wait(job, patience);
 }
 
 /// How long a reader waits for a job the helper is at work on before
 /// inflating it itself (the helper may have been descheduled).
-const patience = 100 * std.time.ns_per_us;
+const patience = 30 * std.time.ns_per_us;
 
 fn wait(job: *Job, limit: ?u64) ?[]const u8 {
     const start = now();
@@ -131,16 +122,12 @@ fn now() u64 {
 /// Makes sure the helper is done with `job` before its memory goes.
 pub fn cancel(job: *Job) void {
     acquire();
-    if (job.state.load(.monotonic) == queued) {
-        for (queue[0..queue_length], 0..) |item, index| if (item == job) {
-            std.mem.copyForwards(*Job, queue[index .. queue_length - 1], queue[index + 1 .. queue_length]);
-            queue_length -= 1;
-            break;
-        };
-        job.state.store(taken, .monotonic);
-        release();
-        return;
-    }
+    for (queue[0..queue_length], 0..) |item, index| if (item == job) {
+        std.mem.copyForwards(*Job, queue[index .. queue_length - 1], queue[index + 1 .. queue_length]);
+        queue_length -= 1;
+        break;
+    };
+    _ = job.state.cmpxchgStrong(queued, taken, .acq_rel, .monotonic);
     release();
     _ = wait(job, null);
 }
@@ -158,7 +145,12 @@ fn work() void {
             // the order they were queued.
             queue_length -= 1;
             const job = queue[queue_length];
-            job.state.store(running, .monotonic);
+            // Under the lock, so `cancel` (which removes the job under it)
+            // either finds it running or out of reach.
+            if (job.state.cmpxchgStrong(queued, running, .acq_rel, .monotonic) != null) {
+                release();
+                continue;
+            }
             release();
             var fixed = std.heap.FixedBufferAllocator.init(job.buffer);
             if (inflate.zlib(fixed.allocator(), job.input, job.limit)) |output| {
