@@ -64,7 +64,7 @@ test('packed drawing keeps working after the engine memory grows', async () => {
       page.drawEllipse({ x: 50, y: 60, xScale: 7, yScale: 8, color: grayscale(0.2) });
       page.drawLine({ start: { x: 0, y: 0 }, end: { x: 10, y: 20 } });
       document.getPage(0);
-      const saved = await PDFDocument.create();
+      const saved = await PDFDocument.create({ updateMetadata: false });
       const [copy] = await saved.copyPages(document, [0]);
       saved.addPage(copy);
       return Buffer.from(await saved.save({ useObjectStreams: false })).toString('latin1').replace(/\/(CreationDate|ModDate) \([^)]*\)/g, '');

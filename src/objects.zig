@@ -255,6 +255,8 @@ pub const Parser = struct {
                 self.position += 1;
                 var nesting: usize = 1;
                 while (self.position < data.len) {
+                    self.position = nextStringSpecial(data, self.position);
+                    if (self.position >= data.len) break;
                     const byte = data[self.position];
                     self.position += 1;
                     switch (byte) {
@@ -307,14 +309,34 @@ pub const Parser = struct {
                 }
             },
             else => {
-                const first = try self.token();
-                // `N G R` references are one value.
-                if (std.ascii.isDigit(first[0])) {
-                    const after = self.position;
-                    const second = self.token() catch "";
-                    if (second.len > 0 and std.ascii.isDigit(second[0]) and self.keyword("R")) return;
-                    self.position = after;
+                const start = self.position;
+                while (self.position < data.len and !delimiter(data[self.position])) self.position += 1;
+                if (self.position == start) {
+                    _ = try self.token();
+                    return;
                 }
+                // `N G R` references are one value.
+                if (!std.ascii.isDigit(data[start])) return;
+                const after = self.position;
+                // Fast check without comments; anything unusual takes the
+                // general lookahead below.
+                var at = after;
+                while (at < data.len and whitespace(data[at])) at += 1;
+                if (at == data.len) return;
+                if (data[at] != '%') {
+                    if (!std.ascii.isDigit(data[at])) return;
+                    while (at < data.len and !delimiter(data[at])) at += 1;
+                    while (at < data.len and whitespace(data[at])) at += 1;
+                    if (at == data.len) return;
+                    if (data[at] != '%') {
+                        if (data[at] != 'R' or (at + 1 < data.len and !delimiter(data[at + 1]))) return;
+                        self.position = at + 1;
+                        return;
+                    }
+                }
+                const second = self.token() catch "";
+                if (second.len > 0 and std.ascii.isDigit(second[0]) and self.keyword("R")) return;
+                self.position = after;
             },
         }
     }
@@ -532,4 +554,24 @@ fn exerciseStringFormatDocument(allocator: Allocator) !void {
 test "literal and hex string lexemes retain types and release failed allocations" {
     var backing = std.testing.FailingAllocator.init(std.testing.allocator, .{ .resize_fail_index = 0 });
     try std.testing.checkAllAllocationFailures(backing.allocator(), exerciseStringFormats, .{});
+}
+
+/// The next `\\`, `(` or `)` at or after `start` (data.len if none), 16 bytes
+/// at a time: literal strings are mostly plain text.
+fn nextStringSpecial(data: []const u8, start: usize) usize {
+    const Vector = @Vector(16, u8);
+    var at = start;
+    while (at + 16 <= data.len) : (at += 16) {
+        const chunk: Vector = data[at..][0..16].*;
+        const hits = (chunk == @as(Vector, @splat('\\'))) | (chunk == @as(Vector, @splat('('))) | (chunk == @as(Vector, @splat(')')));
+        if (@reduce(.Or, hits)) {
+            const mask: u16 = @bitCast(hits);
+            return at + @ctz(mask);
+        }
+    }
+    while (at < data.len) : (at += 1) switch (data[at]) {
+        '\\', '(', ')' => return at,
+        else => {},
+    };
+    return data.len;
 }
