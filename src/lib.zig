@@ -25,6 +25,28 @@ fn saved(bytes: []u8) Saved {
     return if (is_wasm) .{ .data = bytes } else .{ .data = bytes, .allocator = napi.allocator };
 }
 
+fn packedInt(value: f64) u32 {
+    return if (value >= 0 and value <= std.math.maxInt(u32)) @intFromFloat(value) else std.math.maxInt(u32);
+}
+
+/// `[space, c0, c1, c2, c3]`: space -1 none, 0 RGB, 1 gray, 2 CMYK.
+fn packedColor(v: []const f64) ?pdf.Color {
+    if (!(v[0] >= 0 and v[0] <= 2)) return null;
+    return switch (@as(u2, @intFromFloat(v[0]))) {
+        0 => .{ .space = .rgb, .red = v[1], .green = v[2], .blue = v[3] },
+        1 => .{ .space = .gray, .gray = v[1] },
+        2 => .{ .space = .cmyk, .cyan = v[1], .magenta = v[2], .yellow = v[3], .key = v[4] },
+        else => null,
+    };
+}
+
+fn packedBlend(value: f64) !?@import("graphics.zig").Blend {
+    if (value < 0) return null;
+    const fields = @typeInfo(@import("graphics.zig").Blend).@"enum".field_names;
+    if (value >= fields.len) return error.InvalidPackedOptions;
+    return @enumFromInt(@as(u8, @intFromFloat(value)));
+}
+
 pub const FileOptions = struct {
     mime_type: ?napi.Buffer = null,
     description: ?[]const u8 = null,
@@ -461,6 +483,53 @@ pub const NativeDocument = struct {
 
     pub fn drawLine(self: *NativeDocument, id: u32, options: pdf.LineOptions) !void {
         try self._document.drawLine(id, options);
+    }
+
+    /// The hot drawing calls with their options packed as numbers by
+    /// index.js (`packRectangle`/`packLine`): reading a JS object costs one
+    /// property lookup per field. `kind` is 0 rectangle, 1 ellipse, 2 line.
+    pub fn drawPacked(self: *NativeDocument, id: u32, kind: u32, values: napi.TypedArray(f64), count: u32) !void {
+        if (count > values.data.len) return error.InvalidPackedOptions;
+        const v = values.data[0..count];
+        switch (kind) {
+            0, 1 => {
+                if (v.len < 26 or v.len != 26 + packedInt(v[25])) return error.InvalidPackedOptions;
+                const options = pdf.RectangleOptions{
+                    .x = v[0],
+                    .y = v[1],
+                    .width = v[2],
+                    .height = v[3],
+                    .color = packedColor(v[4..9]),
+                    .border_color = packedColor(v[9..14]),
+                    .border_width = v[14],
+                    .rotate = v[15],
+                    .x_skew = v[16],
+                    .y_skew = v[17],
+                    .opacity = if (v[18] != 0) v[19] else null,
+                    .border_opacity = if (v[20] != 0) v[21] else null,
+                    .blend_mode = try packedBlend(v[22]),
+                    .border_dash_phase = v[23],
+                    .border_line_cap = if (v[24] < 0) null else packedInt(v[24]),
+                    .border_dash_array = v[26..],
+                };
+                if (kind == 0) try self._document.drawRectangle(id, options) else try self._document.drawEllipse(id, options);
+            },
+            2 => {
+                if (v.len < 16 or v.len != 16 + packedInt(v[15])) return error.InvalidPackedOptions;
+                try self._document.drawLine(id, .{
+                    .start = .{ .x = v[0], .y = v[1] },
+                    .end = .{ .x = v[2], .y = v[3] },
+                    .thickness = v[4],
+                    .color = packedColor(v[5..10]) orelse .{},
+                    .opacity = if (v[10] != 0) v[11] else null,
+                    .blend_mode = try packedBlend(v[12]),
+                    .dash_phase = v[13],
+                    .line_cap = if (v[14] < 0) null else packedInt(v[14]),
+                    .dash_array = v[16..],
+                });
+            },
+            else => return error.InvalidPackedOptions,
+        }
     }
 
     pub fn pushOperators(self: *NativeDocument, id: u32, input: napi.Buffer) !void {

@@ -1,5 +1,6 @@
 const std = @import("std");
 const Writer = std.Io.Writer;
+const N = @import("number_format.zig").number;
 
 pub const Color = struct {
     space: enum { rgb, gray, cmyk } = .rgb,
@@ -25,9 +26,9 @@ pub const Color = struct {
     fn write(self: Color, writer: *Writer, stroke: bool) !void {
         try self.validate();
         switch (self.space) {
-            .rgb => try writer.print("{d} {d} {d} {s}\n", .{ self.red, self.green, self.blue, if (stroke) "RG" else "rg" }),
-            .gray => try writer.print("{d} {s}\n", .{ self.gray, if (stroke) "G" else "g" }),
-            .cmyk => try writer.print("{d} {d} {d} {d} {s}\n", .{ self.cyan, self.magenta, self.yellow, self.key, if (stroke) "K" else "k" }),
+            .rgb => try writer.print("{f} {f} {f} {s}\n", .{ N(self.red), N(self.green), N(self.blue), if (stroke) "RG" else "rg" }),
+            .gray => try writer.print("{f} {s}\n", .{ N(self.gray), if (stroke) "G" else "g" }),
+            .cmyk => try writer.print("{f} {f} {f} {f} {s}\n", .{ N(self.cyan), N(self.magenta), N(self.yellow), N(self.key), if (stroke) "K" else "k" }),
         }
     }
 };
@@ -71,9 +72,9 @@ pub fn matrix(writer: *Writer, x: f64, y: f64, rotation: f64, x_skew: f64, y_ske
     const tangent_y = @tan(y_skew);
     try finite(&.{ tangent_x, tangent_y });
     if (text) {
-        try writer.print("{d} {d} {d} {d} {d} {d} Tm\n", .{ cosine, sine + tangent_x, -sine + tangent_y, cosine, x, y });
+        try writer.print("{f} {f} {f} {f} {f} {f} Tm\n", .{ N(cosine), N(sine + tangent_x), N(-sine + tangent_y), N(cosine), N(x), N(y) });
     } else {
-        try writer.print("1 0 0 1 {d} {d} cm\n{d} {d} {d} {d} 0 0 cm\n1 {d} {d} 1 0 0 cm\n", .{ x, y, cosine, sine, -sine, cosine, tangent_x, tangent_y });
+        try writer.print("1 0 0 1 {f} {f} cm\n{f} {f} {f} {f} 0 0 cm\n1 {f} {f} 1 0 0 cm\n", .{ N(x), N(y), N(cosine), N(sine), N(-sine), N(cosine), N(tangent_x), N(tangent_y) });
     }
 }
 
@@ -91,6 +92,6 @@ pub fn dash(writer: *Writer, values: []const f64, phase: f64, cap: ?u32) !void {
         try writer.print("{d} J\n", .{value});
     };
     try writer.writeByte('[');
-    for (values) |value| try writer.print("{d} ", .{value});
-    try writer.print("] {d} d\n", .{phase});
+    for (values) |value| try writer.print("{f} ", .{N(value)});
+    try writer.print("] {f} d\n", .{N(phase)});
 }

@@ -24,6 +24,7 @@ test {
     _ = @import("parser.zig");
     _ = @import("filters.zig");
     _ = @import("svg.zig");
+    _ = @import("number_format.zig");
     _ = @import("standard_fonts.zig");
     _ = @import("text_utils.zig");
     _ = @import("container_format.zig");
@@ -50,6 +51,7 @@ const WidgetAppearance = union(enum) { checkbox, radio: []const u8, text: text_a
 pub const Size = struct { width: f64, height: f64 };
 pub const Box = struct { x: f64, y: f64, width: f64, height: f64 };
 pub const Color = graphics.Color;
+const N = @import("number_format.zig").number;
 pub const TextOptions = struct {
     x: f64 = 0,
     y: f64 = 0,
@@ -1445,7 +1447,7 @@ pub const Document = struct {
         const writer = &output.writer;
         try beginDrawing(writer, page, state);
         try graphics.writeColor(options.color, writer, false);
-        try writer.print("BT\n/{s}{d} {d} Tf\n{d} TL\n", .{ page.font_prefix, options.font, options.size, options.line_height });
+        try writer.print("BT\n/{s}{d} {f} Tf\n{f} TL\n", .{ page.font_prefix, options.font, N(options.size), N(options.line_height) });
         try graphics.matrix(writer, options.x, options.y, options.rotate, options.x_skew, options.y_skew, true);
         var first = true;
         for (layout.lines) |line| {
@@ -1509,7 +1511,7 @@ pub const Document = struct {
         const writer = &output.writer;
         try beginDrawing(writer, page, state);
         try graphics.writeColor(options.color, writer, false);
-        try writer.print("BT\n/{s}{d} {d} Tf\n{d} TL\n", .{ page.font_prefix, options.font, options.size, options.line_height });
+        try writer.print("BT\n/{s}{d} {f} Tf\n{f} TL\n", .{ page.font_prefix, options.font, N(options.size), N(options.line_height) });
         try graphics.matrix(writer, options.x, options.y, options.rotate, options.x_skew, options.y_skew, true);
         for (lines, 0..) |line, index| {
             if (index != 0) try writer.writeAll("T*\n");
@@ -1550,11 +1552,11 @@ pub const Document = struct {
         try beginDrawing(writer, page, state);
         try graphics.matrix(writer, options.x, options.y, options.rotate, 0, 0, false);
         const actual_scale: f64 = if (scale == 0) 1 else scale;
-        try writer.print("{d} 0 0 {d} 0 0 cm\n", .{ actual_scale, -actual_scale });
+        try writer.print("{f} 0 0 {f} 0 0 cm\n", .{ N(actual_scale), N(-actual_scale) });
         if (options.color) |color| try graphics.writeColor(color, writer, false);
         const stroke = options.border_color != null or (options.color != null and options.border_width > 0);
         if (stroke) try graphics.writeColor(options.border_color orelse Color{}, writer, true);
-        if (options.border_width != 0) try writer.print("{d} w\n", .{options.border_width});
+        if (options.border_width != 0) try writer.print("{f} w\n", .{N(options.border_width)});
         try graphics.dash(writer, options.border_dash_array, options.border_dash_phase, options.border_line_cap);
         try svg.write(writer, path);
         try writer.print("{s}\nQ\n", .{if (options.color != null and stroke) "B" else if (options.color != null) "f" else if (stroke) "S" else "n"});
@@ -1576,7 +1578,7 @@ pub const Document = struct {
         }
         const stroke = options.border_color != null or (fill != null and options.border_width > 0);
         if (stroke) try graphics.writeColor(options.border_color orelse Color{}, writer, true);
-        try writer.print("{d} w\n", .{options.border_width});
+        try writer.print("{f} w\n", .{N(options.border_width)});
         try graphics.dash(writer, options.border_dash_array, options.border_dash_phase, options.border_line_cap);
         try graphics.matrix(writer, options.x, options.y, options.rotate, options.x_skew, options.y_skew, false);
         if (ellipse) {
@@ -1586,14 +1588,14 @@ pub const Document = struct {
             const control_x = horizontal * factor;
             const control_y = vertical * factor;
             try validNumbers(&.{ control_x, control_y });
-            try writer.print("{d} 0 m\n{d} {d} {d} {d} 0 {d} c\n{d} {d} {d} {d} {d} 0 c\n{d} {d} {d} {d} 0 {d} c\n{d} {d} {d} {d} {d} 0 c\nh\n", .{
-                -horizontal, -horizontal, -control_y,  -control_x, -vertical,  -vertical,
-                control_x,   -vertical,   horizontal,  -control_y, horizontal, horizontal,
-                control_y,   control_x,   vertical,    vertical,   -control_x, vertical,
-                -horizontal, control_y,   -horizontal,
+            try writer.print("{f} 0 m\n{f} {f} {f} {f} 0 {f} c\n{f} {f} {f} {f} {f} 0 c\n{f} {f} {f} {f} 0 {f} c\n{f} {f} {f} {f} {f} 0 c\nh\n", .{
+                N(-horizontal), N(-horizontal), N(-control_y), N(-control_x), N(-vertical),  N(-vertical),
+                N(control_x),   N(-vertical),   N(horizontal), N(-control_y), N(horizontal), N(horizontal),
+                N(control_y),   N(control_x),   N(vertical),   N(vertical),   N(-control_x), N(vertical),
+                N(-horizontal), N(control_y),   N(-horizontal),
             });
         } else {
-            try writer.print("0 0 m\n0 {d} l\n{d} {d} l\n{d} 0 l\nh\n", .{ options.height, options.width, options.height, options.width });
+            try writer.print("0 0 m\n0 {f} l\n{f} {f} l\n{f} 0 l\nh\n", .{ N(options.height), N(options.width), N(options.height), N(options.width) });
         }
         try writer.print("{s}\nQ\n", .{
             if (fill != null and stroke) "B" else if (stroke) "S" else if (fill != null) "f" else "n",
@@ -1612,12 +1614,12 @@ pub const Document = struct {
         try beginDrawing(&output.writer, page, state);
         try graphics.writeColor(options.color, &output.writer, true);
         try graphics.dash(&output.writer, options.dash_array, options.dash_phase, options.line_cap);
-        try output.writer.print("{d} w\n{d} {d} m\n{d} {d} l\nS\nQ\n", .{
-            options.thickness,
-            options.start.x,
-            options.start.y,
-            options.end.x,
-            options.end.y,
+        try output.writer.print("{f} w\n{f} {f} m\n{f} {f} l\nS\nQ\n", .{
+            N(options.thickness),
+            N(options.start.x),
+            N(options.start.y),
+            N(options.end.x),
+            N(options.end.y),
         });
         try self.commitDrawing(page, state, output.written());
     }
@@ -1677,11 +1679,11 @@ pub const Document = struct {
         const writer = &output.writer;
         try beginDrawing(writer, page, state);
         try graphics.matrix(writer, options.x, options.y, options.rotate, 0, 0, false);
-        try writer.print("{d} 0 0 {d} 0 0 cm\n", .{ width, height });
+        try writer.print("{f} 0 0 {f} 0 0 cm\n", .{ N(width), N(height) });
         const horizontal_skew = @tan(options.x_skew);
         const vertical_skew = @tan(options.y_skew);
         try validNumbers(&.{ horizontal_skew, vertical_skew });
-        try writer.print("1 {d} {d} 1 0 0 cm\n/{s}{s}{d} Do\nQ\n", .{ horizontal_skew, vertical_skew, page.image_prefix, if (form) "P" else "", slot });
+        try writer.print("1 {f} {f} 1 0 0 cm\n/{s}{s}{d} Do\nQ\n", .{ N(horizontal_skew), N(vertical_skew), page.image_prefix, if (form) "P" else "", slot });
         try self.commitDrawing(page, state, output.written());
     }
 
@@ -1760,6 +1762,8 @@ pub const Document = struct {
         for (self.annotation_transforms.items) |event| try self.applyAnnotationTransform(&snapshot, &annotation_overrides, event);
         const page_tree = try snapshot.add(empty);
         const font_references = try temporary.alloc(parser.Object, fonts.len + self.custom.items.len);
+        const page_fonts = try temporary.alloc(FontNames, self.registry.items.len);
+        for (self.registry.items, page_fonts) |page, *names| names.* = try FontNames.scan(temporary, page.contents.items, page.font_prefix, font_references.len, self.aliases.items.len);
         for (fonts, font_references[0..fonts.len], 0..) |font, *reference, index| {
             // Standard fonts are written only when something can reference
             // them: a reserved ref (embedded or used by a form appearance) or
@@ -1767,8 +1771,8 @@ pub const Document = struct {
             reference.* = .null;
             if (self.standard_references[index] == null) {
                 var used = false;
-                for (self.registry.items) |page| {
-                    if (usesFontName(page.contents.items, page.font_prefix, index)) used = true;
+                for (page_fonts) |names| {
+                    if (names.has(index)) used = true;
                 }
                 if (!used) continue;
             }
@@ -1806,7 +1810,7 @@ pub const Document = struct {
         }
         var kids: std.ArrayList(parser.Object) = .empty;
         var emitted: std.AutoHashMapUnmanaged(u32, parser.Object) = .empty;
-        for (self.registry.items) |page| {
+        for (self.registry.items, page_fonts) |page, names| {
             var dictionary = page.original orelse empty;
             if (page.form_annots) |annots| dictionary = try parser.put(temporary, dictionary, "Annots", annots);
             if (annotation_overrides.get(page.id)) |value| dictionary = try parser.put(temporary, dictionary, "Annots", value);
@@ -1830,12 +1834,12 @@ pub const Document = struct {
             var font_dictionary = if (resources.get("Font")) |raw| try snapshot.dereference(raw) else empty;
             if (font_dictionary == .null) font_dictionary = empty;
             for (font_references, 0..) |reference, index| {
-                if (reference == .null or !usesFontName(page.contents.items, page.font_prefix, index)) continue;
+                if (reference == .null or !names.has(index)) continue;
                 const name = try std.fmt.allocPrint(temporary, "{s}{d}", .{ page.font_prefix, index });
                 font_dictionary = try parser.put(temporary, font_dictionary, name, reference);
             }
             for (alias_references, 0..) |reference, index| {
-                if (!usesFontName(page.contents.items, page.font_prefix, alias_start + index)) continue;
+                if (!names.has(alias_start + index)) continue;
                 const name = try std.fmt.allocPrint(temporary, "{s}{d}", .{ page.font_prefix, alias_start + index });
                 font_dictionary = try parser.put(temporary, font_dictionary, name, reference);
             }
@@ -1925,18 +1929,45 @@ fn makeDictionary(allocator: Allocator, entries: []const parser.objects.Entry) !
     return .{ .dictionary = try allocator.dupe(parser.objects.Entry, entries) };
 }
 
-/// Whether page content selects the font resource `/{prefix}{index}` (the
-/// name must end at a PDF delimiter, so `/F1` does not match `/F10`).
-fn usesFontName(contents: []const u8, prefix: []const u8, index: usize) bool {
-    var buffer: [64]u8 = undefined;
-    const name = std.fmt.bufPrint(&buffer, "/{s}{d}", .{ prefix, index }) catch return true;
-    var start: usize = 0;
-    while (std.mem.indexOfPos(u8, contents, start, name)) |found| {
-        const end = found + name.len;
-        if (end == contents.len or std.mem.indexOfScalar(u8, " \t\r\n\x0c\x00()<>[]{}/%", contents[end]) != null) return true;
-        start = found + 1;
+/// The font resources (`/{prefix}{index}`) that page content selects, found
+/// in one pass over the content. A name must end at a PDF delimiter, so
+/// `/F1` does not match `/F10`.
+const FontNames = struct {
+    regular: std.DynamicBitSetUnmanaged,
+    aliases: std.DynamicBitSetUnmanaged,
+
+    fn scan(allocator: Allocator, contents: []const u8, prefix: []const u8, regular_count: usize, alias_count: usize) !FontNames {
+        var names = FontNames{ .regular = try .initEmpty(allocator, regular_count), .aliases = try .initEmpty(allocator, alias_count) };
+        var start: usize = 0;
+        while (std.mem.indexOfScalarPos(u8, contents, start, '/')) |slash| {
+            start = slash + 1;
+            if (!std.mem.startsWith(u8, contents[start..], prefix)) continue;
+            const first = start + prefix.len;
+            var at = first;
+            var value: u64 = 0;
+            while (at < contents.len and std.ascii.isDigit(contents[at]) and at - first < 18) : (at += 1) value = value * 10 + (contents[at] - '0');
+            if (at == first or (at - first > 1 and contents[first] == '0')) continue;
+            if (at != contents.len and std.mem.indexOfScalar(u8, " \t\r\n\x0c\x00()<>[]{}/%", contents[at]) == null) continue;
+            if (value < regular_count) {
+                names.regular.set(@intCast(value));
+            } else if (value >= alias_start and value - alias_start < alias_count) names.aliases.set(@intCast(value - alias_start));
+        }
+        return names;
     }
-    return false;
+
+    fn has(self: FontNames, index: usize) bool {
+        if (index >= alias_start) return index - alias_start < self.aliases.bit_length and self.aliases.isSet(index - alias_start);
+        return index < self.regular.bit_length and self.regular.isSet(index);
+    }
+};
+
+fn usesFontName(contents: []const u8, prefix: []const u8, index: usize) bool {
+    var buffer: [4096]u8 = undefined;
+    var fixed = std.heap.FixedBufferAllocator.init(&buffer);
+    const regular = if (index >= alias_start) 0 else index + 1;
+    const aliases = if (index >= alias_start) index - alias_start + 1 else 0;
+    const names = FontNames.scan(fixed.allocator(), contents, prefix, regular, aliases) catch return true;
+    return names.has(index);
 }
 
 test "font resource names match whole PDF names only" {

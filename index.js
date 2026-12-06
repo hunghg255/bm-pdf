@@ -102,11 +102,13 @@ class PDFEmbeddedPage {
   async embed() { await this.doc._flushFonts(); this.doc._native.embedPage(embeddedPageIds.get(this)); }
 }
 
+function colorComponent(value) {
+  finite(value, 'Color component');
+  if (value < 0 || value > 1) throw new RangeError('Color components must be between 0 and 1');
+}
+
 function rgb(red, green, blue) {
-  for (const value of [red, green, blue]) {
-    finite(value, 'Color component');
-    if (value < 0 || value > 1) throw new RangeError('Color components must be between 0 and 1');
-  }
+  colorComponent(red); colorComponent(green); colorComponent(blue);
   return { type: 'RGB', red, green, blue };
 }
 
@@ -148,7 +150,11 @@ function radians(angle) { return { type: 'radians', angle: finite(angle, 'Angle'
 
 function colorOptions(color) {
   if (color === undefined) return undefined;
-  if (color?.type === 'RGB') return { ...rgb(color.red, color.green, color.blue), space: 'rgb' };
+  if (color?.type === 'RGB') {
+    const { red, green, blue } = color;
+    colorComponent(red); colorComponent(green); colorComponent(blue);
+    return { type: 'RGB', red, green, blue, space: 'rgb' };
+  }
   if (color?.type === 'Grayscale') return { ...grayscale(color.gray), space: 'gray' };
   if (color?.type === 'CMYK') return { ...cmyk(color.cyan, color.magenta, color.yellow, color.key), space: 'cmyk' };
   throw new TypeError('Expected an RGB, grayscale or CMYK color');
@@ -163,6 +169,95 @@ function toRadians(rotation) {
 
 const shapeNames = ['x', 'y', 'color', 'borderColor', 'borderWidth', 'opacity', 'borderOpacity', 'borderDashArray', 'borderDashPhase', 'borderLineCap', 'blendMode'];
 const transformNames = ['rotate', 'xSkew', 'ySkew'];
+const rectangleOptionNames = new Set([...shapeNames, ...transformNames, 'width', 'height']);
+const lineOptionNames = new Set(['start', 'end', 'thickness', 'color', 'opacity', 'blendMode', 'lineCap', 'dashArray', 'dashPhase']);
+const ellipseOptionNames = new Set([...shapeNames, 'xScale', 'yScale', 'rotate']);
+
+// Hot drawing calls pass their options packed as numbers (one native call,
+// no per-field property lookups). Any value the packing cannot represent
+// exactly (wrong types, null, unknown names) takes the object path, so
+// validation and error messages stay the same.
+const blendModeIndexes = new Map(['Normal', 'Multiply', 'Screen', 'Overlay', 'Darken', 'Lighten', 'ColorDodge', 'ColorBurn', 'HardLight', 'SoftLight', 'Difference', 'Exclusion'].map((name, index) => [name, index]));
+const packed = new Float64Array(64);
+const maxPackedDashes = 32;
+const numberOr = (value, fallback) => value === undefined ? fallback : typeof value === 'number' ? value : NaN;
+// Packs a user color, validated as colorOptions does; false when the
+// object path must handle (and reject) it.
+function packColor(at, color) {
+  if (color === undefined) { packed[at] = -1; return true; }
+  switch (color?.type) {
+    case 'RGB': {
+      const { red, green, blue } = color;
+      colorComponent(red); colorComponent(green); colorComponent(blue);
+      packed[at] = 0; packed[at + 1] = red; packed[at + 2] = green; packed[at + 3] = blue; return true;
+    }
+    case 'Grayscale': {
+      const { gray } = color;
+      colorComponent(gray);
+      packed[at] = 1; packed[at + 1] = gray; return true;
+    }
+    case 'CMYK': {
+      const { cyan, magenta, yellow, key } = color;
+      colorComponent(cyan); colorComponent(magenta); colorComponent(yellow); colorComponent(key);
+      packed[at] = 2; packed[at + 1] = cyan; packed[at + 2] = magenta; packed[at + 3] = yellow; packed[at + 4] = key; return true;
+    }
+    default: return false;
+  }
+}
+function packOptional(at, value) {
+  if (value === undefined) { packed[at] = 0; return true; }
+  if (typeof value !== 'number') return false;
+  packed[at] = 1; packed[at + 1] = value; return true;
+}
+function packBlend(at, value) {
+  if (value === undefined) { packed[at] = -1; return true; }
+  const index = blendModeIndexes.get(value);
+  if (index === undefined) return false;
+  packed[at] = index; return true;
+}
+function packLineCap(at, value) {
+  if (value === undefined) { packed[at] = -1; return true; }
+  if (!Number.isInteger(value) || value < 0 || value > 0xffffffff) return false;
+  packed[at] = value; return true;
+}
+function packDashes(at, dashes) {
+  if (dashes === undefined) { packed[at] = 0; return at + 1; }
+  if (!Array.isArray(dashes) || dashes.length > maxPackedDashes) return -1;
+  packed[at] = dashes.length;
+  for (let index = 0; index < dashes.length; index++) {
+    if (typeof dashes[index] !== 'number') return -1;
+    packed[at + 1 + index] = dashes[index];
+  }
+  return at + 1 + dashes.length;
+}
+const isNumberOrUndefined = value => value === undefined || typeof value === 'number';
+// Packs rectangle/ellipse options (as nativeShape would build them, with
+// `width`/`height` given). Returns the packed length, or -1 to use the
+// object path.
+function packShape(options, page, width, height) {
+  const x = options.x ?? page.getX();
+  const y = options.y ?? page.getY();
+  if (typeof x !== 'number' || typeof y !== 'number' || !isNumberOrUndefined(width) || !isNumberOrUndefined(height)) return -1;
+  if (!isNumberOrUndefined(options.borderWidth) || !isNumberOrUndefined(options.borderDashPhase)) return -1;
+  if (!packColor(4, options.color) || !packColor(9, options.borderColor)) return -1;
+  packed[0] = x; packed[1] = y; packed[2] = numberOr(width, 150); packed[3] = numberOr(height, 100);
+  packed[14] = numberOr(options.borderWidth, 0);
+  packed[15] = toRadians(options.rotate); packed[16] = toRadians(options.xSkew); packed[17] = toRadians(options.ySkew);
+  if (!packOptional(18, options.opacity) || !packOptional(20, options.borderOpacity) || !packBlend(22, options.blendMode) || !packLineCap(24, options.borderLineCap)) return -1;
+  packed[23] = numberOr(options.borderDashPhase, 0);
+  return packDashes(25, options.borderDashArray);
+}
+function packLine(options) {
+  const { start, end } = options;
+  if (start === null || typeof start !== 'object' || end === null || typeof end !== 'object') return -1;
+  if (typeof start.x !== 'number' || typeof start.y !== 'number' || typeof end.x !== 'number' || typeof end.y !== 'number') return -1;
+  if (!isNumberOrUndefined(options.thickness) || !isNumberOrUndefined(options.dashPhase)) return -1;
+  if (!packColor(5, options.color)) return -1;
+  packed[0] = start.x; packed[1] = start.y; packed[2] = end.x; packed[3] = end.y; packed[4] = numberOr(options.thickness, 1);
+  if (!packOptional(10, options.opacity) || !packBlend(12, options.blendMode) || !packLineCap(14, options.lineCap)) return -1;
+  packed[13] = numberOr(options.dashPhase, 0);
+  return packDashes(15, options.dashArray);
+}
 
 function nativeShape(options, page) {
   return {
@@ -180,8 +275,9 @@ function assertPrimitive(value, name, type) {
 }
 
 function supported(options, names) {
-  for (const name of Object.keys(options)) {
-    if (!names.includes(name)) throw new Error(`Unsupported option: ${name}`);
+  for (const name in options) {
+    if (!Object.hasOwn(options, name)) continue;
+    if (!(names instanceof Set ? names.has(name) : names.includes(name))) throw new Error(`Unsupported option: ${name}`);
   }
 }
 
@@ -287,8 +383,10 @@ class PDFPage {
     } else this.doc._native.drawText(this.#id, text, nativeOptions);
   }
   drawRectangle(options = {}) {
-    supported(options, [...shapeNames, ...transformNames, 'width', 'height']);
-    this.doc._native.drawRectangle(this.#id, nativeShape(options, this));
+    supported(options, rectangleOptionNames);
+    const count = nativeState.packedDrawing === false ? -1 : packShape(options, this, options.width, options.height);
+    if (count >= 0) this.doc._native.drawPacked(this.#id, 0, packed, count);
+    else this.doc._native.drawRectangle(this.#id, nativeShape(options, this));
   }
   drawSquare(options = {}) {
     supported(options, [...shapeNames, ...transformNames, 'size']);
@@ -296,13 +394,17 @@ class PDFPage {
     this.drawRectangle({ ...rest, width: size, height: size });
   }
   drawLine(options) {
-    supported(options, ['start', 'end', 'thickness', 'color', 'opacity', 'blendMode', 'lineCap', 'dashArray', 'dashPhase']);
-    this.doc._native.drawLine(this.#id, { ...options, color: colorOptions(options.color) });
+    supported(options, lineOptionNames);
+    const count = nativeState.packedDrawing === false ? -1 : packLine(options);
+    if (count >= 0) this.doc._native.drawPacked(this.#id, 2, packed, count);
+    else this.doc._native.drawLine(this.#id, { ...options, color: colorOptions(options.color) });
   }
   drawEllipse(options = {}) {
-    supported(options, [...shapeNames, 'xScale', 'yScale', 'rotate']);
+    supported(options, ellipseOptionNames);
     const { xScale = 100, yScale = 100, ...rest } = options;
-    this.doc._native.drawEllipse(this.#id, { ...nativeShape(rest, this), width: xScale, height: yScale });
+    const count = nativeState.packedDrawing === false ? -1 : packShape(rest, this, xScale, yScale);
+    if (count >= 0) this.doc._native.drawPacked(this.#id, 1, packed, count);
+    else this.doc._native.drawEllipse(this.#id, { ...nativeShape(rest, this), width: xScale, height: yScale });
   }
   drawCircle(options = {}) {
     supported(options, [...shapeNames, 'size']);
