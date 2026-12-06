@@ -7,7 +7,7 @@ const is_wasm = @import("builtin").cpu.arch.isWasm();
 
 /// libc's malloc reuses freed large blocks; Zig's page-level allocators map
 /// fresh memory for each large document buffer, paying page faults per load.
-pub const napi_allocator: std.mem.Allocator = if (is_wasm) std.heap.wasm_allocator else std.heap.c_allocator;
+pub const napi_allocator: std.mem.Allocator = if (is_wasm) std.heap.wasm_allocator else @import("warm_pool.zig").allocator;
 
 /// On WebAssembly a failed safety check traps (a JS RuntimeError) instead of
 /// printing through WASI, so safe builds need no WASI imports in browsers.

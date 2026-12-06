@@ -122,7 +122,7 @@ pub const large = 4 * 1024 * 1024;
 /// faults instead of one per 4 KiB, and freeing returns them at once.
 pub const allocator: std.mem.Allocator = if (supported) .{ .ptr = undefined, .vtable = &vtable } else backing;
 
-const backing = if (builtin.link_libc) std.heap.c_allocator else std.heap.smp_allocator;
+const backing = if (builtin.link_libc) @import("warm_pool.zig").allocator else std.heap.smp_allocator;
 const vtable: std.mem.Allocator.VTable = .{ .alloc = allocLarge, .resize = resizeLarge, .remap = remapLarge, .free = freeLarge };
 
 /// Stored right before a large block.

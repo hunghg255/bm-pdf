@@ -18,6 +18,8 @@ pub fn build(builder: *std.Build) void {
         .root_source_file = builder.path("src/pdf.zig"),
         .target = target,
         .optimize = optimize,
+        // The addon links libc; so do the tests, to cover its allocator.
+        .link_libc = true,
     }) });
     builder.step("test", "Run PDF core tests").dependOn(&builder.addRunArtifact(tests).step);
     const core = builder.createModule(.{ .root_source_file = builder.path("src/pdf.zig"), .target = target, .optimize = optimize });
