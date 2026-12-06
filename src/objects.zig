@@ -248,7 +248,7 @@ fn fastNumber(text: []const u8) ?union(enum) { integer: i64, real: f64 } {
 }
 
 test "plain integers read in one pass parse as the general reader does" {
-    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    var arena = @import("arena.zig").Arena.init(std.testing.allocator);
     defer arena.deinit();
     const Case = struct { text: []const u8, expected: Object, count: usize = 3 };
     const cases = [_]Case{
@@ -983,7 +983,7 @@ pub const Parser = struct {
 };
 
 test "PDF tokens preserve escapes, references and numeric lookahead" {
-    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    var arena = @import("arena.zig").Arena.init(std.testing.allocator);
     defer arena.deinit();
     var parser = Parser{ .allocator = arena.allocator(), .data = "[12 3.5 -.5 +4 /A#20B (one\\050(two)\\051\\\r\nend\r\n) <A b C> 12 3 R true null]" };
     const object = try parser.value(0);
@@ -999,7 +999,7 @@ test "PDF tokens preserve escapes, references and numeric lookahead" {
 }
 
 test "reference lookahead matches the general readers" {
-    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    var arena = @import("arena.zig").Arena.init(std.testing.allocator);
     defer arena.deinit();
     const Case = struct { text: []const u8, items: usize, reference: ?Ref };
     const cases = [_]Case{
@@ -1032,7 +1032,7 @@ test "reference lookahead matches the general readers" {
 }
 
 test "invalid and excessively nested tokens fail with bounded recursion" {
-    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    var arena = @import("arena.zig").Arena.init(std.testing.allocator);
     defer arena.deinit();
     const invalid = [_][]const u8{ "[", "<< /Key >>", "<xy>", "(unterminated", "1e9", "/a#xy", "trueSuffix", ".", "1.2.3" };
     for (invalid) |data| {
@@ -1050,7 +1050,7 @@ test "invalid and excessively nested tokens fail with bounded recursion" {
 test "boolean null and maximum native references retain canonical serialized bytes" {
     const values = [_]Object{ .{ .boolean = true }, .{ .boolean = false }, .null, .{ .reference = .{ .id = 0 } }, .{ .reference = .{ .id = 4294967295, .generation = 65535 } } };
     const expected = [_][]const u8{ "true", "false", "null", "0 0 R", "4294967295 65535 R" };
-    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    var arena = @import("arena.zig").Arena.init(std.testing.allocator);
     defer arena.deinit();
     for (values, expected) |value, text| {
         var output: std.Io.Writer.Allocating = .init(arena.allocator());
@@ -1062,7 +1062,7 @@ test "boolean null and maximum native references retain canonical serialized byt
 }
 
 test "integer syntax outside i64 retains finite PDF number values" {
-    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    var arena = @import("arena.zig").Arena.init(std.testing.allocator);
     defer arena.deinit();
     const texts = [_][]const u8{ "1000000000000000000000", "-1000000000000000000000", "18446744073709551616" };
     const expected = [_]f64{ 1e21, -1e21, 18446744073709551616.0 };
@@ -1081,7 +1081,7 @@ fn exerciseStringFormats(allocator: Allocator) !void {
 }
 
 fn exerciseStringFormatDocument(allocator: Allocator) !void {
-    var arena = std.heap.ArenaAllocator.init(allocator);
+    var arena = @import("arena.zig").Arena.init(allocator);
     defer arena.deinit();
     var formats: StringFormats = .{};
     var parser = Parser{ .allocator = arena.allocator(), .data = "[(one\\n\\050two\\051\\\r\nend) <aB C> () <>]", .string_formats = &formats };
@@ -1335,7 +1335,7 @@ test "integers are written in full whatever room the writer has" {
 }
 
 test "nested containers parse through the shared scratch stacks" {
-    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    var arena = @import("arena.zig").Arena.init(std.testing.allocator);
     defer arena.deinit();
     var parser = Parser{ .allocator = arena.allocator(), .data = "<< /A [1 [2 3] << /B 4 /A 5 >> []] /C << >> /A 6 /D [7] >>" };
     const parsed = try parser.value(0);

@@ -67,7 +67,7 @@ pub fn decode(allocator: Allocator, stream: Object) ![]const u8 {
     const parameters = stream.get("DecodeParms") orelse Object.null;
     if (filters.len > 64) return error.TooManyStreamFilters;
     if (parameters == .array and parameters.array.len != filters.len) return error.InvalidDecodeParameters;
-    var arena = std.heap.ArenaAllocator.init(allocator);
+    var arena = @import("arena.zig").Arena.init(allocator);
     defer arena.deinit();
     const temporary = arena.allocator();
     var decoded_total: usize = 0;
@@ -405,7 +405,7 @@ fn paeth(left: u8, up: u8, upper_left: u8) u8 {
 }
 
 test "PNG predictors reconstruct rows with independent filters" {
-    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    var arena = @import("arena.zig").Arena.init(std.testing.allocator);
     defer arena.deinit();
     var parameters = Object{ .dictionary = try arena.allocator().dupe(@import("objects.zig").Entry, &.{
         .{ .key = "Predictor", .value = .{ .integer = 15 } },
@@ -418,7 +418,7 @@ test "PNG predictors reconstruct rows with independent filters" {
 }
 
 test "stream encodings handle terminators partial groups repeats and LZW next-code sequences" {
-    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    var arena = @import("arena.zig").Arena.init(std.testing.allocator);
     defer arena.deinit();
     const allocator = arena.allocator();
     try std.testing.expectEqualSlices(u8, &.{ 0x61, 0x62, 0x30 }, try asciiHex(allocator, "61\x0062\t3>ignored"));
@@ -435,7 +435,7 @@ test "stream encodings handle terminators partial groups repeats and LZW next-co
 }
 
 test "TIFF predictors preserve packed padding and reconstruct big-endian samples" {
-    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    var arena = @import("arena.zig").Arena.init(std.testing.allocator);
     defer arena.deinit();
     const allocator = arena.allocator();
     const parameters = Object{ .dictionary = try allocator.dupe(@import("objects.zig").Entry, &.{
@@ -463,7 +463,7 @@ fn exerciseCompression(allocator: Allocator) !void {
     for (payloads) |bytes| {
         const compressed = compress(allocator, allocator, bytes) catch |failure| return if (failure == error.WriteFailed) error.OutOfMemory else failure;
         defer allocator.free(compressed);
-        var arena = std.heap.ArenaAllocator.init(allocator);
+        var arena = @import("arena.zig").Arena.init(allocator);
         defer arena.deinit();
         const dictionary = [_]@import("objects.zig").Entry{.{ .key = "Filter", .value = .{ .name = "FlateDecode" } }};
         const decoded = try decode(arena.allocator(), .{ .stream = .{ .dictionary = @constCast(&dictionary), .data = compressed } });
@@ -472,7 +472,7 @@ fn exerciseCompression(allocator: Allocator) !void {
 }
 
 fn exerciseFilters(allocator: Allocator) !void {
-    var arena = std.heap.ArenaAllocator.init(allocator);
+    var arena = @import("arena.zig").Arena.init(allocator);
     defer arena.deinit();
     const temporary = arena.allocator();
     const entries = try temporary.dupe(@import("objects.zig").Entry, &.{
@@ -491,7 +491,7 @@ fn exerciseFilters(allocator: Allocator) !void {
 }
 
 test "PNG None and Up rows of up to eight bytes match bytewise reconstruction" {
-    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    var arena = @import("arena.zig").Arena.init(std.testing.allocator);
     defer arena.deinit();
     var prng = std.Random.DefaultPrng.init(5);
     const random = prng.random();

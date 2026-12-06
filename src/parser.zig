@@ -306,7 +306,7 @@ test "object number maps stay fast for sparse numbers" {
 }
 
 pub const Source = struct {
-    arena: std.heap.ArenaAllocator,
+    arena: @import("arena.zig").Arena,
     data: []const u8 = "",
     entries: IdTable(Indirect) = .empty,
     trailer: Object = .null,
@@ -1807,7 +1807,7 @@ pub const DictionaryBuilder = struct {
 };
 
 test "a dictionary builder sets keys as successive puts would" {
-    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    var arena = @import("arena.zig").Arena.init(std.testing.allocator);
     defer arena.deinit();
     const allocator = arena.allocator();
     const original = Object{ .dictionary = try allocator.dupe(objects.Entry, &.{
@@ -1870,7 +1870,7 @@ test "compressed objects and xref streams release memory on every allocation fai
 fn exerciseCompressedLoad(allocator: Allocator, bytes: []const u8) !void {
     const source = try Source.load(allocator, bytes);
     defer source.deinit(allocator);
-    var arena = std.heap.ArenaAllocator.init(allocator);
+    var arena = @import("arena.zig").Arena.init(allocator);
     defer arena.deinit();
     var snapshot = try source.snapshot(arena.allocator());
     const output = snapshot.save(allocator) catch |failure| return if (failure == error.WriteFailed) error.OutOfMemory else failure;

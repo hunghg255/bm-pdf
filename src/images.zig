@@ -4,7 +4,7 @@ const filters = @import("filters.zig");
 const objects = @import("objects.zig");
 
 pub const Image = struct {
-    arena: std.heap.ArenaAllocator,
+    arena: @import("arena.zig").Arena,
     reference: ?objects.Ref = null,
     width: u32 = 0,
     height: u32 = 0,
@@ -189,7 +189,7 @@ test "the PNG cache returns copies of a remembered result for identical input on
 
 fn decodePng(allocator: Allocator, input: []const u8) !*Image {
     if (!std.mem.startsWith(u8, input, "\x89PNG\r\n\x1a\n")) return error.InvalidPng;
-    var arena = std.heap.ArenaAllocator.init(allocator);
+    var arena = @import("arena.zig").Arena.init(allocator);
     defer arena.deinit();
     const temporary = arena.allocator();
     var position: usize = 8;

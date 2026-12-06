@@ -19,7 +19,7 @@ pub const Info = struct {
 pub const Glyph = struct { id: u32, width: f64, code_points: []const u32 };
 pub const Font = struct {
     reference: ?parser.Ref = null,
-    arena: std.heap.ArenaAllocator,
+    arena: @import("arena.zig").Arena,
     info: Info,
     data: []const u8,
     glyphs: []const Glyph,
@@ -206,7 +206,7 @@ test "Unicode maps split bfchar sections at one hundred glyphs" {
     const info = Info{ .name = "MapTest", .units_per_em = 1000, .ascent = 800, .descent = -200, .cap_height = 700, .x_height = 500, .italic_angle = 0, .bbox = .{ 0, -200, 500, 800 }, .flags = 4 };
     const font = try Font.create(std.testing.allocator, "font", info, &glyphs);
     defer font.deinit(std.testing.allocator);
-    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    var arena = @import("arena.zig").Arena.init(std.testing.allocator);
     defer arena.deinit();
     const mapping = try font.cmap(arena.allocator());
     try std.testing.expectEqual(@as(usize, 2), std.mem.count(u8, mapping, "100 beginbfchar\n"));

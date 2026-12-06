@@ -29,6 +29,7 @@ test {
     _ = @import("parser.zig");
     _ = @import("huge_pages.zig");
     _ = @import("warm_pool.zig");
+    _ = @import("arena.zig");
     _ = @import("saved_blocks.zig");
     _ = @import("deflate_small.zig");
     _ = @import("filters.zig");
@@ -192,7 +193,7 @@ const CopiedPage = struct {
 };
 
 const graph_synthetic_base: u32 = 1 << 30;
-const GraphView = struct { arena: std.heap.ArenaAllocator, graph: parser.Snapshot };
+const GraphView = struct { arena: @import("arena.zig").Arena, graph: parser.Snapshot };
 
 fn withoutSynthetic(allocator: Allocator, value: parser.Object) !parser.Object {
     switch (value) {
@@ -229,7 +230,7 @@ const AnnotationTransform = struct { page: u32, horizontal: f64, vertical: f64 }
 const box_keys = [_][]const u8{ "CropBox", "BleedBox", "TrimBox", "ArtBox" };
 
 const ImportBatch = struct {
-    arena: std.heap.ArenaAllocator,
+    arena: @import("arena.zig").Arena,
     graph: parser.Snapshot,
     removed: parser.IdMap(void) = .empty,
 };
@@ -240,13 +241,13 @@ const ImportBatch = struct {
 /// A parsed copy of the document as saved at one JS-side mutation version
 /// (`token`), reused by consecutive copyPages calls while nothing changed.
 const CopySource = struct {
-    arena: std.heap.ArenaAllocator,
+    arena: @import("arena.zig").Arena,
     document: Document,
     token: u64,
 };
 
 const SnapshotCache = struct {
-    arena: std.heap.ArenaAllocator,
+    arena: @import("arena.zig").Arena,
     graph: parser.Snapshot,
     applied: usize = 0,
     last: ?*ImportBatch = null,
@@ -798,7 +799,7 @@ pub const Document = struct {
         const ids = try result_allocator.alloc(u32, indices.len);
         errdefer result_allocator.free(ids);
         if (indices.len == 0) return ids;
-        var temporary = std.heap.ArenaAllocator.init(self.allocator);
+        var temporary = @import("arena.zig").Arena.init(self.allocator);
         defer temporary.deinit();
         var local: ?Document = null;
         defer if (local) |*document| document.deinit();
@@ -938,7 +939,7 @@ pub const Document = struct {
         const results = try result_allocator.alloc(embedded_pages.Info, options.len);
         errdefer result_allocator.free(results);
         if (options.len == 0) return results;
-        var temporary = std.heap.ArenaAllocator.init(self.allocator);
+        var temporary = @import("arena.zig").Arena.init(self.allocator);
         defer temporary.deinit();
         const scratch = temporary.allocator();
         const definitions = try scratch.alloc(embedded_pages.Embedded, options.len);
@@ -1154,7 +1155,7 @@ pub const Document = struct {
     /// Gives the catalog a stored object (new documents synthesize it at
     /// save), so that entries written from JS persist.
     pub fn ensureCatalogObject(self: *Document) !parser.Ref {
-        var arena = std.heap.ArenaAllocator.init(self.allocator);
+        var arena = @import("arena.zig").Arena.init(self.allocator);
         defer arena.deinit();
         var snapshot = try self.baseSnapshot(arena.allocator());
         if (snapshot.trailer.get("Root")) |root| if (root == .reference and snapshot.contains(root.reference.id)) return root.reference;
@@ -1322,7 +1323,7 @@ pub const Document = struct {
             if (definition.frozen == null and (selected == null or selected.? == index)) pending = true;
         }
         if (!pending) return;
-        var arena = std.heap.ArenaAllocator.init(self.allocator);
+        var arena = @import("arena.zig").Arena.init(self.allocator);
         defer arena.deinit();
         const temporary = arena.allocator();
         var snapshot = try self.buildSnapshotSelected(temporary, selected);
@@ -1429,7 +1430,7 @@ pub const Document = struct {
 
     pub fn findPageForAnnotationReference(self: *const Document, reference: ?parser.Ref) !?u32 {
         if (self.pages.items.len == 0) return null;
-        var arena = std.heap.ArenaAllocator.init(self.allocator);
+        var arena = @import("arena.zig").Arena.init(self.allocator);
         defer arena.deinit();
         var snapshot = try self.baseSnapshot(arena.allocator());
         for (self.pages.items) |page| {
@@ -1448,7 +1449,7 @@ pub const Document = struct {
     }
 
     pub fn formFields(self: *const Document, allocator: Allocator) ![]forms.Field {
-        var arena = std.heap.ArenaAllocator.init(self.allocator);
+        var arena = @import("arena.zig").Arena.init(self.allocator);
         defer arena.deinit();
         var snapshot = try self.baseSnapshot(arena.allocator());
         return forms.list(&snapshot, allocator, decodeText);
@@ -1456,7 +1457,7 @@ pub const Document = struct {
 
     /// Whether a field listed by formFields has `needs_appearance` set.
     pub fn formNeedsAppearance(self: *const Document) !bool {
-        var arena = std.heap.ArenaAllocator.init(self.allocator);
+        var arena = @import("arena.zig").Arena.init(self.allocator);
         defer arena.deinit();
         var snapshot = try self.baseSnapshot(arena.allocator());
         return forms.anyNeedsAppearance(&snapshot);
@@ -1464,14 +1465,14 @@ pub const Document = struct {
 
     /// One field's listing entry (see formFields).
     pub fn formFieldInfo(self: *const Document, reference: parser.Ref, allocator: Allocator) !?forms.Field {
-        var arena = std.heap.ArenaAllocator.init(self.allocator);
+        var arena = @import("arena.zig").Arena.init(self.allocator);
         defer arena.deinit();
         var snapshot = try self.baseSnapshot(arena.allocator());
         return forms.single(&snapshot, reference, allocator, decodeText);
     }
 
     pub fn formHasXFA(self: *const Document) !bool {
-        var arena = std.heap.ArenaAllocator.init(self.allocator);
+        var arena = @import("arena.zig").Arena.init(self.allocator);
         defer arena.deinit();
         var snapshot = try self.baseSnapshot(arena.allocator());
         return (try forms.acroForm(&snapshot)).get("XFA") != null;
@@ -1655,7 +1656,7 @@ pub const Document = struct {
     }
 
     pub fn buttonCaptions(self: *Document, field_ref: parser.Ref, allocator: Allocator) ![]text_appearance.Captions {
-        var arena = std.heap.ArenaAllocator.init(self.allocator);
+        var arena = @import("arena.zig").Arena.init(self.allocator);
         defer arena.deinit();
         var snapshot = try self.baseSnapshot(arena.allocator());
         if (try forms.kindOf(&snapshot, field_ref) != .Button) return error.UnexpectedFieldType;
@@ -1687,7 +1688,7 @@ pub const Document = struct {
     }
 
     pub fn newTextWidgetInfo(self: *Document, field_ref: parser.Ref, options: checkbox_appearance.Options) !text_appearance.Info {
-        var arena = std.heap.ArenaAllocator.init(self.allocator);
+        var arena = @import("arena.zig").Arena.init(self.allocator);
         defer arena.deinit();
         var snapshot = try self.baseSnapshot(arena.allocator());
         if (!forms.isTextual(try forms.kindOf(&snapshot, field_ref))) return error.UnexpectedFieldType;
@@ -1696,7 +1697,7 @@ pub const Document = struct {
     }
 
     pub fn textWidgetInfos(self: *Document, field_ref: parser.Ref, allocator: Allocator) ![]text_appearance.Info {
-        var arena = std.heap.ArenaAllocator.init(self.allocator);
+        var arena = @import("arena.zig").Arena.init(self.allocator);
         defer arena.deinit();
         var snapshot = try self.baseSnapshot(arena.allocator());
         if (!forms.isTextual(try forms.kindOf(&snapshot, field_ref))) return error.UnexpectedFieldType;
@@ -1891,7 +1892,7 @@ pub const Document = struct {
     }
 
     fn validateAnnotationTransform(self: *const Document, event: AnnotationTransform) !void {
-        var arena = std.heap.ArenaAllocator.init(self.allocator);
+        var arena = @import("arena.zig").Arena.init(self.allocator);
         defer arena.deinit();
         var snapshot = try self.baseSnapshot(arena.allocator());
         var overrides: std.AutoHashMapUnmanaged(u32, parser.Object) = .empty;
@@ -1970,7 +1971,7 @@ pub const Document = struct {
 
     pub fn getMetadata(self: *Document, field: u32, allocator: Allocator) !?[]const u8 {
         if (field >= metadata.keys.len) return error.InvalidMetadataField;
-        var arena = std.heap.ArenaAllocator.init(self.allocator);
+        var arena = @import("arena.zig").Arena.init(self.allocator);
         defer arena.deinit();
         var snapshot = try self.baseSnapshot(arena.allocator());
         if ((try metadata.info(&snapshot)) == .dictionary) return metadata.read(&snapshot, allocator, field, decodeText);
@@ -1985,7 +1986,7 @@ pub const Document = struct {
     }
 
     pub fn hasViewerPreferences(self: *Document) !bool {
-        var arena = std.heap.ArenaAllocator.init(self.allocator);
+        var arena = @import("arena.zig").Arena.init(self.allocator);
         defer arena.deinit();
         var snapshot = try self.baseSnapshot(arena.allocator());
         return try viewer_preferences.lookup(&snapshot) != .null;
@@ -2003,7 +2004,7 @@ pub const Document = struct {
     }
 
     pub fn getViewerPreference(self: *Document, allocator: Allocator, field: u32) !viewer_preferences.Value {
-        var arena = std.heap.ArenaAllocator.init(self.allocator);
+        var arena = @import("arena.zig").Arena.init(self.allocator);
         defer arena.deinit();
         var snapshot = try self.baseSnapshot(arena.allocator());
         return viewer_preferences.read(&snapshot, allocator, field);
@@ -2399,7 +2400,7 @@ pub const Document = struct {
     pub const SaveOptions = struct { format: SaveFormat = .auto, objects_per_stream: u32 = 50 };
 
     pub fn saveWithOptions(self: *const Document, allocator: Allocator, options: SaveOptions) ![]u8 {
-        var arena = std.heap.ArenaAllocator.init(allocator);
+        var arena = @import("arena.zig").Arena.init(allocator);
         defer arena.deinit();
         var result = try self.buildSnapshot(arena.allocator());
         return switch (options.format) {
@@ -2987,7 +2988,7 @@ test "custom fonts own data and serialize ligature and supplementary Unicode map
     defer std.testing.allocator.free(saved);
     var parsed = try Document.load(std.testing.allocator, saved);
     defer parsed.deinit();
-    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    var arena = @import("arena.zig").Arena.init(std.testing.allocator);
     defer arena.deinit();
     var found = false;
     var iterator = parsed.source.?.entries.iterator();
@@ -3085,7 +3086,7 @@ fn exerciseContextBridgeDocument(allocator: Allocator) !void {
     try std.testing.expect(!document.contextObjectIsStream(length_ref));
     try std.testing.expectEqual(@as(u32, 1), try document.contextObjectState(.{ .id = 100, .generation = 1 }));
     try document.syncContextObjects(&.{ .{ .reference = reference }, .{ .reference = reference, .data = "<< /Value 23 >>" } });
-    var arena = std.heap.ArenaAllocator.init(allocator);
+    var arena = @import("arena.zig").Arena.init(allocator);
     defer arena.deinit();
     var snapshot = try document.baseSnapshot(arena.allocator());
     const literal = try document.readContextScalar(arena.allocator(), .{ .id = 102 });
@@ -3209,7 +3210,7 @@ fn exerciseResourceReferencesDocument(allocator: Allocator) !void {
     const second_ref = try document.fontReference(second);
     try std.testing.expect(page_ref.id != font_ref.id and font_ref.id != alias_ref.id and alias_ref.id != second_ref.id);
     try document.drawText(page, "Stable refs", .{ .font = alias });
-    var arena = std.heap.ArenaAllocator.init(allocator);
+    var arena = @import("arena.zig").Arena.init(allocator);
     defer arena.deinit();
     const built = try document.buildSnapshot(arena.allocator());
     var graph = built.graph;
@@ -3236,7 +3237,7 @@ test "AcroForm edits are atomic and release every failed allocation" {
     defer std.testing.allocator.free(initial);
     var loaded = try Document.load(std.testing.allocator, initial);
     defer loaded.deinit();
-    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    var arena = @import("arena.zig").Arena.init(std.testing.allocator);
     defer arena.deinit();
     const temporary = arena.allocator();
     var graph = try loaded.baseSnapshot(temporary);
@@ -3332,7 +3333,7 @@ fn exerciseViewerPreferencesDocument(allocator: Allocator) !void {
         try std.testing.expectEqual(before, document.imports.items.len);
         return failure;
     };
-    var arena = std.heap.ArenaAllocator.init(allocator);
+    var arena = @import("arena.zig").Arena.init(allocator);
     defer arena.deinit();
     try std.testing.expect((try document.getViewerPreference(arena.allocator(), 0)).flag.?);
     const bytes = try document.save(allocator);
@@ -3382,7 +3383,7 @@ fn exerciseDocumentAssetsDocument(allocator: Allocator) !void {
     defer allocator.free(bytes);
     var restored = try Document.load(allocator, bytes);
     defer restored.deinit();
-    var arena = std.heap.ArenaAllocator.init(allocator);
+    var arena = @import("arena.zig").Arena.init(allocator);
     defer arena.deinit();
     var snapshot = try restored.baseSnapshot(arena.allocator());
     const catalog = try snapshot.dereference(snapshot.trailer.get("Root").?);
@@ -3412,7 +3413,7 @@ fn exerciseMetadataDocument(allocator: Allocator) !void {
     var document = Document.init(allocator);
     defer document.deinit();
     _ = try document.insertPage(0, 300, 400);
-    var arena = std.heap.ArenaAllocator.init(allocator);
+    var arena = @import("arena.zig").Arena.init(allocator);
     defer arena.deinit();
     try std.testing.expect((try document.getMetadata(0, arena.allocator())) == null);
     var title = [_]u8{ 'T', 'e', 's', 't' };
@@ -3495,7 +3496,7 @@ fn exerciseFormLifecycleDocument(allocator: Allocator) !void {
     };
     try std.testing.expectEqual(@as(usize, 2), document.pages.items[0].form_xobjects.?.dictionary.len);
     try std.testing.expectEqual(@as(usize, 1), document.pages.items[1].form_xobjects.?.dictionary.len);
-    var arena = std.heap.ArenaAllocator.init(allocator);
+    var arena = @import("arena.zig").Arena.init(allocator);
     defer arena.deinit();
     try std.testing.expectEqual(@as(usize, 0), (try document.formFields(arena.allocator())).len);
     _ = try document.createFormField(.Text, "new");
@@ -3533,7 +3534,7 @@ fn exercisePushButtonDocument(allocator: Allocator) !void {
         try std.testing.expectEqual(@as(usize, 1), document.annotation_transforms.items.len);
         return failure;
     };
-    var arena = std.heap.ArenaAllocator.init(allocator);
+    var arena = @import("arena.zig").Arena.init(allocator);
     defer arena.deinit();
     const captions = try document.buttonCaptions(field, arena.allocator());
     try std.testing.expectEqualStrings("Text", captions[0].normal);
@@ -3614,7 +3615,7 @@ fn exerciseRadioDocument(allocator: Allocator) !void {
     defer allocator.free(bytes);
     var restored = try Document.load(allocator, bytes);
     defer restored.deinit();
-    var arena = std.heap.ArenaAllocator.init(allocator);
+    var arena = @import("arena.zig").Arena.init(allocator);
     defer arena.deinit();
     const fields = try restored.formFields(arena.allocator());
     try std.testing.expectEqual(@as(usize, 3), fields[0].options.len);
@@ -3667,7 +3668,7 @@ fn exerciseChoiceDocument(allocator: Allocator) !void {
     defer allocator.free(bytes);
     var restored = try Document.load(allocator, bytes);
     defer restored.deinit();
-    var arena = std.heap.ArenaAllocator.init(allocator);
+    var arena = @import("arena.zig").Arena.init(allocator);
     defer arena.deinit();
     const fields = try restored.formFields(arena.allocator());
     try std.testing.expectEqual(@as(usize, 4), fields[0].options.len);
@@ -3714,7 +3715,7 @@ fn exerciseTextWidgetDocument(allocator: Allocator) !void {
     defer allocator.free(output);
     var restored = try Document.load(allocator, output);
     defer restored.deinit();
-    var arena = std.heap.ArenaAllocator.init(allocator);
+    var arena = @import("arena.zig").Arena.init(allocator);
     defer arena.deinit();
     const fields = try restored.formFields(arena.allocator());
     try std.testing.expectEqualStrings("Text", fields[0].text.?);
@@ -3764,7 +3765,7 @@ fn exerciseCheckBoxDocument(allocator: Allocator) !void {
         return failure;
     };
     try std.testing.expectEqual(@as(usize, 0), document.annotation_transforms.items.len);
-    var arena = std.heap.ArenaAllocator.init(allocator);
+    var arena = @import("arena.zig").Arena.init(allocator);
     defer arena.deinit();
     const fields = try document.formFields(arena.allocator());
     try std.testing.expect(fields[0].checked);
@@ -3786,7 +3787,7 @@ fn exerciseForms(allocator: Allocator, fixture: []const u8) !void {
 fn exerciseFormDocument(allocator: Allocator, fixture: []const u8) !void {
     var document = try Document.load(allocator, fixture);
     defer document.deinit();
-    var arena = std.heap.ArenaAllocator.init(allocator);
+    var arena = @import("arena.zig").Arena.init(allocator);
     defer arena.deinit();
     const fields = try document.formFields(arena.allocator());
     try std.testing.expectEqual(@as(usize, 2), fields.len);
@@ -3995,7 +3996,7 @@ test "page scaling stages annotation graph changes atomically under allocation f
     defer std.testing.allocator.free(initial);
     var loaded = try Document.load(std.testing.allocator, initial);
     defer loaded.deinit();
-    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    var arena = @import("arena.zig").Arena.init(std.testing.allocator);
     defer arena.deinit();
     const temporary = arena.allocator();
     var graph = try loaded.baseSnapshot(temporary);

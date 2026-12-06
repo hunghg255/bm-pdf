@@ -300,7 +300,7 @@ pub fn rewritePdf(allocator: std.mem.Allocator, input: napi.Buffer) !napi.Buffer
     const parser = @import("parser.zig");
     const source = try parser.Source.load(allocator, input.data);
     defer source.deinit(allocator);
-    var arena = std.heap.ArenaAllocator.init(allocator);
+    var arena = @import("arena.zig").Arena.init(allocator);
     defer arena.deinit();
     var snapshot = try source.snapshot(arena.allocator());
     return .{ .data = try snapshot.save(allocator) };
