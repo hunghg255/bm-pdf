@@ -78,7 +78,116 @@ fn byteSample(value: u16, depth: u8) u8 {
     return @intCast(@as(u32, value) * 255 / maximum);
 }
 
+/// Recently embedded PNGs by content. Decoding a PNG and recompressing its
+/// pixel planes dominates embedding, and the same image is often embedded
+/// again (a logo in every generated document). Entries are private copies
+/// of the input and of the result; a hit compares the whole input.
+const png_cache_entries = 4;
+const png_cache_limit = 16 * 1024 * 1024;
+const CachedPng = struct {
+    input: []u8,
+    width: u32,
+    height: u32,
+    bits: u8,
+    data: []u8,
+    alpha: ?[]u8,
+
+    fn free(self: CachedPng) void {
+        cache_allocator.free(self.input);
+        cache_allocator.free(self.data);
+        if (self.alpha) |alpha| cache_allocator.free(alpha);
+    }
+};
+const cache_allocator = if (@import("builtin").link_libc) std.heap.c_allocator else std.heap.page_allocator;
+var png_cache: [png_cache_entries]?CachedPng = @splat(null);
+var png_cache_next: usize = 0;
+var png_cache_locked: std.atomic.Value(bool) = .init(false);
+
+fn lockPngCache() void {
+    while (png_cache_locked.cmpxchgWeak(false, true, .acquire, .monotonic) != null) std.atomic.spinLoopHint();
+}
+
+fn unlockPngCache() void {
+    png_cache_locked.store(false, .release);
+}
+
+fn cachedPng(allocator: Allocator, input: []const u8) !?*Image {
+    lockPngCache();
+    defer unlockPngCache();
+    for (png_cache) |optional| {
+        const entry = optional orelse continue;
+        if (!std.mem.eql(u8, entry.input, input)) continue;
+        const image = try create(allocator);
+        errdefer image.deinit(allocator);
+        const arena = image.arena.allocator();
+        image.width = entry.width;
+        image.height = entry.height;
+        image.bits = entry.bits;
+        image.data = try arena.dupe(u8, entry.data);
+        if (entry.alpha) |alpha| image.alpha = try arena.dupe(u8, alpha);
+        return image;
+    }
+    return null;
+}
+
+fn rememberPng(input: []const u8, image: *const Image) void {
+    if (image.space != .rgb or image.jpeg) return;
+    const total = input.len + image.data.len + if (image.alpha) |alpha| alpha.len else 0;
+    if (total > png_cache_limit) return;
+    const input_copy = cache_allocator.dupe(u8, input) catch return;
+    const data_copy = cache_allocator.dupe(u8, image.data) catch {
+        cache_allocator.free(input_copy);
+        return;
+    };
+    const alpha_copy: ?[]u8 = if (image.alpha) |alpha| cache_allocator.dupe(u8, alpha) catch {
+        cache_allocator.free(input_copy);
+        cache_allocator.free(data_copy);
+        return;
+    } else null;
+    lockPngCache();
+    defer unlockPngCache();
+    if (png_cache[png_cache_next]) |old| old.free();
+    png_cache[png_cache_next] = .{ .input = input_copy, .width = image.width, .height = image.height, .bits = image.bits, .data = data_copy, .alpha = alpha_copy };
+    png_cache_next = (png_cache_next + 1) % png_cache_entries;
+}
+
+/// Off in unit tests, whose allocation-failure checks need every call to
+/// decode (the cache has its own test).
+const png_cache_enabled = !@import("builtin").is_test;
+
 pub fn png(allocator: Allocator, input: []const u8) !*Image {
+    if (png_cache_enabled) if (try cachedPng(allocator, input)) |image| return image;
+    const image = try decodePng(allocator, input);
+    if (png_cache_enabled) rememberPng(input, image);
+    return image;
+}
+
+test "the PNG cache returns copies of a remembered result for identical input only" {
+    const allocator = std.testing.allocator;
+    const input = "\x89PNG\r\n\x1a\nnot really a png";
+    const original = try create(allocator);
+    defer original.deinit(allocator);
+    original.width = 3;
+    original.height = 2;
+    original.data = "pixels";
+    original.alpha = "mask";
+    rememberPng(input, original);
+    const hit = (try cachedPng(allocator, input)).?;
+    defer hit.deinit(allocator);
+    try std.testing.expectEqual(@as(u32, 3), hit.width);
+    try std.testing.expectEqualStrings("pixels", hit.data);
+    try std.testing.expectEqualStrings("mask", hit.alpha.?);
+    try std.testing.expect(hit.data.ptr != original.data.ptr);
+    try std.testing.expect((try cachedPng(allocator, input[0 .. input.len - 1])) == null);
+    lockPngCache();
+    defer unlockPngCache();
+    for (&png_cache) |*entry| if (entry.*) |cached| {
+        cached.free();
+        entry.* = null;
+    };
+}
+
+fn decodePng(allocator: Allocator, input: []const u8) !*Image {
     if (!std.mem.startsWith(u8, input, "\x89PNG\r\n\x1a\n")) return error.InvalidPng;
     var arena = std.heap.ArenaAllocator.init(allocator);
     defer arena.deinit();
