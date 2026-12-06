@@ -23,7 +23,7 @@ const cases = [
 async function draw(method, options, packedDrawing) {
   nativeState.packedDrawing = packedDrawing;
   try {
-    const document = await PDFDocument.create();
+    const document = await PDFDocument.create({ updateMetadata: false });
     const page = document.addPage([300, 300]);
     page.moveTo(7, 9);
     page[method](options);
@@ -54,7 +54,7 @@ const textCases = [
 async function drawText(text, options, packedDrawing, defaults) {
   nativeState.packedDrawing = packedDrawing;
   try {
-    const document = await PDFDocument.create();
+    const document = await PDFDocument.create({ updateMetadata: false });
     const page = document.addPage([300, 800]);
     page.moveTo(7, 9);
     if (defaults) { page.setFontSize(11); page.setLineHeight(15); page.setFontColor(rgb(0.2, 0.3, 0.4)); document.defaultWordBreaks = ['e']; }
@@ -107,7 +107,7 @@ test('packed drawing keeps working after the engine memory grows', async () => {
   const draw = async packedDrawing => {
     nativeState.packedDrawing = packedDrawing;
     try {
-      const document = await PDFDocument.create();
+      const document = await PDFDocument.create({ updateMetadata: false });
       const page = document.addPage([200, 200]);
       page.drawRectangle({ x: 1, y: 2, width: 3, height: 4, color: rgb(0.5, 0.25, 0) });
       // A large allocation grows WebAssembly memory, detaching earlier views.
