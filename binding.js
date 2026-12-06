@@ -34,6 +34,8 @@ function loadWasmInNode() {
       if (typeof instance.exports._initialize === 'function') instance.exports._initialize();
     },
   });
+  // index.js writes packed drawing options straight into linear memory.
+  Object.defineProperty(napiModule.exports, 'wasmMemory', { value: memory });
   return napiModule.exports;
 }
 

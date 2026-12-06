@@ -25,6 +25,18 @@ fn saved(bytes: []u8) Saved {
     return if (is_wasm) .{ .data = bytes } else .{ .data = bytes, .allocator = napi.allocator };
 }
 
+/// On wasm, JS writes drawPacked's numbers here through a Float64Array over
+/// linear memory: emnapi passes such views without copying, whereas a
+/// JS-heap typed array is copied into and back out of wasm memory per call.
+/// (Each wasm instance has its own memory, so one scratch area suffices.)
+var packed_scratch: [64]f64 = undefined;
+
+/// Byte address of the packed-options scratch area in wasm linear memory
+/// (0 natively, where JS passes its own Float64Array).
+pub fn packedScratchAddress() u32 {
+    return if (is_wasm) @intCast(@intFromPtr(&packed_scratch)) else 0;
+}
+
 fn packedInt(value: f64) u32 {
     return if (value >= 0 and value <= std.math.maxInt(u32)) @intFromFloat(value) else std.math.maxInt(u32);
 }
@@ -494,7 +506,17 @@ pub const NativeDocument = struct {
     /// property lookup per field. `kind` is 0 rectangle, 1 ellipse, 2 line.
     pub fn drawPacked(self: *NativeDocument, id: u32, kind: u32, values: napi.TypedArray(f64), count: u32) !void {
         if (count > values.data.len) return error.InvalidPackedOptions;
-        const v = values.data[0..count];
+        try self.drawPackedValues(id, kind, values.data[0..count]);
+    }
+
+    /// wasm: `drawPacked` with the numbers already written into the scratch
+    /// area (see packedScratchAddress), so no typed array crosses the call.
+    pub fn drawPackedScratch(self: *NativeDocument, id: u32, kind: u32, count: u32) !void {
+        if (!is_wasm or count > packed_scratch.len) return error.InvalidPackedOptions;
+        try self.drawPackedValues(id, kind, packed_scratch[0..count]);
+    }
+
+    fn drawPackedValues(self: *NativeDocument, id: u32, kind: u32, v: []const f64) !void {
         switch (kind) {
             0, 1 => {
                 if (v.len < 26 or v.len != 26 + packedInt(v[25])) return error.InvalidPackedOptions;

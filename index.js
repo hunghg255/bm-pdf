@@ -178,7 +178,20 @@ const ellipseOptionNames = new Set([...shapeNames, 'xScale', 'yScale', 'rotate']
 // exactly (wrong types, null, unknown names) takes the object path, so
 // validation and error messages stay the same.
 const blendModeIndexes = new Map(['Normal', 'Multiply', 'Screen', 'Overlay', 'Darken', 'Lighten', 'ColorDodge', 'ColorBurn', 'HardLight', 'SoftLight', 'Difference', 'Exclusion'].map((name, index) => [name, index]));
-const packed = new Float64Array(64);
+// Natively a JS Float64Array is passed as is; under wasm the array is a view
+// on linear memory (recreated when memory grows), which emnapi passes
+// without copying.
+const packedLength = 64;
+const wasmMemory = binding.wasmMemory;
+const packedAddress = wasmMemory ? binding.packedScratchAddress() : 0;
+let packed = wasmMemory ? new Float64Array(wasmMemory.buffer, packedAddress, packedLength) : new Float64Array(packedLength);
+function drawPacked(native, id, kind, count) {
+  if (wasmMemory) native.drawPackedScratch(id, kind, count);
+  else native.drawPacked(id, kind, packed, count);
+}
+function refreshPacked() {
+  if (wasmMemory && packed.buffer !== wasmMemory.buffer) packed = new Float64Array(wasmMemory.buffer, packedAddress, packedLength);
+}
 const maxPackedDashes = 32;
 const numberOr = (value, fallback) => value === undefined ? fallback : typeof value === 'number' ? value : NaN;
 // Packs a user color, validated as colorOptions does; false when the
@@ -235,6 +248,7 @@ const isNumberOrUndefined = value => value === undefined || typeof value === 'nu
 // `width`/`height` given). Returns the packed length, or -1 to use the
 // object path.
 function packShape(options, page, width, height) {
+  refreshPacked();
   const x = options.x ?? page.getX();
   const y = options.y ?? page.getY();
   if (typeof x !== 'number' || typeof y !== 'number' || !isNumberOrUndefined(width) || !isNumberOrUndefined(height)) return -1;
@@ -248,6 +262,7 @@ function packShape(options, page, width, height) {
   return packDashes(25, options.borderDashArray);
 }
 function packLine(options) {
+  refreshPacked();
   const { start, end } = options;
   if (start === null || typeof start !== 'object' || end === null || typeof end !== 'object') return -1;
   if (typeof start.x !== 'number' || typeof start.y !== 'number' || typeof end.x !== 'number' || typeof end.y !== 'number') return -1;
@@ -385,7 +400,7 @@ class PDFPage {
   drawRectangle(options = {}) {
     supported(options, rectangleOptionNames);
     const count = nativeState.packedDrawing === false ? -1 : packShape(options, this, options.width, options.height);
-    if (count >= 0) this.doc._native.drawPacked(this.#id, 0, packed, count);
+    if (count >= 0) drawPacked(this.doc._native, this.#id, 0, count);
     else this.doc._native.drawRectangle(this.#id, nativeShape(options, this));
   }
   drawSquare(options = {}) {
@@ -396,14 +411,14 @@ class PDFPage {
   drawLine(options) {
     supported(options, lineOptionNames);
     const count = nativeState.packedDrawing === false ? -1 : packLine(options);
-    if (count >= 0) this.doc._native.drawPacked(this.#id, 2, packed, count);
+    if (count >= 0) drawPacked(this.doc._native, this.#id, 2, count);
     else this.doc._native.drawLine(this.#id, { ...options, color: colorOptions(options.color) });
   }
   drawEllipse(options = {}) {
     supported(options, ellipseOptionNames);
     const { xScale = 100, yScale = 100, ...rest } = options;
     const count = nativeState.packedDrawing === false ? -1 : packShape(rest, this, xScale, yScale);
-    if (count >= 0) this.doc._native.drawPacked(this.#id, 1, packed, count);
+    if (count >= 0) drawPacked(this.doc._native, this.#id, 1, count);
     else this.doc._native.drawEllipse(this.#id, { ...nativeShape(rest, this), width: xScale, height: yScale });
   }
   drawCircle(options = {}) {

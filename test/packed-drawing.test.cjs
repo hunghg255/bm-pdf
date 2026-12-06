@@ -51,3 +51,26 @@ test('invalid shape options raise the same errors on the packed path', async () 
   assert.throws(() => page.drawEllipse({ borderWidth: -1 }), /./);
   assert.throws(() => page.drawRectangle({ blendMode: 'Nope' }), /./);
 });
+
+test('packed drawing keeps working after the engine memory grows', async () => {
+  const draw = async packedDrawing => {
+    nativeState.packedDrawing = packedDrawing;
+    try {
+      const document = await PDFDocument.create();
+      const page = document.addPage([200, 200]);
+      page.drawRectangle({ x: 1, y: 2, width: 3, height: 4, color: rgb(0.5, 0.25, 0) });
+      // A large allocation grows WebAssembly memory, detaching earlier views.
+      await document.attach(new Uint8Array(48 * 1024 * 1024), 'large.bin');
+      page.drawEllipse({ x: 50, y: 60, xScale: 7, yScale: 8, color: grayscale(0.2) });
+      page.drawLine({ start: { x: 0, y: 0 }, end: { x: 10, y: 20 } });
+      document.getPage(0);
+      const saved = await PDFDocument.create();
+      const [copy] = await saved.copyPages(document, [0]);
+      saved.addPage(copy);
+      return Buffer.from(await saved.save({ useObjectStreams: false })).toString('latin1').replace(/\/(CreationDate|ModDate) \([^)]*\)/g, '');
+    } finally {
+      delete nativeState.packedDrawing;
+    }
+  };
+  assert.equal(await draw(true), await draw(false));
+});
