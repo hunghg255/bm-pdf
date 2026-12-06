@@ -36,3 +36,19 @@ test('the listing after flatten matches the native listing', async () => {
     assert.deepEqual(form._infos().list, doc._native.formFields(), file);
   }
 });
+
+test('the JSON field listing equals the object listing for every asset', async () => {
+  const { readdirSync } = require('node:fs');
+  let compared = 0;
+  for (const file of readdirSync(assets).filter(name => name.endsWith('.pdf'))) {
+    let doc;
+    try { doc = await PDFDocument.load(readFileSync(path.join(assets, file)), { ignoreEncryption: true }); } catch { continue; }
+    let objects;
+    try { objects = doc._native.formFields(); } catch { continue; }
+    const json = doc._native.formFieldsJson();
+    if (json == null) continue;
+    assert.deepStrictEqual(JSON.parse(json), objects, file);
+    compared += objects.length;
+  }
+  assert.ok(compared > 50, `compared ${compared} fields`);
+});

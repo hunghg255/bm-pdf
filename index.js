@@ -25,7 +25,7 @@ const standardFontIds = new WeakMap();
 // it and advances the document's version, which invalidates JS-side caches
 // (form field listings). Unknown methods count as mutating, so a missing
 // entry costs speed, never correctness.
-const readOnlyNativeMethods = new Set(['getPageIds', 'getPageCount', 'getSize', 'getBox', 'getRotation', 'getMetadata', 'hasViewerPreferences', 'getViewerPreference', 'contextObjectLimit', 'contextHeaderVersion', 'contextObjectState', 'contextObjectIsStream', 'readContextScalar', 'readContextObject', 'findAnnotationPage', 'customFontWidth', 'customFontHeight', 'customFontSizeAtHeight', 'validateTextOptions', 'formFields', 'formHasXFA', 'buttonCaptions', 'textWidgetInfos', 'isEncrypted', 'graphObject', 'graphReferences', 'graphRoot', 'hasPendingEmbeds']);
+const readOnlyNativeMethods = new Set(['getPageIds', 'getPageCount', 'getSize', 'getBox', 'getRotation', 'getMetadata', 'hasViewerPreferences', 'getViewerPreference', 'contextObjectLimit', 'contextHeaderVersion', 'contextObjectState', 'contextObjectIsStream', 'readContextScalar', 'readContextObject', 'findAnnotationPage', 'customFontWidth', 'customFontHeight', 'customFontSizeAtHeight', 'validateTextOptions', 'formFields', 'formFieldsJson', 'formHasXFA', 'buttonCaptions', 'textWidgetInfos', 'isEncrypted', 'graphObject', 'graphReferences', 'graphRoot', 'hasPendingEmbeds']);
 const nativeVersions = nativeState.versions;
 // The wrapped methods live on one prototype between each NativeDocument
 // and its class prototype (built once), so tracking a document is cheap.
@@ -698,7 +698,13 @@ class PDFDocument {
       throw new RangeError('Page index out of range');
     }
   }
-  addPage(size = PageSizes.A4) { return this.insertPage(this.getPageCount(), size); }
+  addPage(size = PageSizes.A4) {
+    if (size instanceof PDFPage && size.doc === this) {
+      this._native.insertExistingPage(this.getPageCount(), pageIds.get(size));
+      return size;
+    }
+    return this.insertPage(this.getPageCount(), size);
+  }
   insertPage(index, size = PageSizes.A4) {
     this.#checkIndex(index, true);
     if (size instanceof PDFPage) {
@@ -719,7 +725,8 @@ class PDFDocument {
   }
   async copyPages(source, indices) {
     if (!(source instanceof PDFDocument)) throw new TypeError('Expected a source PDFDocument');
-    if (!Array.isArray(indices) || indices.some(index => !Number.isInteger(index) || index < 0 || index >= source.getPageCount())) {
+    const sourcePages = source.getPageCount();
+    if (!Array.isArray(indices) || indices.some(index => !Number.isInteger(index) || index < 0 || index >= sourcePages)) {
       throw new RangeError('Expected valid source page indices');
     }
     // Flush only what is pending, so an unchanged source keeps its version
@@ -728,12 +735,14 @@ class PDFDocument {
     if (source._native.hasPendingEmbeds()) source._native.flush();
     source._flushAssets();
     source.context._flushToNative();
-    const ids = this._native.copyPages(source._native, indices, (nativeState.versionOf(source._native) ?? -1) + 1);
-    return ids.map(id => {
-      const page = new PDFPage(this, id);
-      this.#pages.set(id, page);
-      return page;
-    });
+    const copied = this._native.copyPagesWithReferences(source._native, indices, (nativeState.versionOf(source._native) ?? -1) + 1);
+    const pages = new Array(copied.length / 3);
+    for (let index = 0; index < copied.length; index += 3) {
+      const page = new PDFPage(this, copied[index], operators.PDFRef.of(copied[index + 1], copied[index + 2]));
+      this.#pages.set(copied[index], page);
+      pages[index / 3] = page;
+    }
+    return pages;
   }
   async copy() {
     const document = await PDFDocument.create();

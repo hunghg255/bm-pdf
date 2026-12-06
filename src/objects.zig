@@ -304,6 +304,39 @@ pub inline fn delimiter(byte: u8) bool {
     return byte_classes[byte] != 0;
 }
 
+/// Holds the scratch stacks below, which keep up to `scratch_kept` bytes
+/// between parses.
+const scratch_allocator = std.heap.page_allocator;
+const scratch_kept = 256 * 1024;
+
+/// A per-thread stack of the items of the arrays or dictionaries being
+/// parsed: each one's items are pushed above those of the containers it is
+/// nested in, then copied out in one exact allocation. Growing a list per
+/// container instead costs several allocations each (in an arena, the
+/// outgrown ones are not reused), and safe builds fill every one.
+fn Scratch(comptime T: type) type {
+    return struct {
+        threadlocal var stack: std.ArrayList(T) = .empty;
+
+        /// Pops the items above `base`; once the stack is empty, frees it if
+        /// an unusually large container grew it past `scratch_kept`.
+        fn release(base: usize) void {
+            stack.items.len = base;
+            if (base == 0 and stack.capacity * @sizeOf(T) > scratch_kept) stack.clearAndFree(scratch_allocator);
+        }
+
+        /// The items above `base` in an allocation of their own.
+        fn take(allocator: Allocator, base: usize) Allocator.Error![]T {
+            const items = stack.items[base..];
+            if (items.len == 0) return &.{};
+            const bytes = allocator.rawAlloc(items.len * @sizeOf(T), .of(T), @returnAddress()) orelse return error.OutOfMemory;
+            const copy = @as([*]T, @ptrCast(@alignCast(bytes)))[0..items.len];
+            @memcpy(copy, items);
+            return copy;
+        }
+    };
+}
+
 pub const Parser = struct {
     allocator: Allocator,
     data: []const u8,
@@ -380,16 +413,18 @@ pub const Parser = struct {
             },
             '[' => {
                 self.position += 1;
-                var values: std.ArrayList(Object) = .empty;
-                errdefer values.deinit(self.allocator);
+                const stack = &Scratch(Object).stack;
+                const base = stack.items.len;
+                defer Scratch(Object).release(base);
                 while (true) {
                     self.skip();
                     if (self.position == self.data.len) return error.UnterminatedArray;
                     if (self.data[self.position] == ']') {
                         self.position += 1;
-                        return .{ .array = try values.toOwnedSlice(self.allocator) };
+                        return .{ .array = try Scratch(Object).take(self.allocator, base) };
                     }
-                    try values.append(self.allocator, try self.value(depth + 1));
+                    const item = try self.value(depth + 1);
+                    try stack.append(scratch_allocator, item);
                 }
             },
             else => {},
@@ -637,26 +672,27 @@ pub const Parser = struct {
 
     fn dictionary(self: *Parser, depth: usize) anyerror!Object {
         self.position += 2;
-        var entries: std.ArrayList(Entry) = .empty;
-        errdefer entries.deinit(self.allocator);
+        const stack = &Scratch(Entry).stack;
+        const base = stack.items.len;
+        defer Scratch(Entry).release(base);
         while (true) {
             self.skip();
             if (std.mem.startsWith(u8, self.data[self.position..], ">>")) {
                 self.position += 2;
-                return .{ .dictionary = try entries.toOwnedSlice(self.allocator) };
+                return .{ .dictionary = try Scratch(Entry).take(self.allocator, base) };
             }
             if (self.position == self.data.len or self.data[self.position] != '/') return error.ExpectedDictionaryKey;
             const key = try self.name();
             const item = try self.value(depth + 1);
             var replaced = false;
-            for (entries.items) |*entry| {
+            for (stack.items[base..]) |*entry| {
                 if (std.mem.eql(u8, entry.key, key)) {
                     entry.value = item;
                     replaced = true;
                     break;
                 }
             }
-            if (!replaced) try entries.append(self.allocator, .{ .key = key, .value = item });
+            if (!replaced) try stack.append(scratch_allocator, .{ .key = key, .value = item });
         }
     }
 
@@ -858,4 +894,31 @@ test "integers are written in full whatever room the writer has" {
         try writeInteger(&tight, value);
         try std.testing.expectEqualStrings(text, tight.buffered());
     }
+}
+
+test "nested containers parse through the shared scratch stacks" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    var parser = Parser{ .allocator = arena.allocator(), .data = "<< /A [1 [2 3] << /B 4 /A 5 >> []] /C << >> /A 6 /D [7] >>" };
+    const parsed = try parser.value(0);
+    try std.testing.expectEqual(@as(usize, 3), parsed.dictionary.len);
+    try std.testing.expectEqual(@as(i64, 6), parsed.get("A").?.integer);
+    try std.testing.expectEqual(@as(usize, 0), parsed.get("C").?.dictionary.len);
+    try std.testing.expectEqual(@as(i64, 7), parsed.get("D").?.array[0].integer);
+    try std.testing.expectEqual(@as(usize, 0), Scratch(Object).stack.items.len);
+    try std.testing.expectEqual(@as(usize, 0), Scratch(Entry).stack.items.len);
+    // Errors leave the stacks empty too.
+    var broken = Parser{ .allocator = arena.allocator(), .data = "<< /A [1 2 << /B" };
+    try std.testing.expect(std.meta.isError(broken.value(0)));
+    try std.testing.expectEqual(@as(usize, 0), Scratch(Object).stack.items.len);
+    try std.testing.expectEqual(@as(usize, 0), Scratch(Entry).stack.items.len);
+    // A container larger than the kept size is released afterwards.
+    var large: std.Io.Writer.Allocating = .init(std.testing.allocator);
+    defer large.deinit();
+    try large.writer.writeByte('[');
+    for (0..20000) |index| try large.writer.print("{d} ", .{index});
+    try large.writer.writeByte(']');
+    var long = Parser{ .allocator = arena.allocator(), .data = large.written() };
+    try std.testing.expectEqual(@as(usize, 20000), (try long.value(0)).array.len);
+    try std.testing.expectEqual(@as(usize, 0), Scratch(Object).stack.capacity);
 }

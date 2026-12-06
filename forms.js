@@ -323,7 +323,9 @@ class PDFForm {
     if (this._frozen) return this._frozen;
     const version = versionOf(this.doc._native);
     if (version === undefined || this._cache?.version !== version) {
-      const list = this.doc._native.formFields();
+      const native = this.doc._native;
+      const json = native.formFieldsJson();
+      const list = json == null ? native.formFields() : JSON.parse(json);
       const map = new Map(list.map(info => [key(info.reference), info]));
       this._cache = { version: versionOf(this.doc._native), list, map };
     }

@@ -362,7 +362,11 @@ pub const Source = struct {
             self.huge_input = buffer;
             return buffer.bytes;
         }
-        return self.arena.allocator().dupe(u8, input);
+        if (input.len == 0) return &.{};
+        // rawAlloc: safe builds would first fill the block with 0xAA.
+        const copy = (self.arena.allocator().rawAlloc(input.len, .of(u8), @returnAddress()) orelse return error.OutOfMemory)[0..input.len];
+        @memcpy(copy, input);
+        return copy;
     }
 
     fn readXref(self: *Source, offset: usize) !Object {

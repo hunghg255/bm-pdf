@@ -196,9 +196,12 @@ pub fn resolveKey(snapshot: *parser.Snapshot, dictionary: Object, key: []const u
     return snapshot.dereference(dictionary.get(key) orelse .null);
 }
 
+threadlocal var inherit_seen: [128]parser.Ref = undefined;
+
 fn inherit(snapshot: *parser.Snapshot, raw: Object, key: []const u8) !Object {
     var current = raw;
-    var seen: [128]parser.Ref = undefined;
+    // Not a local: safe builds would fill its 1 KiB on every call.
+    const seen = &inherit_seen;
     var count: usize = 0;
     var depth: usize = 0;
     while (true) {
@@ -676,4 +679,77 @@ pub fn apply(snapshot: *parser.Snapshot, edit: Edit, decode: Decoder) !void {
         else => unreachable,
     }
     try snapshot.replace(edit.reference, field);
+}
+
+/// Writes `fields` as JSON with the property names and values `formFields`
+/// gives JS through Node-API; false when a string is not valid UTF-8 or a
+/// number is not finite, which the JSON could not carry the same way.
+pub fn writeFieldsJson(writer: *std.Io.Writer, fields: []const Field) !bool {
+    try writer.writeByte('[');
+    for (fields, 0..) |field, index| {
+        if (index > 0) try writer.writeByte(',');
+        try writer.print("{{\"reference\":{{\"id\":{d},\"generation\":{d}}},\"name\":", .{ field.reference.id, field.reference.generation });
+        if (!try jsonString(writer, field.name)) return false;
+        try writer.print(",\"kind\":\"{s}\",\"flags\":{d},\"text\":", .{ @tagName(field.kind), field.flags });
+        if (field.text) |text| {
+            if (!try jsonString(writer, text)) return false;
+        } else try writer.writeAll("null");
+        try writer.writeAll(",\"maxLength\":");
+        if (field.max_length) |length| {
+            if (!try jsonNumber(writer, length)) return false;
+        } else try writer.writeAll("null");
+        try writer.writeAll(",\"alignment\":");
+        if (!try jsonNumber(writer, field.alignment)) return false;
+        try writer.print(",\"checked\":{},\"options\":", .{field.checked});
+        if (!try jsonStrings(writer, field.options)) return false;
+        try writer.writeAll(",\"selected\":");
+        if (!try jsonStrings(writer, field.selected)) return false;
+        try writer.print(",\"widgetCount\":{d},\"needsAppearance\":{}}}", .{ field.widget_count, field.needs_appearance });
+    }
+    try writer.writeByte(']');
+    return true;
+}
+
+fn jsonNumber(writer: *std.Io.Writer, value: f64) !bool {
+    if (!std.math.isFinite(value)) return false;
+    // Zig prints the shortest decimal that reads back as the same double.
+    if (value == 0) try writer.writeAll(if (std.math.signbit(value)) "-0" else "0") else try writer.print("{d}", .{value});
+    return true;
+}
+
+fn jsonStrings(writer: *std.Io.Writer, values: []const []const u8) !bool {
+    try writer.writeByte('[');
+    for (values, 0..) |value, index| {
+        if (index > 0) try writer.writeByte(',');
+        if (!try jsonString(writer, value)) return false;
+    }
+    try writer.writeByte(']');
+    return true;
+}
+
+fn jsonString(writer: *std.Io.Writer, value: []const u8) !bool {
+    if (!std.unicode.utf8ValidateSlice(value)) return false;
+    try writer.writeByte('"');
+    var start: usize = 0;
+    for (value, 0..) |byte, index| {
+        if (byte >= 0x20 and byte != '"' and byte != '\\') continue;
+        try writer.writeAll(value[start..index]);
+        try writer.print("\\u{x:0>4}", .{byte});
+        start = index + 1;
+    }
+    try writer.writeAll(value[start..]);
+    try writer.writeByte('"');
+    return true;
+}
+
+test "form field JSON matches the field listing" {
+    var buffer: [512]u8 = undefined;
+    var writer: std.Io.Writer = .fixed(&buffer);
+    const fields = [_]Field{.{ .reference = .{ .id = 7, .generation = 1 }, .name = "a\"b\\c\n\u{e9}", .kind = .Text, .flags = 4096, .text = "x", .max_length = 0.1, .alignment = 2, .options = &.{ "p", "q" }, .widget_count = 3, .needs_appearance = true }};
+    try std.testing.expect(try writeFieldsJson(&writer, &fields));
+    try std.testing.expectEqualStrings(
+        \\[{"reference":{"id":7,"generation":1},"name":"a\u0022b\u005cc\u000aé","kind":"Text","flags":4096,"text":"x","maxLength":0.1,"alignment":2,"checked":false,"options":["p","q"],"selected":[],"widgetCount":3,"needsAppearance":true}]
+    , writer.buffered());
+    writer = .fixed(&buffer);
+    try std.testing.expect(!try writeFieldsJson(&writer, &.{.{ .reference = .{ .id = 1 }, .name = "\xff", .kind = .Text, .flags = 0 }}));
 }

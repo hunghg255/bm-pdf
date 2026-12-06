@@ -187,6 +187,9 @@ const Tables = struct {
 };
 
 var fixed_tables: Tables = undefined;
+/// Each thread's tables for dynamic blocks (`zlib` does not nest). As a
+/// local, safe builds would fill its 12 KiB with 0xAA on every call.
+threadlocal var dynamic_tables: Tables = undefined;
 var fixed_state = std.atomic.Value(u8).init(0);
 
 fn fixedTables() *const Tables {
@@ -218,7 +221,6 @@ pub fn zlib(allocator: Allocator, input: []const u8, limit: usize) Error![]u8 {
     var output: std.ArrayList(u8) = .empty;
     errdefer output.deinit(allocator);
     try output.ensureTotalCapacity(allocator, @min(limit, @max(input.len * 4, 1024)));
-    var dynamic_tables: Tables = undefined;
     const dynamic = &dynamic_tables;
     var bits = Bits{ .input = input, .position = 2 };
     while (true) {
@@ -306,48 +308,67 @@ fn readDynamic(bits: *Bits, tables: *Tables) Error!void {
 fn block(allocator: Allocator, output: *std.ArrayList(u8), bits: *Bits, tables: *const Tables, limit: usize) Error!void {
     // The hot loop of every inflate, audited instead of checked: table
     // indexes are below 2^bits (first level) or inside the subtable `build`
-    // sized and bounds-checked; writes stay within the capacity reserved
-    // just before them (match length plus eight spare bytes); match sources
-    // start at or after 0 because `distance <= start` is checked.
+    // sized and bounds-checked; writes stay below `room`, which keeps a
+    // longest match plus eight spare bytes inside the capacity; match
+    // sources start at or after 0 because `distance <= begin` is checked.
     @setRuntimeSafety(false);
     const literals: []const u32 = &tables.literals.entries;
     const distances: []const u32 = &tables.distances.entries;
+    // Longest match plus the spare bytes of word-wise copies.
+    const reserve = 258 + 8;
+    var buffer = output.allocatedSlice();
+    var length = output.items.len;
+    defer output.items.len = length;
     while (true) {
+        if (buffer.len - length < reserve) {
+            output.items.len = length;
+            try output.ensureUnusedCapacity(allocator, @max(reserve, length));
+            buffer = output.allocatedSlice();
+        }
+        // Writes below `room` need no capacity check.
+        const room = buffer.len - reserve;
+        // At most two literals per refill: a refill leaves at least 56 bits
+        // and a code takes at most 15.
         bits.refill();
-        const symbol = try decodeSymbol(bits, literals, primary_bits);
+        var symbol = try decodeSymbol(bits, literals, primary_bits);
         if (symbol < 256) {
-            if (output.items.len == limit) return error.DecodedStreamTooLarge;
-            if (output.items.len == output.capacity) try output.ensureUnusedCapacity(allocator, 1);
-            output.appendAssumeCapacity(@intCast(symbol));
-            continue;
+            if (length == limit) return error.DecodedStreamTooLarge;
+            buffer[length] = @intCast(symbol);
+            length += 1;
+            if (length > room) continue;
+            symbol = try decodeSymbol(bits, literals, primary_bits);
+            if (symbol < 256) {
+                if (length == limit) return error.DecodedStreamTooLarge;
+                buffer[length] = @intCast(symbol);
+                length += 1;
+                continue;
+            }
         }
         if (symbol == 256) return;
         const code = symbol - 257;
         if (code >= 29) return error.InvalidFlateStream;
-        const length = length_base[code] + bits.take(length_extra[code]);
+        // At least 26 bits remain: a length code's extra bits take 5.
+        const count = length_base[code] + bits.take(length_extra[code]);
         bits.refill();
         const distance_code = try decodeSymbol(bits, distances, distance_primary_bits);
         if (distance_code >= 30) return error.InvalidFlateStream;
         const distance = distance_base[distance_code] + bits.take(distance_extra[distance_code]);
         if (bits.exhausted()) return error.InvalidFlateStream;
-        const start = output.items.len;
-        if (distance > start) return error.InvalidFlateStream;
-        if (length > limit - start) return error.DecodedStreamTooLarge;
-        // Eight spare bytes: matches are copied in whole words.
-        try output.ensureUnusedCapacity(allocator, length + 8);
-        const buffer = output.allocatedSlice();
-        output.items.len = start + length;
+        const begin = length;
+        if (distance > begin) return error.InvalidFlateStream;
+        if (count > limit - begin) return error.DecodedStreamTooLarge;
+        length = begin + count;
         if (distance >= 8) {
             // Each word is read from bytes already written.
             var at: usize = 0;
-            while (at < length) : (at += 8) {
-                const word = std.mem.readInt(u64, buffer[start - distance + at ..][0..8], .little);
-                std.mem.writeInt(u64, buffer[start + at ..][0..8], word, .little);
+            while (at < count) : (at += 8) {
+                const word = std.mem.readInt(u64, buffer[begin - distance + at ..][0..8], .little);
+                std.mem.writeInt(u64, buffer[begin + at ..][0..8], word, .little);
             }
         } else if (distance == 1) {
-            @memset(buffer[start..][0..length], buffer[start - 1]);
+            @memset(buffer[begin..][0..count], buffer[begin - 1]);
         } else {
-            for (start..start + length) |at| buffer[at] = buffer[at - distance];
+            for (begin..begin + count) |at| buffer[at] = buffer[at - distance];
         }
     }
 }

@@ -17,9 +17,13 @@ pub fn write(writer: *std.Io.Writer, value: f64) std.Io.Writer.Error!void {
         writer.end += format(writer.buffer[writer.end..][0..max_length], value);
         return;
     }
-    var buffer: [max_length]u8 = undefined;
-    return writer.writeAll(buffer[0..format(&buffer, value)]);
+    const buffer = &fallback_buffer;
+    return writer.writeAll(buffer[0..format(buffer, value)]);
 }
+
+/// `write`'s buffer when the writer has no room (`writeAll` copies out of it
+/// before any other number is formatted on this thread).
+threadlocal var fallback_buffer: [max_length]u8 = undefined;
 
 /// Writes `value` as `{d}` would into `buffer`; returns the length.
 pub fn format(buffer: *[max_length]u8, value: f64) usize {

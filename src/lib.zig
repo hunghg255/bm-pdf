@@ -301,6 +301,18 @@ pub const NativeDocument = struct {
         return self._document.copyPagesVersioned(&donor._document, indices, token, allocator);
     }
 
+    /// `copyPages` returning `[id, number, generation]` per copied page.
+    pub fn copyPagesWithReferences(self: *NativeDocument, allocator: std.mem.Allocator, donor: *NativeDocument, indices: []const u32, version: f64) ![]u32 {
+        const ids = try self.copyPages(allocator, donor, indices, version);
+        defer allocator.free(ids);
+        const values = try allocator.alloc(u32, ids.len * 3);
+        for (ids, 0..) |id, index| {
+            const reference = try self._document.pageReference(id);
+            values[index * 3 ..][0..3].* = .{ id, reference.id, reference.generation };
+        }
+        return values;
+    }
+
     pub fn getPageIds(self: *NativeDocument, allocator: std.mem.Allocator) ![]u32 {
         const ids = try allocator.alloc(u32, self._document.pages.items.len);
         for (self._document.pages.items, ids) |page, *id| id.* = page.id;
@@ -678,6 +690,16 @@ pub const NativeDocument = struct {
         return self._document.formFields(allocator);
     }
 
+    /// `formFields` as JSON text, which JS parses far faster than it takes
+    /// to build the same objects one property at a time through Node-API.
+    /// Null when a string is not valid UTF-8 or a number is not finite;
+    /// callers then use `formFields`, whose conversion handles both.
+    pub fn formFieldsJson(self: *NativeDocument, allocator: std.mem.Allocator) !?[]const u8 {
+        const fields = try self._document.formFields(allocator);
+        var output: std.Io.Writer.Allocating = .init(allocator);
+        return if (try pdf.forms.writeFieldsJson(&output.writer, fields)) output.written() else null;
+    }
+
     pub fn formHasXFA(self: *NativeDocument) !bool {
         return self._document.formHasXFA();
     }
@@ -779,3 +801,4 @@ pub const NativeDocument = struct {
 comptime {
     napi.module(@This());
 }
+
