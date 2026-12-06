@@ -13,43 +13,43 @@ Every scenario runs repeatedly in one process, so caches that a real application
 
 ## Node.js
 
-Two runs of `node bench/compare.cjs 15`, back to back on the same build, to show the noise: the first ran while the machine was busy (every engine slower, and the shortest scenarios hit hardest), the second while it was quiet.
+Four runs of `node bench/compare.cjs 15` back to back on the same build (the latest commit on this branch). In three of them every scenario was above 30x; the lowest speedups were 30.6x (normal.pdf), 30.8x (flatten), 33.7x (copyPages) and 34.1x (text). In the fourth, while the machine was busy, three short scenarios dropped below 30x: shapes 29.3x, fancy_fields 29.4x and flatten 24.9x. The third and fourth runs are shown in full.
 
-Run 1:
-
-| Scenario | pdf-lib | bm-pdf native | bm-pdf wasm | native speedup | wasm speedup | size pdf-lib / bm-pdf |
-|---|---|---|---|---|---|---|
-| create: 100 pages of text | 52.8 ms | 1.9 ms | 5.3 ms | 27.3x | 9.9x | 41 KB / 335 KB |
-| create: 50 pages x 300 shapes | 369 ms | 12.4 ms | 25.3 ms | 29.7x | 14.6x | 460 KB / 2317 KB |
-| images: JPG + PNG(alpha) on 20 pages | 122 ms | 0.6 ms | 3.4 ms | 188.4x | 35.8x | 585 KB / 623 KB |
-| custom font: TTF subset, 20 pages | 219 ms | 2.7 ms | 8.0 ms | 80.3x | 27.2x | 15 KB / 113 KB |
-| load + save: normal.pdf (78 KB) | 6.0 ms | 0.2 ms | 2.0 ms | 26.1x | 3.0x | 66 KB / 76 KB |
-| load + edit + save: bixby_guide.pdf (24 MB) | 1311 ms | 29.9 ms | 45.5 ms | 43.8x | 28.8x | 21913 KB / 22485 KB |
-| load + save: with_large_page_count.pdf (8.5 MB) | 673 ms | 18.0 ms | 26.5 ms | 37.3x | 25.4x | 7259 KB / 8557 KB |
-| copyPages: us_constitution x 3 into a new doc | 35.5 ms | 1.1 ms | 3.1 ms | 33.2x | 11.5x | 1082 KB / 1128 KB |
-| forms: fill every text field (fancy_fields) | 26.8 ms | 1.2 ms | 2.8 ms | 22.5x | 9.5x | 89 KB / 122 KB |
-| forms: load + save 726-field combed form | 64.9 ms | 1.0 ms | 2.0 ms | 67.7x | 32.2x | 207 KB / 568 KB |
-| forms: flatten (form_to_flatten) | 10.3 ms | 0.4 ms | 0.7 ms | 25.9x | 13.9x | 31 KB / 37 KB |
-| module load | 49.4 ms | 10.9 ms | 36.2 ms |  |  |  |
-| peak RSS | 527 MB | 567 MB | 695 MB |  |  |  |
-
-Run 2:
+Run 3 (quiet):
 
 | Scenario | pdf-lib | bm-pdf native | bm-pdf wasm | native speedup | wasm speedup | size pdf-lib / bm-pdf |
 |---|---|---|---|---|---|---|
-| create: 100 pages of text | 73.4 ms | 1.3 ms | 7.7 ms | 54.8x | 9.5x | 41 KB / 335 KB |
-| create: 50 pages x 300 shapes | 295 ms | 7.0 ms | 14.0 ms | 42.1x | 21.1x | 460 KB / 2317 KB |
-| images: JPG + PNG(alpha) on 20 pages | 96.8 ms | 0.3 ms | 2.5 ms | 281.4x | 38.9x | 585 KB / 623 KB |
-| custom font: TTF subset, 20 pages | 184 ms | 1.8 ms | 7.2 ms | 104.2x | 25.4x | 15 KB / 113 KB |
-| load + save: normal.pdf (78 KB) | 4.9 ms | 0.1 ms | 2.0 ms | 47.6x | 2.5x | 66 KB / 76 KB |
-| load + edit + save: bixby_guide.pdf (24 MB) | 1337 ms | 21.8 ms | 48.3 ms | 61.2x | 27.7x | 21913 KB / 22485 KB |
-| load + save: with_large_page_count.pdf (8.5 MB) | 642 ms | 12.2 ms | 32.9 ms | 52.6x | 19.5x | 7259 KB / 8557 KB |
-| copyPages: us_constitution x 3 into a new doc | 23.5 ms | 0.7 ms | 3.9 ms | 34.3x | 6.0x | 1082 KB / 1128 KB |
-| forms: fill every text field (fancy_fields) | 30.5 ms | 0.7 ms | 4.0 ms | 46.6x | 7.6x | 89 KB / 122 KB |
-| forms: load + save 726-field combed form | 68.7 ms | 1.0 ms | 3.4 ms | 67.0x | 20.0x | 207 KB / 568 KB |
-| forms: flatten (form_to_flatten) | 10.1 ms | 0.3 ms | 0.6 ms | 31.5x | 17.5x | 31 KB / 37 KB |
-| module load | 71.3 ms | 10.3 ms | 33.9 ms |  |  |  |
-| peak RSS | 528 MB | 575 MB | 669 MB |  |  |  |
+| create: 100 pages of text | 79.8 ms | 1.6 ms | 5.4 ms | 51.4x | 14.8x | 41 KB / 335 KB |
+| create: 50 pages x 300 shapes | 326 ms | 8.1 ms | 20.2 ms | 40.3x | 16.1x | 460 KB / 2317 KB |
+| images: JPG + PNG(alpha) on 20 pages | 138 ms | 0.5 ms | 4.6 ms | 277.9x | 29.9x | 585 KB / 623 KB |
+| custom font: TTF subset, 20 pages | 292 ms | 1.8 ms | 13.8 ms | 163.1x | 21.2x | 15 KB / 113 KB |
+| load + save: normal.pdf (78 KB) | 7.6 ms | 0.1 ms | 2.6 ms | 102.3x | 2.9x | 66 KB / 76 KB |
+| load + edit + save: bixby_guide.pdf (24 MB) | 1350 ms | 23.6 ms | 51.7 ms | 57.2x | 26.1x | 21913 KB / 22485 KB |
+| load + save: with_large_page_count.pdf (8.5 MB) | 600 ms | 11.7 ms | 28.9 ms | 51.1x | 20.7x | 7259 KB / 8557 KB |
+| copyPages: us_constitution x 3 into a new doc | 33.5 ms | 0.7 ms | 3.3 ms | 50.2x | 10.1x | 1082 KB / 1128 KB |
+| forms: fill every text field (fancy_fields) | 30.1 ms | 0.7 ms | 3.3 ms | 42.8x | 9.2x | 89 KB / 122 KB |
+| forms: load + save 726-field combed form | 66.5 ms | 0.6 ms | 2.2 ms | 103.7x | 29.7x | 207 KB / 568 KB |
+| forms: flatten (form_to_flatten) | 8.7 ms | 0.2 ms | 0.7 ms | 36.6x | 12.3x | 31 KB / 37 KB |
+| module load | 52.9 ms | 8.6 ms | 28.3 ms |  |  |  |
+| peak RSS | 541 MB | 563 MB | 687 MB |  |  |  |
+
+Run 4 (busy):
+
+| Scenario | pdf-lib | bm-pdf native | bm-pdf wasm | native speedup | wasm speedup | size pdf-lib / bm-pdf |
+|---|---|---|---|---|---|---|
+| create: 100 pages of text | 66.2 ms | 1.8 ms | 5.0 ms | 35.9x | 13.2x | 41 KB / 335 KB |
+| create: 50 pages x 300 shapes | 351 ms | 12.0 ms | 15.3 ms | 29.3x | 22.9x | 460 KB / 2317 KB |
+| images: JPG + PNG(alpha) on 20 pages | 98.9 ms | 0.6 ms | 2.4 ms | 152.8x | 40.5x | 585 KB / 623 KB |
+| custom font: TTF subset, 20 pages | 274 ms | 2.9 ms | 9.9 ms | 93.2x | 27.8x | 15 KB / 113 KB |
+| load + save: normal.pdf (78 KB) | 7.6 ms | 0.2 ms | 1.6 ms | 45.6x | 4.7x | 66 KB / 76 KB |
+| load + edit + save: bixby_guide.pdf (24 MB) | 1254 ms | 21.0 ms | 47.6 ms | 59.6x | 26.3x | 21913 KB / 22485 KB |
+| load + save: with_large_page_count.pdf (8.5 MB) | 645 ms | 11.7 ms | 26.7 ms | 55.1x | 24.2x | 7259 KB / 8557 KB |
+| copyPages: us_constitution x 3 into a new doc | 26.9 ms | 0.9 ms | 3.5 ms | 30.7x | 7.8x | 1082 KB / 1128 KB |
+| forms: fill every text field (fancy_fields) | 29.8 ms | 1.0 ms | 3.4 ms | 29.4x | 8.7x | 89 KB / 122 KB |
+| forms: load + save 726-field combed form | 64.7 ms | 0.9 ms | 2.0 ms | 75.4x | 33.1x | 207 KB / 568 KB |
+| forms: flatten (form_to_flatten) | 10.7 ms | 0.4 ms | 0.7 ms | 24.9x | 15.7x | 31 KB / 37 KB |
+| module load | 48.7 ms | 14.1 ms | 24.2 ms |  |  |  |
+| peak RSS | 536 MB | 569 MB | 684 MB |  |  |  |
 
 ## Browser
 
