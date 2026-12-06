@@ -6,6 +6,34 @@ pub const Copier = struct {
     source: *parser.Source,
     destination: *parser.Snapshot,
     references: std.AutoHashMapUnmanaged(parser.Ref, parser.Ref) = .empty,
+    /// Graphs whose objects replace the source's, latest last (a document's
+    /// import batches, when copying from the document itself).
+    overlay: []const Layer = &.{},
+    /// Where the strings being copied were parsed.
+    formats: ?*const parser.objects.StringFormats = null,
+    /// Stream data read from `source` is shared instead of copied (the
+    /// destination keeps the source alive).
+    share_source_data: bool = false,
+
+    pub const Layer = struct { graph: *const parser.Snapshot, removed: *const std.AutoHashMapUnmanaged(u32, void) };
+
+    fn resolve(self: *Copier, reference: parser.Ref) !struct { value: Object, formats: *const parser.objects.StringFormats } {
+        var index = self.overlay.len;
+        while (index > 0) {
+            index -= 1;
+            const layer = self.overlay[index];
+            if (layer.removed.contains(reference.id)) return .{ .value = .null, .formats = &self.source.string_formats };
+            if (layer.graph.entries.get(reference.id)) |entry| return .{ .value = entry.value, .formats = &layer.graph.string_formats };
+        }
+        return .{ .value = try self.source.resolve(reference, 0), .formats = &self.source.string_formats };
+    }
+
+    /// Bytes for the destination: shared while copying from a source the
+    /// destination keeps alive (the source's own objects, not the overlay's).
+    fn own(self: *Copier, bytes: []const u8) ![]const u8 {
+        const shared = self.share_source_data and (self.formats == null or self.formats.? == &self.source.string_formats);
+        return if (shared) bytes else uninitializedDupe(self.destination.allocator, bytes);
+    }
 
     pub fn copy(self: *Copier, value: Object, depth: usize) anyerror!Object {
         if (depth >= 128) return error.CopyGraphTooDeep;
@@ -15,20 +43,24 @@ pub const Copier = struct {
                 if (self.references.get(reference)) |mapped| break :blk .{ .reference = mapped };
                 const target = try self.destination.add(.null);
                 try self.references.put(allocator, reference, target.reference);
-                const resolved = try self.source.resolve(reference, 0);
-                const copied = try self.copy(resolved, depth + 1);
+                const resolved = try self.resolve(reference);
+                const outer = self.formats;
+                self.formats = resolved.formats;
+                defer self.formats = outer;
+                const copied = try self.copy(resolved.value, depth + 1);
                 try self.destination.replace(target.reference, copied);
                 break :blk target;
             },
-            .name => |name| .{ .name = try allocator.dupe(u8, name) },
+            .name => |name| .{ .name = try self.own(name) },
             .string => |string| blk: {
-                const format = self.source.string_formats.own.get(@intFromPtr(string.ptr));
-                const data = if (format != null and string.len == 0) (try allocator.alloc(u8, 1))[0..0] else try allocator.dupe(u8, string);
-                if (format) |style| try self.destination.string_formats.own.put(allocator, @intFromPtr(data.ptr), .{ .literal = style.literal, .raw = try allocator.dupe(u8, style.raw) });
+                const format = (self.formats orelse &self.source.string_formats).own.get(@intFromPtr(string.ptr));
+                // Formats are keyed by address: an empty string needs one of its own.
+                const data = if (format != null and string.len == 0) (try allocator.alloc(u8, 1))[0..0] else try self.own(string);
+                if (format) |style| try self.destination.string_formats.own.put(allocator, @intFromPtr(data.ptr), .{ .literal = style.literal, .raw = try self.own(style.raw) });
                 break :blk .{ .string = data };
             },
             .array => |values| blk: {
-                const output = try allocator.alloc(Object, values.len);
+                const output = try uninitialized(allocator, Object, values.len);
                 for (values, output) |item, *target| target.* = try self.copy(item, depth + 1);
                 break :blk .{ .array = output };
             },
@@ -41,7 +73,7 @@ pub const Copier = struct {
             },
             .stream => |stream| .{ .stream = .{
                 .dictionary = try self.entries(stream.dictionary, depth + 1),
-                .data = try allocator.dupe(u8, stream.data),
+                .data = try self.own(stream.data),
             } },
             else => value,
         };
@@ -49,11 +81,25 @@ pub const Copier = struct {
 
     fn entries(self: *Copier, values: []const parser.objects.Entry, depth: usize) ![]parser.objects.Entry {
         const allocator = self.destination.allocator;
-        const output = try allocator.alloc(parser.objects.Entry, values.len);
+        const output = try uninitialized(allocator, parser.objects.Entry, values.len);
         for (values, output) |entry, *target| target.* = .{
-            .key = try allocator.dupe(u8, entry.key),
+            .key = try self.own(entry.key),
             .value = try self.copy(entry.value, depth),
         };
         return output;
     }
 };
+
+/// Every element is written by the caller: skips the safety fill.
+fn uninitialized(allocator: std.mem.Allocator, comptime T: type, length: usize) ![]T {
+    if (length == 0) return &.{};
+    const bytes = std.math.mul(usize, length, @sizeOf(T)) catch return error.OutOfMemory;
+    const raw = allocator.rawAlloc(bytes, .of(T), @returnAddress()) orelse return error.OutOfMemory;
+    return @as([*]T, @ptrCast(@alignCast(raw)))[0..length];
+}
+
+fn uninitializedDupe(allocator: std.mem.Allocator, bytes: []const u8) ![]u8 {
+    const copy = try uninitialized(allocator, u8, bytes.len);
+    @memcpy(copy, bytes);
+    return copy;
+}

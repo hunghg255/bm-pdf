@@ -42,6 +42,13 @@ pub const Source = struct {
     /// Offsets of every uncompressed object, ascending, then the input
     /// length: built on first use by `rawText`.
     object_offsets: ?[]const usize = null,
+    /// Documents sharing this source's bytes (pages copied from it keep
+    /// views of its stream data): the last `deinit` frees it.
+    holders: u32 = 1,
+
+    pub fn retain(self: *Source) void {
+        self.holders += 1;
+    }
 
     pub const LoadOptions = struct {
         ignore_encryption: bool = false,
@@ -113,6 +120,8 @@ pub const Source = struct {
     }
 
     pub fn deinit(self: *Source, allocator: Allocator) void {
+        self.holders -= 1;
+        if (self.holders != 0) return;
         if (self.huge_input) |buffer| buffer.deinit();
         self.arena.deinit();
         allocator.destroy(self);
@@ -130,7 +139,7 @@ pub const Source = struct {
     fn readXref(self: *Source, offset: usize) !Object {
         if (offset >= self.data.len) return error.InvalidXrefOffset;
         const allocator = self.arena.allocator();
-        var parser = Parser{ .allocator = allocator, .data = self.data, .position = offset, .string_formats = &self.string_formats , .borrow = true };
+        var parser = Parser{ .allocator = allocator, .data = self.data, .position = offset, .string_formats = &self.string_formats, .borrow = true };
         if (!parser.keyword("xref")) return self.readXrefStream(offset, false);
         while (!parser.keyword("trailer")) {
             const first = try parser.readUnsigned(u32);
@@ -196,7 +205,7 @@ pub const Source = struct {
     fn readXrefStream(self: *Source, offset: usize, override: bool) !Object {
         if (offset >= self.data.len) return error.InvalidXrefOffset;
         const allocator = self.arena.allocator();
-        var header = Parser{ .allocator = allocator, .data = self.data, .position = offset, .string_formats = &self.string_formats , .borrow = true };
+        var header = Parser{ .allocator = allocator, .data = self.data, .position = offset, .string_formats = &self.string_formats, .borrow = true };
         const reference = Ref{ .id = try header.readUnsigned(u32), .generation = try header.readUnsigned(u16) };
         const stream = try self.readObjectAt(offset, reference, 0);
         if (stream != .stream) return error.InvalidXrefStream;
@@ -302,7 +311,7 @@ pub const Source = struct {
             if (index >= container.ids.len or container.ids[index] != reference.id) return error.InvalidObjectStreamIndex;
             const start = container.first + container.offsets[index];
             const end = if (index + 1 < container.ids.len) container.first + container.offsets[index + 1] else container.data.len;
-            var parser = Parser{ .allocator = self.arena.allocator(), .data = container.data[start..end], .string_formats = &self.string_formats , .borrow = true };
+            var parser = Parser{ .allocator = self.arena.allocator(), .data = container.data[start..end], .string_formats = &self.string_formats, .borrow = true };
             const value = try parser.value(0);
             parser.skip();
             if (parser.position != parser.data.len) return error.InvalidObjectStream;
@@ -325,7 +334,7 @@ pub const Source = struct {
 
     fn readObjectAt(self: *Source, offset: usize, reference: Ref, depth: usize) anyerror!Object {
         if (offset >= self.data.len) return error.InvalidObjectOffset;
-        var parser = Parser{ .allocator = self.arena.allocator(), .data = self.data, .position = offset, .string_formats = &self.string_formats , .borrow = true };
+        var parser = Parser{ .allocator = self.arena.allocator(), .data = self.data, .position = offset, .string_formats = &self.string_formats, .borrow = true };
         const id = try parser.readUnsigned(u32);
         const generation = try parser.readUnsigned(u16);
         if (id != reference.id or generation != reference.generation or !parser.keyword("obj")) return error.InvalidObjectHeader;
@@ -363,7 +372,7 @@ pub const Source = struct {
     /// next `endstream`).
     fn readObjectLenient(self: *Source, offset: usize) !Recovered {
         const data = self.data;
-        var parser = Parser{ .allocator = self.arena.allocator(), .data = data, .position = offset, .string_formats = &self.string_formats , .borrow = true };
+        var parser = Parser{ .allocator = self.arena.allocator(), .data = data, .position = offset, .string_formats = &self.string_formats, .borrow = true };
         const reference = Ref{ .id = try parser.readUnsigned(u32), .generation = try parser.readUnsigned(u16) };
         if (!parser.keyword("obj")) return error.InvalidObjectHeader;
         var value = try parser.value(0);
@@ -440,7 +449,7 @@ pub const Source = struct {
         search = header;
         while (std.mem.indexOfPos(u8, data, search, "trailer")) |at| {
             search = at + "trailer".len;
-            var parser = Parser{ .allocator = owned, .data = data, .position = search, .string_formats = &source.string_formats , .borrow = true };
+            var parser = Parser{ .allocator = owned, .data = data, .position = search, .string_formats = &source.string_formats, .borrow = true };
             const value = parser.value(0) catch continue;
             if (value == .dictionary) try trailers.append(owned, .{ .position = at, .value = value });
         }
@@ -1296,7 +1305,6 @@ fn exerciseCompressedLoad(allocator: Allocator, bytes: []const u8) !void {
     const root = try reopened.dereference(reopened.trailer.get("Root").?);
     try std.testing.expectEqualStrings("Catalog", root.get("Type").?.name);
 }
-
 
 test "unmodified objects keep exactly their value text, whatever lies between them" {
     const allocator = std.testing.allocator;

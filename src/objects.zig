@@ -56,8 +56,8 @@ pub const Object = union(enum) {
 
     pub fn writeWithStringFormats(self: Object, writer: *std.Io.Writer, formats: ?*const StringFormats) anyerror!void {
         switch (self) {
-            .null => try writer.writeAll("null"),
-            .boolean => |value| try writer.writeAll(if (value) "true" else "false"),
+            .null => try put(writer, "null"),
+            .boolean => |value| try put(writer, if (value) "true" else "false"),
             .integer => |value| try writeInteger(writer, value),
             .real => |value| try @import("number_format.zig").write(writer, value),
             .name => |value| try writeName(writer, value),
@@ -76,7 +76,7 @@ pub const Object = union(enum) {
                 try writeInteger(writer, reference.id);
                 try writer.writeByte(' ');
                 try writeInteger(writer, reference.generation);
-                try writer.writeAll(" R");
+                try put(writer, " R");
             },
             .array => |values| {
                 try writer.writeByte('[');
@@ -97,26 +97,68 @@ pub const Object = union(enum) {
     }
 };
 
+const name_escapes = blk: {
+    @setEvalBranchQuota(20000);
+    var table: [256]bool = @splat(false);
+    for (0..256) |byte| table[byte] = byte < 33 or byte > 126 or std.mem.indexOfScalar(u8, "()<>[]{}/%#", byte) != null;
+    break :blk table;
+};
+
 fn writeName(writer: *std.Io.Writer, name: []const u8) !void {
     try writer.writeByte('/');
-    for (name) |byte| {
-        if (byte < 33 or byte > 126 or std.mem.indexOfScalar(u8, "()<>[]{}/%#", byte) != null) {
-            try writer.print("#{X:0>2}", .{byte});
-        } else try writer.writeByte(byte);
+    try writeNameBody(writer, name);
+}
+
+fn writeNameBody(writer: *std.Io.Writer, name: []const u8) !void {
+    var start: usize = 0;
+    for (name, 0..) |byte, index| if (name_escapes[byte]) {
+        try put(writer, name[start..index]);
+        try writer.print("#{X:0>2}", .{byte});
+        start = index + 1;
+    };
+    try put(writer, name[start..]);
+}
+
+/// writeAll for the short pieces objects are made of, without a call to
+/// memcpy when they fit the buffer.
+inline fn put(writer: *std.Io.Writer, bytes: []const u8) !void {
+    const length = bytes.len;
+    if (length > 16 or writer.end + length > writer.buffer.len) return writer.writeAll(bytes);
+    const target = writer.buffer[writer.end..].ptr;
+    const source = bytes.ptr;
+    // Two overlapping loads and stores cover any length in each range.
+    if (length >= 8) {
+        const head = std.mem.readInt(u64, source[0..8], .little);
+        const tail = std.mem.readInt(u64, source[length - 8 ..][0..8], .little);
+        std.mem.writeInt(u64, target[0..8], head, .little);
+        std.mem.writeInt(u64, target[length - 8 ..][0..8], tail, .little);
+    } else if (length >= 4) {
+        const head = std.mem.readInt(u32, source[0..4], .little);
+        const tail = std.mem.readInt(u32, source[length - 4 ..][0..4], .little);
+        std.mem.writeInt(u32, target[0..4], head, .little);
+        std.mem.writeInt(u32, target[length - 4 ..][0..4], tail, .little);
+    } else if (length > 0) {
+        target[0] = source[0];
+        target[length / 2] = source[length / 2];
+        target[length - 1] = source[length - 1];
     }
+    writer.end += length;
 }
 
 fn writeDictionary(writer: *std.Io.Writer, entries: []const Entry, length: ?usize, formats: ?*const StringFormats) anyerror!void {
-    try writer.writeAll("<<");
+    try put(writer, "<<");
     for (entries) |entry| {
         if (length != null and std.mem.eql(u8, entry.key, "Length")) continue;
-        try writer.writeByte(' ');
-        try writeName(writer, entry.key);
+        try put(writer, " /");
+        try writeNameBody(writer, entry.key);
         try writer.writeByte(' ');
         try entry.value.writeWithStringFormats(writer, formats);
     }
-    if (length) |value| try writer.print(" /Length {d}", .{value});
-    try writer.writeAll(" >>");
+    if (length) |value| {
+        try put(writer, " /Length ");
+        try writeInteger(writer, @intCast(value));
+    }
+    try put(writer, " >>");
 }
 
 const byte_classes = blk: {
@@ -127,17 +169,22 @@ const byte_classes = blk: {
 };
 
 fn writeInteger(writer: *std.Io.Writer, value: i64) std.Io.Writer.Error!void {
-    var digits: [20]u8 = undefined;
-    var at: usize = digits.len;
     var rest: u64 = @abs(value);
+    if (value >= 0 and rest < 10) return writer.writeByte('0' + @as(u8, @intCast(rest)));
+    var count: usize = 1;
+    var scale: u64 = rest;
+    while (scale >= 10) : (scale /= 10) count += 1;
+    const sign = @intFromBool(value < 0);
+    const target = try writer.writableSliceGreedy(count + sign);
+    if (sign == 1) target[0] = '-';
+    var at = count + sign;
     while (true) {
         at -= 1;
-        digits[at] = '0' + @as(u8, @intCast(rest % 10));
+        target[at] = '0' + @as(u8, @intCast(rest % 10));
         rest /= 10;
         if (rest == 0) break;
     }
-    if (value < 0) try writer.writeByte('-');
-    try writer.writeAll(digits[at..]);
+    writer.advance(count + sign);
 }
 
 pub inline fn whitespace(byte: u8) bool {

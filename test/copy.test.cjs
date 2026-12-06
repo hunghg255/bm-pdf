@@ -3,6 +3,8 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const upstream = require('pdf-lib');
+const fs = require('node:fs');
+const path = require('node:path');
 const { PDFDocument, StandardFonts } = require('..');
 
 test('copyPages creates detached editable pages and supports selected order and repeated indices', async () => {
@@ -189,4 +191,39 @@ test('repeated copyPages from one source see every change made to the source in 
   target.addPage(copied);
   const text = Buffer.from(await target.save()).toString('latin1');
   assert.match(text, /\(later\) Tj|<[0-9A-F]+> Tj/);
+});
+
+test('copies from a loaded, unmodified source read edits the JS side made to the objects pages reach', async () => {
+  const { PDFName, PDFString, PDFNumber, degrees } = require('..');
+  const bytes = fs.readFileSync(path.join(__dirname, '..', 'reference', 'pdf-lib', 'assets', 'pdfs', 'with_annots.pdf'));
+  const copyFirst = async source => {
+    const target = await PDFDocument.create();
+    const [page] = await target.copyPages(source, [0]);
+    target.addPage(page);
+    return (await upstream.PDFDocument.load(await target.save())).getPage(0);
+  };
+  const annotation = page => page.node.Annots().lookup(0);
+
+  // An edited annotation: only the annotation object changes, the page does not.
+  const edited = await PDFDocument.load(bytes);
+  annotation(edited.getPage(0)).set(PDFName.of('Contents'), PDFString.of('edited in JS'));
+  const copiedAnnotation = annotation(await copyFirst(edited));
+  assert.equal(copiedAnnotation.lookup(upstream.PDFName.of('Contents')).decodeText(), 'edited in JS');
+
+  // Page geometry changed natively, and a page dictionary changed in JS.
+  const resized = await PDFDocument.load(bytes);
+  resized.getPage(0).setSize(300, 400);
+  resized.getPage(0).setRotation(degrees(90));
+  const page = await copyFirst(resized);
+  assert.deepEqual([page.getWidth(), page.getHeight(), page.getRotation().angle], [300, 400, 90]);
+  const marked = await PDFDocument.load(bytes);
+  marked.getPage(0).node.set(PDFName.of('Marker'), PDFNumber.of(3));
+  assert.equal((await copyFirst(marked)).node.get(upstream.PDFName.of('Marker')).toString(), '3');
+
+  // Unmodified (but with updated metadata), the copy equals one from a document saved first.
+  const plain = await PDFDocument.load(bytes);
+  const resaved = await PDFDocument.load(await (await PDFDocument.load(bytes)).save());
+  const [a, b] = [await copyFirst(plain), await copyFirst(resaved)];
+  assert.equal(annotation(a).lookup(upstream.PDFName.of('Contents'))?.decodeText?.(), annotation(b).lookup(upstream.PDFName.of('Contents'))?.decodeText?.());
+  assert.equal(a.node.lookup(upstream.PDFName.of('Annots')).size(), b.node.lookup(upstream.PDFName.of('Annots')).size());
 });

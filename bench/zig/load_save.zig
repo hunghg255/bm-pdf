@@ -105,8 +105,8 @@ fn copy(allocator: std.mem.Allocator, io: std.Io, path: []const u8) !void {
             for (ids) |id| try document.insertExistingPage(@intCast(document.pages.items.len), id);
         }
         const t2 = std.Io.Clock.awake.now(io);
-        const output = try document.save(allocator);
-        defer allocator.free(output);
+        const output = try document.save(pdf.huge_pages.allocator);
+        defer pdf.huge_pages.allocator.free(output);
         const t3 = std.Io.Clock.awake.now(io);
         std.debug.print("load {d:.2} ms  copy {d:.2} ms  save {d:.2} ms  out {d}\n", .{ ms(t0, t1), ms(t1, t2), ms(t2, t3), output.len });
     }

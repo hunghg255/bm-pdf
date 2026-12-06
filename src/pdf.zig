@@ -2,7 +2,12 @@ const std = @import("std");
 const Allocator = std.mem.Allocator;
 const Writer = std.Io.Writer;
 pub const parser = @import("parser.zig");
+pub const huge_pages = @import("huge_pages.zig");
 const Copier = @import("copier.zig").Copier;
+
+fn sameAllocator(a: Allocator, b: Allocator) bool {
+    return a.ptr == b.ptr and a.vtable == b.vtable;
+}
 const graphics = @import("graphics.zig");
 const svg = @import("svg.zig");
 const annotations = @import("annotations.zig");
@@ -214,6 +219,8 @@ pub const Document = struct {
     embedded: std.ArrayList(embedded_pages.Embedded) = .empty,
     snapshot_cache: ?*SnapshotCache = null,
     copy_source: ?*CopySource = null,
+    /// Sources of other documents whose stream data copied pages share.
+    shared_sources: std.ArrayList(*parser.Source) = .empty,
     graph_view: ?*GraphView = null,
     // While a graph view is built, objects synthesized for it (page tree,
     // content streams, unreserved fonts) are numbered from here, away from
@@ -254,6 +261,8 @@ pub const Document = struct {
         self.dropCopySource();
         self.dropGraphView();
         if (self.source) |source| source.deinit(self.allocator);
+        for (self.shared_sources.items) |source| source.deinit(self.allocator);
+        self.shared_sources.deinit(self.allocator);
     }
 
     fn dropSnapshotCache(self: *Document) void {
@@ -271,6 +280,98 @@ pub const Document = struct {
             self.allocator.destroy(cache);
             self.copy_source = null;
         }
+    }
+
+    /// Whether the document is exactly as loaded, so pages can be copied
+    /// from its parsed source directly instead of from a saved and parsed
+    /// copy: nothing imported, embedded, drawn or reordered, and each page's
+    /// size, rotation and boxes still those of its dictionary.
+    fn pristineForCopy(self: *const Document) bool {
+        const source = self.source orelse return false;
+        if (source.trailer.get("Encrypt") != null) return false;
+        if (!(self.importsLeavePageTree(source) catch false)) return false;
+        if (self.images.items.len != 0 or self.custom.items.len != 0 or self.aliases.items.len != 0 or self.embedded.items.len != 0) return false;
+        if (self.annotation_transforms.items.len != 0 or self.graph_view != null) return false;
+        for (self.standard_references) |reference| if (reference != null) return false;
+        if (self.pages.items.len != self.registry.items.len) return false;
+        for (self.pages.items, self.registry.items) |page, registered| {
+            if (page != registered) return false;
+            if (page.original == null or page.reference == null or page.form_annots != null or page.form_xobjects != null) return false;
+            if (page.contents.items.len != 0 or page.states.items.len != 0 or page.boundaries.items.len != 0 or page.transforms.items.len != 0) return false;
+            if (page.image_ids.items.len != 0 or page.embedded_ids.items.len != 0 or page.selected_fonts.items.len != 0) return false;
+            if (!(pageMatchesDictionary(source, page) catch false)) return false;
+        }
+        return true;
+    }
+
+    /// Whether no import batch (objects the JS side changed, such as the
+    /// document information) replaces or removes a page tree node or the
+    /// catalog's page tree, so copied pages read the batches only for the
+    /// objects they reach. A few batches only: many go the general way.
+    fn importsLeavePageTree(self: *const Document, source: *parser.Source) !bool {
+        var budget: usize = 256;
+        const root = source.trailer.get("Root");
+        for (self.imports.items) |batch| {
+            if (batch.graph.entries.count() + batch.removed.count() > budget) return false;
+            budget -= batch.graph.entries.count() + batch.removed.count();
+            var removed = batch.removed.keyIterator();
+            while (removed.next()) |id| if (try sourcePageNode(source, id.*) or (root != null and root.? == .reference and root.?.reference.id == id.*)) return false;
+            var entries = batch.graph.entries.iterator();
+            while (entries.next()) |entry| {
+                const id = entry.key_ptr.*;
+                if (isPageNode(entry.value_ptr.value) or try sourcePageNode(source, id)) return false;
+                if (root != null and root.? == .reference and root.?.reference.id == id) {
+                    const catalog = try source.dereference(root.?);
+                    const before = catalog.get("Pages") orelse return false;
+                    const after = entry.value_ptr.value.get("Pages") orelse return false;
+                    if (before != .reference or after != .reference or before.reference.id != after.reference.id) return false;
+                }
+            }
+        }
+        return true;
+    }
+
+    fn isPageNode(value: parser.Object) bool {
+        const kind = value.get("Type") orelse return false;
+        return kind == .name and (std.mem.eql(u8, kind.name, "Page") or std.mem.eql(u8, kind.name, "Pages"));
+    }
+
+    fn sourcePageNode(source: *parser.Source, id: u32) !bool {
+        const entry = source.entries.get(id) orelse return false;
+        if (!entry.active) return false;
+        return isPageNode(try source.resolve(.{ .id = id, .generation = entry.generation }, 0));
+    }
+
+    /// Whether size, origin, rotation and boxes are what loading the page's
+    /// dictionary gives.
+    fn pageMatchesDictionary(source: *parser.Source, page: *const Page) !bool {
+        const node = page.original.?;
+        const media = try source.dereference(node.get("MediaBox") orelse return false);
+        if (media != .array or media.array.len != 4) return false;
+        var coordinates: [4]f64 = undefined;
+        for (media.array, &coordinates) |coordinate, *value| value.* = try (try source.dereference(coordinate)).number();
+        if (page.size.width != coordinates[2] - coordinates[0] or page.size.height != coordinates[3] - coordinates[1]) return false;
+        if (page.origin[0] != coordinates[0] or page.origin[1] != coordinates[1]) return false;
+        var rotation: i32 = 0;
+        if (node.get("Rotate")) |raw| rotation = @intFromFloat(try (try source.dereference(raw)).number());
+        if (page.rotation != rotation) return false;
+        for (box_keys, page.boxes) |key, box| {
+            const raw = node.get(key) orelse {
+                if (box != null) return false;
+                continue;
+            };
+            const rectangle = try source.dereference(raw);
+            if (rectangle == .null) {
+                if (box != null) return false;
+                continue;
+            }
+            const expected = box orelse return false;
+            if (rectangle != .array or rectangle.array.len != 4) return false;
+            var values: [4]f64 = undefined;
+            for (rectangle.array, &values) |coordinate, *value| value.* = try (try source.dereference(coordinate)).number();
+            if (expected.x != values[0] or expected.y != values[1] or expected.width != values[2] - values[0] or expected.height != values[3] - values[1]) return false;
+        }
+        return true;
     }
 
     /// The document saved and parsed again, memoized under `token` (the
@@ -596,7 +697,7 @@ pub const Document = struct {
         var local: ?Document = null;
         defer if (local) |*document| document.deinit();
         // The cache lives on the donor, which is otherwise only read here.
-        const parsed: *Document = if (token != 0) try @constCast(donor).copySource(token) else blk: {
+        const parsed: *Document = if (donor.pristineForCopy()) @constCast(donor) else if (token != 0) try @constCast(donor).copySource(token) else blk: {
             const bytes = try donor.save(temporary.allocator());
             local = try Document.load(temporary.allocator(), bytes);
             break :blk &local.?;
@@ -608,6 +709,20 @@ pub const Document = struct {
         }
         const owned = batch.arena.allocator();
         var copier = Copier{ .source = parsed.source.?, .destination = &batch.graph };
+        if (parsed == donor) {
+            const layers = try temporary.allocator().alloc(Copier.Layer, donor.imports.items.len);
+            for (donor.imports.items, layers) |import, *layer| layer.* = .{ .graph = &import.graph, .removed = &import.removed };
+            copier.overlay = layers;
+            // The donor's bytes outlive it while this document holds them.
+            const source = donor.source.?;
+            if (donor != self and sameAllocator(donor.allocator, self.allocator)) {
+                if (std.mem.indexOfScalar(*parser.Source, self.shared_sources.items, source) == null) {
+                    try self.shared_sources.append(self.allocator, source);
+                    source.retain();
+                }
+                copier.share_source_data = true;
+            }
+        }
         const targets = try owned.alloc(parser.Object, indices.len);
         for (indices, targets) |index, *target| {
             target.* = try batch.graph.add(.null);
@@ -1916,9 +2031,9 @@ pub const Document = struct {
             const control_y = vertical * factor;
             try validNumbers(&.{ control_x, control_y });
             try e.print("{} 0 m\n{} {} {} {} 0 {} c\n{} {} {} {} {} 0 c\n{} {} {} {} 0 {} c\n{} {} {} {} {} 0 c\nh\n", .{
-                -horizontal, -horizontal, -control_y, -control_x, -vertical,  -vertical,
-                control_x,   -vertical,   horizontal, -control_y, horizontal, horizontal,
-                control_y,   control_x,   vertical,   vertical,   -control_x, vertical,
+                -horizontal, -horizontal, -control_y,  -control_x, -vertical,  -vertical,
+                control_x,   -vertical,   horizontal,  -control_y, horizontal, horizontal,
+                control_y,   control_x,   vertical,    vertical,   -control_x, vertical,
                 -horizontal, control_y,   -horizontal,
             });
         } else {
@@ -2493,6 +2608,48 @@ test "imported graph remains valid after donor destruction" {
     const bytes = try target.save(std.testing.allocator);
     defer std.testing.allocator.free(bytes);
     try std.testing.expect(std.mem.indexOf(u8, bytes, "436F706965642074657874") != null);
+}
+
+test "pages copied from an unmodified loaded document keep its stream data after it is freed" {
+    var original = Document.init(std.testing.allocator);
+    defer original.deinit();
+    const page = try original.insertPage(0, 200, 300);
+    try original.drawText(page, "Shared stream", .{});
+    const bytes = try original.save(std.testing.allocator);
+    defer std.testing.allocator.free(bytes);
+
+    var target = Document.init(std.testing.allocator);
+    defer target.deinit();
+    {
+        var donor = try Document.load(std.testing.allocator, bytes);
+        defer donor.deinit();
+        try std.testing.expect(donor.pristineForCopy());
+        for (0..2) |_| {
+            const ids = try target.copyPages(&donor, &.{0}, std.testing.allocator);
+            defer std.testing.allocator.free(ids);
+            try target.insertExistingPage(@intCast(target.pages.items.len), ids[0]);
+        }
+        try std.testing.expectEqual(@as(usize, 1), target.shared_sources.items.len);
+    }
+    const saved = try target.save(std.testing.allocator);
+    defer std.testing.allocator.free(saved);
+    var reopened = try Document.load(std.testing.allocator, saved);
+    defer reopened.deinit();
+    try std.testing.expectEqual(@as(usize, 2), reopened.pages.items.len);
+    var expected = try Document.load(std.testing.allocator, bytes);
+    defer expected.deinit();
+    const firstStream = struct {
+        fn get(source: *parser.Source, page_object: parser.Object) !parser.Object {
+            const contents = try source.dereference(page_object.get("Contents").?);
+            return if (contents == .array) source.dereference(contents.array[contents.array.len - 1]) else contents;
+        }
+    }.get;
+    const want = try firstStream(expected.source.?, expected.pages.items[0].original.?);
+    for (reopened.pages.items) |copied| {
+        const contents = try firstStream(reopened.source.?, copied.original.?);
+        try std.testing.expect(contents == .stream and want == .stream);
+        try std.testing.expectEqualSlices(u8, want.stream.data, contents.stream.data);
+    }
 }
 
 test "drawing with graphics resources is transactional under allocation failure" {
