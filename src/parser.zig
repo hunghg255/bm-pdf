@@ -634,7 +634,7 @@ pub const Source = struct {
             const value_end = parser.position;
             parser.skip();
             if (parser.position != parser.data.len) return error.InvalidObjectStream;
-            if (self.record_templates) try self.keepTemplate(reference.id, parser.data[value_start..value_end], value_start, false, &parser, &spans);
+            if (self.record_templates) try self.keepTemplate(reference.id, parser.data[value_start..value_end], value_start, false, &parser, &spans, null, 0);
             entry.value = value;
             return value;
         }
@@ -695,7 +695,15 @@ pub const Source = struct {
             value = .{ .stream = .{ .dictionary = dictionary, .data = bytes } };
         }
         if (!parser.keyword("endobj")) return error.MissingEndObject;
-        if (self.record_templates and direct_length) try self.keepTemplate(reference.id, self.data[value_start..value_end], value_start, value == .stream, &parser, &spans);
+        if (self.record_templates) {
+            const text = self.data[value_start..value_end];
+            if (direct_length) {
+                try self.keepTemplate(reference.id, text, value_start, value == .stream, &parser, &spans, null, 0);
+            } else if (lengthReferenceSpan(spans.items, value.stream.dictionary)) |span| {
+                // Written with the data's length in place of the reference.
+                try self.keepTemplate(reference.id, text, value_start, true, &parser, &spans, span, value.stream.data.len);
+            }
+        }
         return value;
     }
 
@@ -967,15 +975,30 @@ pub const Source = struct {
     /// stream) as object `id`'s template, unless its parse makes the text
     /// unusable as it is: a repeated dictionary key, or an indirect stream
     /// /Length.
-    fn keepTemplate(self: *Source, id: u32, text: []const u8, text_start: usize, stream: bool, parser: *const Parser, spans: *std.ArrayList(objects.ReferenceSpan)) !void {
+    fn keepTemplate(self: *Source, id: u32, text: []const u8, text_start: usize, stream: bool, parser: *const Parser, spans: *std.ArrayList(objects.ReferenceSpan), length_span: ?[2]usize, length: usize) !void {
         if (parser.repeated_key) return;
         for (spans.items) |*span| {
             span.start -= text_start;
             span.end -= text_start;
         }
+        const relative: ?[2]usize = if (length_span) |span| .{ span[0] - text_start, span[1] - text_start } else null;
         const result = try self.arena.allocator().create(Template);
-        result.* = .{ .raw = .{ .text = text, .stream = stream }, .references = spans.items };
+        result.* = .{ .raw = .{ .text = text, .stream = stream, .length_span = relative, .length = length }, .references = spans.items };
         try self.templates.put(self.arena.allocator(), id, result);
+    }
+
+    /// Where a stream dictionary's indirect /Length is written: the one
+    /// reference span naming its object (null when that object is named
+    /// more than once, so the span could be another key's).
+    fn lengthReferenceSpan(spans: []const objects.ReferenceSpan, dictionary: []const objects.Entry) ?[2]usize {
+        const length = (Object{ .dictionary = @constCast(dictionary) }).get("Length") orelse return null;
+        if (length != .reference) return null;
+        var found: ?[2]usize = null;
+        for (spans) |span| if (span.reference.id == length.reference.id and span.reference.generation == length.reference.generation) {
+            if (found != null) return null;
+            found = .{ span.start, span.end };
+        };
+        return found;
     }
 
     /// The end of a non-stream object's value (starting at `start`, the
@@ -1273,11 +1296,13 @@ pub const Snapshot = struct {
             var at: usize = 0;
             for (self.template.references, self.references) |span, reference| {
                 try writePiece(writer, raw, at, span.start);
-                try objects.writeInteger(writer, reference.id);
-                try writer.writeByte(' ');
-                try objects.writeInteger(writer, reference.generation);
-                try writer.writeAll(" R");
                 at = span.end;
+                // An indirect stream /Length: the data's length instead.
+                if (raw.length_span) |length| if (length[0] == span.start and length[1] == span.end) {
+                    try objects.writeInteger(writer, @intCast(raw.length));
+                    continue;
+                };
+                try objects.writeReference(writer, reference);
             }
             try writePiece(writer, raw, at, text.len);
         }

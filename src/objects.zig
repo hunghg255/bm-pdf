@@ -85,12 +85,7 @@ pub const Object = union(enum) {
                 for (value) |byte| try writer.writeAll(&.{ "0123456789ABCDEF"[byte >> 4], "0123456789ABCDEF"[byte & 15] });
                 try writer.writeByte('>');
             },
-            .reference => |reference| {
-                try writeInteger(writer, reference.id);
-                try writer.writeByte(' ');
-                try writeInteger(writer, reference.generation);
-                try put(writer, " R");
-            },
+            .reference => |reference| try writeReference(writer, reference),
             .array => |values| {
                 try writer.writeByte('[');
                 for (values) |value| {
@@ -109,6 +104,15 @@ pub const Object = union(enum) {
         }
     }
 };
+
+/// `id generation R`.
+pub fn writeReference(writer: *std.Io.Writer, reference: Ref) !void {
+    try writeInteger(writer, reference.id);
+    if (reference.generation == 0) return put(writer, " 0 R");
+    try writer.writeByte(' ');
+    try writeInteger(writer, reference.generation);
+    try put(writer, " R");
+}
 
 const name_escapes = blk: {
     @setEvalBranchQuota(20000);
