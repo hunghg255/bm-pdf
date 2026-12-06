@@ -856,7 +856,10 @@ pub const Source = struct {
         const start = parser.position;
         if (try self.plainValueEnd(entry.offset, start)) |end| return .{ .text = data[start..end], .stream = false };
         var length_text: ?[]const u8 = null;
-        parser.skipValue(0, &length_text) catch return null;
+        if (objects.scanStreamDictionary(data, start)) |scanned| {
+            parser.position = scanned.end;
+            length_text = scanned.length;
+        } else parser.skipValue(0, &length_text) catch return null;
         const value_end = parser.position;
         if (!parser.keyword("stream")) return .{ .text = data[start..value_end], .stream = false };
         const length_bytes = length_text orelse return null;
@@ -1066,21 +1069,23 @@ fn radixSort(allocator: Allocator, items: []usize) !void {
     defer allocator.free(scratch);
     var source = items;
     var target = scratch;
-    // usize's shift type (u6 on 64-bit targets, u5 on wasm32).
+    // usize's shift type (u6 on 64-bit targets, u5 on wasm32). Eleven-bit
+    // digits: files under 4 MiB take two passes.
     const Shift = std.math.Log2Int(usize);
+    const digit_bits = 11;
     var shift: Shift = 0;
     while (true) {
-        var counts: [257]usize = @splat(0);
-        for (source) |item| counts[((item >> shift) & 0xff) + 1] += 1;
+        var counts: [(1 << digit_bits) + 1]u32 = @splat(0);
+        for (source) |item| counts[((item >> shift) & ((1 << digit_bits) - 1)) + 1] += 1;
         for (1..counts.len) |index| counts[index] += counts[index - 1];
         for (source) |item| {
-            const slot = &counts[(item >> shift) & 0xff];
+            const slot = &counts[(item >> shift) & ((1 << digit_bits) - 1)];
             target[slot.*] = item;
             slot.* += 1;
         }
         std.mem.swap([]usize, &source, &target);
-        if (shift >= @bitSizeOf(usize) - 8 or max >> (shift + 8) == 0) break;
-        shift += 8;
+        if (@as(usize, shift) + digit_bits >= @bitSizeOf(usize) or max >> @intCast(@as(usize, shift) + digit_bits) == 0) break;
+        shift += digit_bits;
     }
     if (source.ptr != items.ptr) @memcpy(items, source);
 }
@@ -1088,6 +1093,9 @@ fn radixSort(allocator: Allocator, items: []usize) !void {
 test "radixSort orders offsets" {
     var values: [500]usize = undefined;
     for (&values, 0..) |*value, index| value.* = (index * 2654435761) % 10_000_019;
+    try radixSort(std.testing.allocator, &values);
+    for (values[1..], values[0 .. values.len - 1]) |later, earlier| try std.testing.expect(earlier <= later);
+    for (&values, 0..) |*value, index| value.* = std.math.maxInt(usize) - index *% 2654435761;
     try radixSort(std.testing.allocator, &values);
     for (values[1..], values[0 .. values.len - 1]) |later, earlier| try std.testing.expect(earlier <= later);
 }
@@ -1282,6 +1290,17 @@ pub const Snapshot = struct {
             current = entry.value;
         }
         return current;
+    }
+
+    /// `dereference(value) == .stream`, without parsing an unmodified source
+    /// stream's dictionary when its text already reads as a valid stream.
+    pub fn isStream(self: *const Snapshot, value: Object) !bool {
+        if (value == .reference and !self.entries.contains(value.reference.id)) {
+            if (self.baseEntry(value.reference.id)) |entry| if (entry.generation == value.reference.generation and entry.compressed == null and entry.value == null) {
+                if (try self.base.?.rawText(value.reference.id)) |raw| if (raw.stream) return true;
+            };
+        }
+        return (try self.dereference(value)) == .stream;
     }
 
     /// `replace`, recording that the value is an unchanged copy of a

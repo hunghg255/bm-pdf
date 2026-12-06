@@ -757,6 +757,15 @@ pub const NativeDocument = struct {
         return if (try pdf.forms.writeFieldsJson(&output.writer, fields)) output.written() else null;
     }
 
+    /// True when a listed field has a widget without a usable normal
+    /// appearance (`needsAppearance` in formFieldsJson), without building
+    /// the listing's JSON.
+    pub fn formNeedsAppearance(self: *NativeDocument, allocator: std.mem.Allocator) !bool {
+        const fields = try self._document.formFields(allocator);
+        for (fields) |field| if (field.needs_appearance) return true;
+        return false;
+    }
+
     pub fn formHasXFA(self: *NativeDocument) !bool {
         return self._document.formHasXFA();
     }

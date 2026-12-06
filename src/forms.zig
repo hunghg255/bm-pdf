@@ -444,11 +444,14 @@ fn terminalInfo(snapshot: *parser.Snapshot, raw: Object, field: Object, allocato
         if (try onValue(snapshot, widget_list[0])) |on| info.checked = value == .name and std.mem.eql(u8, on, value.name);
     }
     if (kind != .Signature) for (widget_list) |widget| {
-        const appearance = try normalAppearance(snapshot, widget);
         if (kind == .CheckBox or kind == .RadioGroup) {
+            const appearance = try normalAppearance(snapshot, widget);
             const state = try resolveKey(snapshot, try snapshot.dereference(widget), "AS");
             if (appearance != .dictionary or (state == .name and appearance.get(state.name) == null)) info.needs_appearance = true;
-        } else if (appearance != .stream) info.needs_appearance = true;
+        } else {
+            const appearances = try resolveKey(snapshot, try snapshot.dereference(widget), "AP");
+            if (!try snapshot.isStream(appearances.get("N") orelse .null)) info.needs_appearance = true;
+        }
     };
     if (kind == .RadioGroup) {
         const exports = try radioExports(snapshot, field);

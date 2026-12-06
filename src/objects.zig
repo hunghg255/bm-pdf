@@ -167,6 +167,15 @@ const composite_specials = blk: {
     break :blk table;
 };
 
+/// Each byte's hex digit value; 255 for anything else.
+const hex_values = blk: {
+    var table: [256]u8 = @splat(255);
+    for ("0123456789", 0..) |byte, value| table[byte] = value;
+    for ("abcdef", 10..) |byte, value| table[byte] = value;
+    for ("ABCDEF", 10..) |byte, value| table[byte] = value;
+    break :blk table;
+};
+
 const byte_classes = blk: {
     var table: [256]u8 = @splat(0);
     for ([_]u8{ 0, 9, 10, 12, 13, 32 }) |byte| table[byte] = 3;
@@ -441,9 +450,12 @@ pub const Parser = struct {
             },
             else => {},
         }
-        if (self.keyword("null")) return .null;
-        if (self.keyword("true")) return .{ .boolean = true };
-        if (self.keyword("false")) return .{ .boolean = false };
+        switch (self.data[self.position]) {
+            'n' => if (self.keyword("null")) return .null,
+            't' => if (self.keyword("true")) return .{ .boolean = true },
+            'f' => if (self.keyword("false")) return .{ .boolean = false },
+            else => {},
+        }
         const number_start = self.position;
         const numeric = try self.token();
         if (fastNumber(numeric)) |number| switch (number) {
@@ -451,11 +463,7 @@ pub const Parser = struct {
             .integer => |integer| {
                 const after_number = self.position;
                 if (integer >= 0 and integer <= std.math.maxInt(u32)) {
-                    const generation = self.readUnsigned(u16) catch {
-                        self.position = after_number;
-                        return .{ .integer = integer };
-                    };
-                    if (self.keyword("R")) return self.noteReference(number_start, .{ .id = @intCast(integer), .generation = generation });
+                    if (self.referenceTail()) |generation| return self.noteReference(number_start, .{ .id = @intCast(integer), .generation = generation });
                 }
                 self.position = after_number;
                 return .{ .integer = integer };
@@ -479,14 +487,45 @@ pub const Parser = struct {
         };
         const after_number = self.position;
         if (integer >= 0 and integer <= std.math.maxInt(u32)) {
-            const generation = self.readUnsigned(u16) catch {
-                self.position = after_number;
-                return .{ .integer = integer };
-            };
-            if (self.keyword("R")) return self.noteReference(number_start, .{ .id = @intCast(integer), .generation = generation });
+            if (self.referenceTail()) |generation| return self.noteReference(number_start, .{ .id = @intCast(integer), .generation = generation });
         }
         self.position = after_number;
         return .{ .integer = integer };
+    }
+
+    /// After an object number: the generation of a following `G R`, with
+    /// the position after the `R`; null (position unspecified) otherwise.
+    /// Plain digits and whitespace are read directly; anything else (a
+    /// comment, a sign) takes readUnsigned and keyword, the general readers.
+    fn referenceTail(self: *Parser) ?u16 {
+        const data = self.data;
+        var at = self.position;
+        while (at < data.len and whitespace(data[at])) at += 1;
+        if (at < data.len and data[at] >= '0' and data[at] <= '9') {
+            const digits_start = at;
+            var generation: u32 = 0;
+            while (at < data.len and data[at] >= '0' and data[at] <= '9' and at - digits_start < 6) : (at += 1) generation = generation * 10 + (data[at] - '0');
+            if (at < data.len and !delimiter(data[at])) {
+                // More digits than fit (or a longer token): the general path.
+                if (data[at] >= '0' and data[at] <= '9') return self.referenceTailSlow();
+                return null;
+            }
+            if (generation > std.math.maxInt(u16)) return null;
+            while (at < data.len and whitespace(data[at])) at += 1;
+            if (at < data.len and data[at] == '%') return self.referenceTailSlow();
+            if (at < data.len and data[at] == 'R' and (at + 1 == data.len or delimiter(data[at + 1]))) {
+                self.position = at + 1;
+                return @intCast(generation);
+            }
+            return null;
+        }
+        if (at < data.len and (data[at] == '%' or data[at] == '+')) return self.referenceTailSlow();
+        return null;
+    }
+
+    fn referenceTailSlow(self: *Parser) ?u16 {
+        const generation = self.readUnsigned(u16) catch return null;
+        return if (self.keyword("R")) generation else null;
     }
 
     /// Advances past one value without allocating. For a top-level
@@ -712,6 +751,25 @@ pub const Parser = struct {
 
     fn hexString(self: *Parser) ![]const u8 {
         self.position += 1;
+        // Common case: pairs of hex digits up to `>`, decoded into a buffer
+        // of the exact size.
+        if (std.mem.indexOfScalarPos(u8, self.data, self.position, '>')) |end| {
+            const digits = self.data[self.position..end];
+            if (digits.len % 2 == 0) plain: {
+                const bytes = try self.allocator.alloc(u8, digits.len / 2);
+                for (bytes, 0..) |*byte, index| {
+                    const high = hex_values[digits[index * 2]];
+                    const low = hex_values[digits[index * 2 + 1]];
+                    if (high | low > 15) {
+                        self.allocator.free(bytes);
+                        break :plain;
+                    }
+                    byte.* = high << 4 | low;
+                }
+                self.position = end + 1;
+                return bytes;
+            }
+        }
         var result: std.ArrayList(u8) = .empty;
         errdefer result.deinit(self.allocator);
         var high: ?u8 = null;
@@ -734,6 +792,21 @@ pub const Parser = struct {
 
     fn literalString(self: *Parser) ![]const u8 {
         self.position += 1;
+        // Common case: no escape, nested parenthesis or carriage return
+        // before the closing parenthesis, so the bytes are copied as they are.
+        plain: {
+            const start = self.position;
+            var at = start;
+            while (at < self.data.len) : (at += 1) switch (self.data[at]) {
+                ')' => {
+                    const bytes = try self.allocator.dupe(u8, self.data[start..at]);
+                    self.position = at + 1;
+                    return bytes;
+                },
+                '(', '\\', 13 => break :plain,
+                else => {},
+            };
+        }
         var result: std.ArrayList(u8) = .empty;
         errdefer result.deinit(self.allocator);
         var nesting: usize = 1;
@@ -801,6 +874,39 @@ test "PDF tokens preserve escapes, references and numeric lookahead" {
     try std.testing.expectEqualDeep(Ref{ .id = 12, .generation = 3 }, values[7].reference);
     try std.testing.expect(values[8].boolean);
     try std.testing.expect(values[9] == .null);
+}
+
+test "reference lookahead matches the general readers" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const Case = struct { text: []const u8, items: usize, reference: ?Ref };
+    const cases = [_]Case{
+        .{ .text = "[5 0 R]", .items = 1, .reference = .{ .id = 5, .generation = 0 } },
+        .{ .text = "[5 0R]", .items = 0, .reference = null },
+        .{ .text = "[5\n0\rR/X]", .items = 2, .reference = .{ .id = 5, .generation = 0 } },
+        .{ .text = "[5 %c\n 0 %d\n R]", .items = 1, .reference = .{ .id = 5, .generation = 0 } },
+        .{ .text = "[5 +2 R]", .items = 1, .reference = .{ .id = 5, .generation = 2 } },
+        .{ .text = "[5 65535 R]", .items = 1, .reference = .{ .id = 5, .generation = 65535 } },
+        .{ .text = "[5 65536 R]", .items = 0, .reference = null },
+        .{ .text = "[5 0000007 R]", .items = 1, .reference = .{ .id = 5, .generation = 7 } },
+        .{ .text = "[5 0.5 R]", .items = 0, .reference = null },
+        .{ .text = "[5 0 Rx]", .items = 0, .reference = null },
+        .{ .text = "[1 2 3]", .items = 3, .reference = null },
+        .{ .text = "[5 0 /R]", .items = 3, .reference = null },
+        .{ .text = "[5 1234567 R]", .items = 0, .reference = null },
+        .{ .text = "[5 0 R", .items = 0, .reference = null },
+    };
+    for (cases) |case| {
+        const text = try std.mem.replaceOwned(u8, arena.allocator(), case.text, "\\n", "\n");
+        const unescaped = try std.mem.replaceOwned(u8, arena.allocator(), text, "\\r", "\r");
+        var parser = Parser{ .allocator = arena.allocator(), .data = unescaped };
+        const object = parser.value(0) catch {
+            try std.testing.expectEqual(@as(usize, 0), case.items);
+            continue;
+        };
+        try std.testing.expectEqual(case.items, object.array.len);
+        if (case.reference) |reference| try std.testing.expectEqualDeep(reference, object.array[0].reference) else try std.testing.expect(object.array[0] != .reference);
+    }
 }
 
 test "invalid and excessively nested tokens fail with bounded recursion" {
@@ -876,6 +982,110 @@ test "literal and hex string lexemes retain types and release failed allocations
 
 /// The next `\\`, `(` or `)` at or after `start` (data.len if none), 16 bytes
 /// at a time: literal strings are mostly plain text.
+const dictionary_stops = blk: {
+    var table: [256]bool = @splat(false);
+    for ("<>[]/(%") |byte| table[byte] = true;
+    break :blk table;
+};
+
+pub const ScannedDictionary = struct { end: usize, length: ?[]const u8 };
+
+/// The end of the dictionary at `start` (its text begins with `<<`) and the
+/// text of its top-level /Length value, in one pass that stops only at
+/// `<>[]/(%`. Null for anything it does not handle (a literal string, a
+/// comment, a repeated top-level /Length, a /Length value other than an
+/// integer or reference, unbalanced or very deep brackets): callers then
+/// use `Parser.skipValue`.
+pub fn scanStreamDictionary(data: []const u8, start: usize) ?ScannedDictionary {
+    if (data.len - start < 2 or data[start] != '<' or data[start + 1] != '<') return null;
+    var at = start + 2;
+    // One bit per open bracket, set for arrays; the outer dictionary is bit 0.
+    var arrays: u64 = 0;
+    var depth: u6 = 1;
+    var length: ?[]const u8 = null;
+    while (true) {
+        while (at < data.len and !dictionary_stops[data[at]]) at += 1;
+        if (at >= data.len) return null;
+        switch (data[at]) {
+            '<' => {
+                if (at + 1 < data.len and data[at + 1] == '<') {
+                    if (depth == 63) return null;
+                    arrays &= ~(@as(u64, 1) << depth);
+                    depth += 1;
+                    at += 2;
+                } else {
+                    const end = std.mem.indexOfScalarPos(u8, data, at, '>') orelse return null;
+                    at = end + 1;
+                }
+            },
+            '>' => {
+                if (at + 1 >= data.len or data[at + 1] != '>') return null;
+                if (arrays & (@as(u64, 1) << (depth - 1)) != 0) return null;
+                depth -= 1;
+                at += 2;
+                if (depth == 0) return .{ .end = at, .length = length };
+            },
+            '[' => {
+                if (depth == 63) return null;
+                arrays |= @as(u64, 1) << depth;
+                depth += 1;
+                at += 1;
+            },
+            ']' => {
+                if (depth == 1 or arrays & (@as(u64, 1) << (depth - 1)) == 0) return null;
+                depth -= 1;
+                at += 1;
+            },
+            '/' => {
+                const name_start = at + 1;
+                at += 1;
+                while (at < data.len and !delimiter(data[at])) at += 1;
+                if (depth != 1 or !std.mem.eql(u8, data[name_start..at], "Length")) continue;
+                if (length != null) return null;
+                while (at < data.len and whitespace(data[at])) at += 1;
+                const value_start = at;
+                const first_end = digitsEnd(data, at) orelse return null;
+                at = first_end;
+                // `N G R`
+                var probe = first_end;
+                while (probe < data.len and whitespace(data[probe])) probe += 1;
+                if (probe > first_end) if (digitsEnd(data, probe)) |second_end| {
+                    var r = second_end;
+                    while (r < data.len and whitespace(data[r])) r += 1;
+                    if (r > second_end and r < data.len and data[r] == 'R' and (r + 1 == data.len or delimiter(data[r + 1]))) at = r + 1;
+                };
+                length = data[value_start..at];
+            },
+            else => return null,
+        }
+    }
+}
+
+/// The end of the unsigned integer at `at` (digits followed by a
+/// delimiter), or null.
+fn digitsEnd(data: []const u8, at: usize) ?usize {
+    var end = at;
+    while (end < data.len and data[end] >= '0' and data[end] <= '9') end += 1;
+    if (end == at or (end < data.len and !delimiter(data[end]))) return null;
+    return end;
+}
+
+test "scanStreamDictionary finds the end and the top-level /Length" {
+    const text = "<</Filter/FlateDecode/DecodeParms<</Length 9>>/BBox[0 0 10 10]/Length 12 0 R/R <ab>>>stream";
+    const found = scanStreamDictionary(text, 0).?;
+    try std.testing.expectEqualStrings("12 0 R", found.length.?);
+    try std.testing.expectEqualStrings("stream", text[found.end..]);
+    const direct = scanStreamDictionary("<< /Length 42 /N 3 >>", 0).?;
+    try std.testing.expectEqualStrings("42", direct.length.?);
+    try std.testing.expect(scanStreamDictionary("<</Length 4/Length 5>>", 0) == null);
+    try std.testing.expect(scanStreamDictionary("<</T (x)/Length 4>>", 0) == null);
+    try std.testing.expect(scanStreamDictionary("<</A [1 2>>", 0) == null);
+    try std.testing.expect(scanStreamDictionary("<</Length /X>>", 0) == null);
+    try std.testing.expect(scanStreamDictionary("<</A 1", 0) == null);
+    const none = scanStreamDictionary("<</A[<</Length 3>>]>>", 0).?;
+    try std.testing.expect(none.length == null);
+}
+
 fn nextStringSpecial(data: []const u8, start: usize) usize {
     const Vector = @Vector(16, u8);
     var at = start;

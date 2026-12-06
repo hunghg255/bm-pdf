@@ -406,6 +406,9 @@ class PDFForm {
   getDefaultFont() { return this._defaultFont ??= this.doc.embedStandardFont('Helvetica'); }
   updateFieldAppearances(font) {
     if (font !== undefined) this.doc._validateFormFont(font);
+    // Nothing marked dirty and no widget lacking an appearance: nothing to
+    // generate, so skip building the field listing.
+    if (this._dirty.size === 0 && (this._cache === undefined || this._cache.version !== versionOf(this.doc._native)) && !this.doc._native.formNeedsAppearance()) return;
     const snapshot = this._infos();
     const field = info => new classes[info.kind](this, info);
     let defaultFont;
