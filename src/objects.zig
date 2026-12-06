@@ -174,24 +174,51 @@ const byte_classes = blk: {
     break :blk table;
 };
 
-fn writeInteger(writer: *std.Io.Writer, value: i64) std.Io.Writer.Error!void {
-    var rest: u64 = @abs(value);
-    if (value >= 0 and rest < 10) return writer.writeByte('0' + @as(u8, @intCast(rest)));
-    var count: usize = 1;
-    var scale: u64 = rest;
-    while (scale >= 10) : (scale /= 10) count += 1;
-    const sign = @intFromBool(value < 0);
-    const target = try writer.writableSliceGreedy(count + sign);
-    if (sign == 1) target[0] = '-';
-    var at = count + sign;
-    while (true) {
-        at -= 1;
-        target[at] = '0' + @as(u8, @intCast(rest % 10));
-        rest /= 10;
-        if (rest == 0) break;
+pub fn writeInteger(writer: *std.Io.Writer, value: i64) std.Io.Writer.Error!void {
+    // Room for 19 digits and a sign: written straight into the buffer.
+    if (writer.buffer.len - writer.end < 20) {
+        var spare: [20]u8 = undefined;
+        var fixed = std.Io.Writer.fixed(&spare);
+        writeInteger(&fixed, value) catch unreachable;
+        return writer.writeAll(fixed.buffered());
     }
-    writer.advance(count + sign);
+    const target = writer.buffer[writer.end..][0..20];
+    var rest: u64 = @abs(value);
+    var count: usize = 1;
+    if (rest >= 10) {
+        count = 2;
+        if (rest >= 100) {
+            count = 3;
+            if (rest >= 1000) {
+                count = 4;
+                var scale: u64 = rest / 10000;
+                while (scale != 0) : (scale /= 10) count += 1;
+            }
+        }
+    }
+    const sign: usize = @intFromBool(value < 0);
+    target[0] = '-';
+    var at = count + sign;
+    while (rest >= 100) {
+        at -= 2;
+        target[at..][0..2].* = digit_pairs[@intCast((rest % 100) * 2)..][0..2].*;
+        rest /= 100;
+    }
+    if (rest >= 10) {
+        target[at - 2 ..][0..2].* = digit_pairs[@intCast(rest * 2)..][0..2].*;
+    } else target[at - 1] = '0' + @as(u8, @intCast(rest));
+    writer.end += count + sign;
 }
+
+const digit_pairs: *const [200]u8 = block: {
+    var table: [200]u8 = undefined;
+    for (0..100) |pair| {
+        table[pair * 2] = '0' + pair / 10;
+        table[pair * 2 + 1] = '0' + pair % 10;
+    }
+    const result = table;
+    break :block &result;
+};
 
 pub inline fn whitespace(byte: u8) bool {
     return byte_classes[byte] == 3;
@@ -724,4 +751,20 @@ fn nextStringSpecial(data: []const u8, start: usize) usize {
         else => {},
     };
     return data.len;
+}
+
+test "integers are written in full whatever room the writer has" {
+    const values = [_]i64{ 0, 7, -7, 10, 99, 100, -100, 999, 1000, 12345, -987654, 1234567890123, std.math.maxInt(i64), std.math.minInt(i64) + 1 };
+    for (values) |value| {
+        var expected: [32]u8 = undefined;
+        const text = try std.fmt.bufPrint(&expected, "{d}", .{value});
+        var roomy: [64]u8 = undefined;
+        var wide = std.Io.Writer.fixed(&roomy);
+        try writeInteger(&wide, value);
+        try std.testing.expectEqualStrings(text, wide.buffered());
+        var tight_buffer: [32]u8 = undefined;
+        var tight = std.Io.Writer.fixed(tight_buffer[0..text.len]);
+        try writeInteger(&tight, value);
+        try std.testing.expectEqualStrings(text, tight.buffered());
+    }
 }

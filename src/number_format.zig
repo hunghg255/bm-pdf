@@ -11,6 +11,12 @@ const limit: f64 = 9007199254740992; // 2^53
 pub const max_length = std.fmt.float.bufferSize(.decimal, f64);
 
 pub fn write(writer: *std.Io.Writer, value: f64) std.Io.Writer.Error!void {
+    // Formatted straight into the writer's buffer when it has room (a
+    // `max_length` stack buffer costs a fill per call in safe builds).
+    if (writer.buffer.len - writer.end >= max_length) {
+        writer.end += format(writer.buffer[writer.end..][0..max_length], value);
+        return;
+    }
     var buffer: [max_length]u8 = undefined;
     return writer.writeAll(buffer[0..format(&buffer, value)]);
 }

@@ -31,8 +31,7 @@ pub const Copier = struct {
     /// Bytes for the destination: shared while copying from a source the
     /// destination keeps alive (the source's own objects, not the overlay's).
     fn own(self: *Copier, bytes: []const u8) ![]const u8 {
-        const shared = self.share_source_data and (self.formats == null or self.formats.? == &self.source.string_formats);
-        return if (shared) bytes else uninitializedDupe(self.destination.allocator, bytes);
+        return if (self.sharesSource()) bytes else uninitializedDupe(self.destination.allocator, bytes);
     }
 
     pub fn copy(self: *Copier, value: Object, depth: usize) anyerror!Object {
@@ -60,11 +59,13 @@ pub const Copier = struct {
                 break :blk .{ .string = data };
             },
             .array => |values| blk: {
+                if (self.sharesSource() and plain(values, depth)) break :blk value;
                 const output = try uninitialized(allocator, Object, values.len);
                 for (values, output) |item, *target| target.* = try self.copy(item, depth + 1);
                 break :blk .{ .array = output };
             },
-            .dictionary => blk: {
+            .dictionary => |values| blk: {
+                if (self.sharesSource() and plainEntries(values, depth)) break :blk value;
                 var dictionary = value;
                 if (value.get("Type")) |kind| {
                     if (kind == .name and std.mem.eql(u8, kind.name, "Page")) dictionary = try parser.omit(allocator, dictionary, &.{"Parent"});
@@ -72,11 +73,16 @@ pub const Copier = struct {
                 break :blk .{ .dictionary = try self.entries(dictionary.dictionary, depth + 1) };
             },
             .stream => |stream| .{ .stream = .{
-                .dictionary = try self.entries(stream.dictionary, depth + 1),
+                .dictionary = if (self.sharesSource() and plainEntries(stream.dictionary, depth)) stream.dictionary else try self.entries(stream.dictionary, depth + 1),
                 .data = try self.own(stream.data),
             } },
             else => value,
         };
+    }
+
+    /// Whether values read from `source` can be used as they are.
+    fn sharesSource(self: *const Copier) bool {
+        return self.share_source_data and (self.formats == null or self.formats.? == &self.source.string_formats);
     }
 
     fn entries(self: *Copier, values: []const parser.objects.Entry, depth: usize) ![]parser.objects.Entry {
@@ -89,6 +95,33 @@ pub const Copier = struct {
         return output;
     }
 };
+
+/// Arrays of numbers, names, booleans and nulls (nested arrays and
+/// dictionaries of them too) read the
+/// same in the destination: with the source kept alive they are shared, not
+/// copied. (References must be renumbered, and strings carry their written
+/// form in a per-document table, so either needs a copy.)
+fn plain(values: []const Object, depth: usize) bool {
+    if (depth >= 128) return false;
+    for (values) |item| if (!plainValue(item, depth)) return false;
+    return true;
+}
+
+/// Dictionaries likewise (a page's is never plain: it names its parent).
+fn plainEntries(values: []const parser.objects.Entry, depth: usize) bool {
+    if (depth >= 128) return false;
+    for (values) |entry| if (!plainValue(entry.value, depth)) return false;
+    return true;
+}
+
+fn plainValue(value: Object, depth: usize) bool {
+    return switch (value) {
+        .integer, .real, .name, .boolean, .null => true,
+        .array => |inner| plain(inner, depth + 1),
+        .dictionary => |inner| plainEntries(inner, depth + 1),
+        else => false,
+    };
+}
 
 /// Every element is written by the caller: skips the safety fill.
 fn uninitialized(allocator: std.mem.Allocator, comptime T: type, length: usize) ![]T {

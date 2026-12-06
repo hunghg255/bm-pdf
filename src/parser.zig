@@ -35,6 +35,35 @@ pub fn IdMap(comptime V: type) type {
     return std.HashMapUnmanaged(u32, V, IdContext, std.hash_map.default_max_load_percentage);
 }
 
+/// `id generation obj` and a newline (std's formatted print costs several
+/// times more per object).
+fn writeObjectHeader(writer: *std.Io.Writer, id: u32, generation: u16) !void {
+    try objects.writeInteger(writer, id);
+    try writer.writeByte(' ');
+    try objects.writeInteger(writer, generation);
+    try writer.writeAll(" obj\n");
+}
+
+/// A one-entry classic cross-reference subsection:
+/// `id 1\n` then `oooooooooo ggggg n \n`.
+fn writeXrefEntry(writer: *std.Io.Writer, id: u32, offset: usize, generation: u16) !void {
+    try objects.writeInteger(writer, id);
+    var line: [23]u8 = " 1\n0000000000 00000 n \n".*;
+    var rest = offset;
+    var at: usize = 13;
+    while (rest != 0 and at > 3) : (rest /= 10) {
+        at -= 1;
+        line[at] = '0' + @as(u8, @intCast(rest % 10));
+    }
+    var number: u32 = generation;
+    at = 19;
+    while (number != 0) : (number /= 10) {
+        at -= 1;
+        line[at] = '0' + @as(u8, @intCast(number % 10));
+    }
+    try writer.writeAll(&line);
+}
+
 test "object number maps stay fast for sparse numbers" {
     var map: IdMap(u32) = .empty;
     defer map.deinit(std.testing.allocator);
@@ -583,7 +612,7 @@ pub const Source = struct {
         pub fn write(self: Raw, writer: *std.Io.Writer) !void {
             const span = self.length_span orelse return writer.writeAll(self.text);
             try writer.writeAll(self.text[0..span[0]]);
-            try writer.print("{d}", .{self.length});
+            try objects.writeInteger(writer, @intCast(self.length));
             try writer.writeAll(self.text[span[1]..]);
         }
     };
@@ -1013,7 +1042,7 @@ pub const Snapshot = struct {
                 continue;
             };
             generation.* = item.generation;
-            try writer.print("{d} {d} obj\n", .{ id, item.generation });
+            try writeObjectHeader(writer, id, item.generation);
             try self.writeBody(writer, item.body);
             try writer.writeAll("\nendobj\n");
         }
@@ -1022,7 +1051,7 @@ pub const Snapshot = struct {
         for (ids, offsets, generations) |id, offset, generation| {
             if (offset == std.math.maxInt(usize)) continue;
             if (offset > 9999999999) return error.PdfTooLarge;
-            try writer.print("{d} 1\n{d:0>10} {d:0>5} n \n", .{ id, offset, generation });
+            try writeXrefEntry(writer, id, offset, generation);
         }
         var trailer = try put(self.allocator, self.trailer, "Size", .{ .integer = @as(i64, self.max_id) + 1 });
         trailer = try omit(self.allocator, trailer, &.{ "Prev", "XRefStm" });
@@ -1147,14 +1176,14 @@ pub const Snapshot = struct {
                 // Unusual container text (e.g. a wrong /Length): re-serialize it.
                 const value = try base.resolve(.{ .id = id, .generation = entry.generation }, 0);
                 try rows.append(temporary, .{ .id = id, .kind = 1, .second = output.written().len, .third = entry.generation });
-                try writer.print("{d} {d} obj\n", .{ id, entry.generation });
+                try writeObjectHeader(writer, id, entry.generation);
                 try value.writeWithStringFormats(writer, &self.string_formats);
                 try writer.writeAll("\nendobj\n");
                 break :blk null;
             };
             if (raw) |text| {
                 try rows.append(temporary, .{ .id = id, .kind = 1, .second = output.written().len, .third = entry.generation });
-                try writer.print("{d} {d} obj\n", .{ id, entry.generation });
+                try writeObjectHeader(writer, id, entry.generation);
                 try text.write(writer);
                 try writer.writeAll("\nendobj\n");
             }
@@ -1162,7 +1191,7 @@ pub const Snapshot = struct {
         for (uncompressed.items) |id| {
             const entry = items.get(id).?;
             try rows.append(temporary, .{ .id = id, .kind = 1, .second = output.written().len, .third = entry.generation });
-            try writer.print("{d} {d} obj\n", .{ id, entry.generation });
+            try writeObjectHeader(writer, id, entry.generation);
             try self.writeBody(writer, entry.body);
             try writer.writeAll("\nendobj\n");
         }
@@ -1170,7 +1199,10 @@ pub const Snapshot = struct {
             var offsets: std.Io.Writer.Allocating = .init(temporary);
             var bodies: std.Io.Writer.Allocating = .init(temporary);
             for (chunk.items) |id| {
-                try offsets.writer.print("{d} {d} ", .{ id, bodies.written().len });
+                try objects.writeInteger(&offsets.writer, id);
+                try offsets.writer.writeByte(' ');
+                try objects.writeInteger(&offsets.writer, @intCast(bodies.written().len));
+                try offsets.writer.writeByte(' ');
                 try self.writeBody(&bodies.writer, items.get(id).?.body);
                 try bodies.writer.writeByte('\n');
             }
@@ -1277,6 +1309,62 @@ pub fn put(allocator: Allocator, dictionary: Object, key: []const u8, value: Obj
         };
     } else entries[length - 1] = .{ .key = key, .value = value };
     return .{ .dictionary = entries };
+}
+
+/// Several `put`s on one dictionary without a copy per key: the entries are
+/// copied once, then each `set` replaces matching keys in place (later
+/// duplicates too) or appends, as `put` does.
+pub const DictionaryBuilder = struct {
+    entries: std.ArrayList(objects.Entry),
+
+    pub fn init(allocator: Allocator, dictionary: Object, extra: usize) !DictionaryBuilder {
+        if (dictionary != .dictionary) return error.ExpectedDictionary;
+        var entries = try std.ArrayList(objects.Entry).initCapacity(allocator, dictionary.dictionary.len + extra);
+        entries.appendSliceAssumeCapacity(dictionary.dictionary);
+        return .{ .entries = entries };
+    }
+
+    pub fn set(self: *DictionaryBuilder, allocator: Allocator, key: []const u8, value: Object) !void {
+        var found = false;
+        for (self.entries.items) |*entry| if (entry.key.len == key.len and std.mem.eql(u8, entry.key, key)) {
+            entry.value = value;
+            found = true;
+        };
+        if (!found) try self.entries.append(allocator, .{ .key = key, .value = value });
+    }
+
+    pub fn get(self: *const DictionaryBuilder, key: []const u8) ?Object {
+        for (self.entries.items) |entry| if (std.mem.eql(u8, entry.key, key)) return entry.value;
+        return null;
+    }
+
+    pub fn object(self: *const DictionaryBuilder) Object {
+        return .{ .dictionary = self.entries.items };
+    }
+};
+
+test "a dictionary builder sets keys as successive puts would" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const allocator = arena.allocator();
+    const original = Object{ .dictionary = try allocator.dupe(objects.Entry, &.{
+        .{ .key = "A", .value = .{ .integer = 1 } },
+        .{ .key = "B", .value = .{ .integer = 2 } },
+        .{ .key = "A", .value = .{ .integer = 3 } },
+    }) };
+    var expected = original;
+    var builder = try DictionaryBuilder.init(allocator, original, 1);
+    for ([_]struct { []const u8, i64 }{ .{ "A", 9 }, .{ "C", 4 }, .{ "B", 5 }, .{ "C", 6 }, .{ "D", 7 } }) |step| {
+        expected = try put(allocator, expected, step[0], .{ .integer = step[1] });
+        try builder.set(allocator, step[0], .{ .integer = step[1] });
+    }
+    try std.testing.expectEqual(expected.dictionary.len, builder.object().dictionary.len);
+    for (expected.dictionary, builder.object().dictionary) |left, right| {
+        try std.testing.expectEqualStrings(left.key, right.key);
+        try std.testing.expectEqual(left.value.integer, right.value.integer);
+    }
+    try std.testing.expectEqual(@as(i64, 5), builder.get("B").?.integer);
+    try std.testing.expectError(error.ExpectedDictionary, DictionaryBuilder.init(allocator, .null, 0));
 }
 
 pub fn omit(allocator: Allocator, dictionary: Object, keys: []const []const u8) !Object {

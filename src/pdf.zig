@@ -2268,66 +2268,70 @@ pub const Document = struct {
         var kids: std.ArrayList(parser.Object) = .empty;
         var emitted: std.AutoHashMapUnmanaged(u32, parser.Object) = .empty;
         for (self.registry.items, page_fonts) |page, names| {
-            var dictionary = page.original orelse empty;
-            if (page.form_annots) |annots| dictionary = try parser.put(temporary, dictionary, "Annots", annots);
-            if (annotation_overrides.get(page.id)) |value| dictionary = try parser.put(temporary, dictionary, "Annots", value);
-            dictionary = try parser.put(temporary, dictionary, "Type", .{ .name = "Page" });
-            dictionary = try parser.put(temporary, dictionary, "Parent", page_tree);
+            var page_entries = try parser.DictionaryBuilder.init(temporary, page.original orelse empty, 12);
+            if (page.form_annots) |annots| try page_entries.set(temporary, "Annots", annots);
+            if (annotation_overrides.get(page.id)) |value| try page_entries.set(temporary, "Annots", value);
+            try page_entries.set(temporary, "Type", .{ .name = "Page" });
+            try page_entries.set(temporary, "Parent", page_tree);
             const coordinates = [_]parser.Object{
                 .{ .real = page.origin[0] },                   .{ .real = page.origin[1] },
                 .{ .real = page.origin[0] + page.size.width }, .{ .real = page.origin[1] + page.size.height },
             };
-            dictionary = try parser.put(temporary, dictionary, "MediaBox", .{ .array = try temporary.dupe(parser.Object, &coordinates) });
+            try page_entries.set(temporary, "MediaBox", .{ .array = try temporary.dupe(parser.Object, &coordinates) });
             for (box_keys, page.boxes) |key, optional| {
                 if (optional) |box| {
                     const values = [_]parser.Object{ .{ .real = box.x }, .{ .real = box.y }, .{ .real = box.x + box.width }, .{ .real = box.y + box.height } };
-                    dictionary = try parser.put(temporary, dictionary, key, .{ .array = try temporary.dupe(parser.Object, &values) });
+                    try page_entries.set(temporary, key, .{ .array = try temporary.dupe(parser.Object, &values) });
                 }
             }
-            dictionary = try parser.put(temporary, dictionary, "Rotate", .{ .integer = page.rotation });
-            var resources = if (dictionary.get("Resources")) |raw| try snapshot.dereference(raw) else empty;
-            if (resources == .null) resources = empty;
-            if (page.form_xobjects) |xobjects| resources = try parser.put(temporary, resources, "XObject", xobjects);
-            var font_dictionary = if (resources.get("Font")) |raw| try snapshot.dereference(raw) else empty;
-            if (font_dictionary == .null) font_dictionary = empty;
+            try page_entries.set(temporary, "Rotate", .{ .integer = page.rotation });
+            var resources_value = if (page_entries.get("Resources")) |raw| try snapshot.dereference(raw) else empty;
+            if (resources_value == .null) resources_value = empty;
+            var resources = try parser.DictionaryBuilder.init(temporary, resources_value, 4);
+            if (page.form_xobjects) |xobjects| try resources.set(temporary, "XObject", xobjects);
+            var font_value = if (resources.get("Font")) |raw| try snapshot.dereference(raw) else empty;
+            if (font_value == .null) font_value = empty;
+            var font_dictionary = try parser.DictionaryBuilder.init(temporary, font_value, 0);
             for (font_references, 0..) |reference, index| {
                 if (reference == .null or !names.has(index)) continue;
                 const name = try std.fmt.allocPrint(temporary, "{s}{d}", .{ page.font_prefix, index });
-                font_dictionary = try parser.put(temporary, font_dictionary, name, reference);
+                try font_dictionary.set(temporary, name, reference);
             }
             for (alias_references, 0..) |reference, index| {
                 if (!names.has(alias_start + index)) continue;
                 const name = try std.fmt.allocPrint(temporary, "{s}{d}", .{ page.font_prefix, alias_start + index });
-                font_dictionary = try parser.put(temporary, font_dictionary, name, reference);
+                try font_dictionary.set(temporary, name, reference);
             }
-            resources = try parser.put(temporary, resources, "Font", font_dictionary);
+            try resources.set(temporary, "Font", font_dictionary.object());
             if (page.image_ids.items.len > 0 or page.embedded_ids.items.len > 0) {
-                var xobjects = if (resources.get("XObject")) |raw| try snapshot.dereference(raw) else empty;
-                if (xobjects == .null) xobjects = empty;
+                var xobject_value = if (resources.get("XObject")) |raw| try snapshot.dereference(raw) else empty;
+                if (xobject_value == .null) xobject_value = empty;
+                var xobjects = try parser.DictionaryBuilder.init(temporary, xobject_value, page.image_ids.items.len + page.embedded_ids.items.len);
                 for (page.image_ids.items, 0..) |id, index| {
                     const name = try std.fmt.allocPrint(temporary, "{s}{d}", .{ page.image_prefix, index });
-                    xobjects = try parser.put(temporary, xobjects, name, image_references[id]);
+                    try xobjects.set(temporary, name, image_references[id]);
                 }
                 for (page.embedded_ids.items, 0..) |id, index| {
                     const name = try std.fmt.allocPrint(temporary, "{s}P{d}", .{ page.image_prefix, index });
-                    xobjects = try parser.put(temporary, xobjects, name, form_references[id]);
+                    try xobjects.set(temporary, name, form_references[id]);
                 }
-                resources = try parser.put(temporary, resources, "XObject", xobjects);
+                try resources.set(temporary, "XObject", xobjects.object());
             }
             if (page.states.items.len > 0) {
-                var states = if (resources.get("ExtGState")) |raw| try snapshot.dereference(raw) else empty;
-                if (states == .null) states = empty;
+                var state_value = if (resources.get("ExtGState")) |raw| try snapshot.dereference(raw) else empty;
+                if (state_value == .null) state_value = empty;
+                var states = try parser.DictionaryBuilder.init(temporary, state_value, page.states.items.len);
                 for (page.states.items, 0..) |state, index| {
                     var dictionary_state = try parser.put(temporary, empty, "Type", .{ .name = "ExtGState" });
                     if (state.fill) |opacity| dictionary_state = try parser.put(temporary, dictionary_state, "ca", .{ .real = opacity });
                     if (state.stroke) |opacity| dictionary_state = try parser.put(temporary, dictionary_state, "CA", .{ .real = opacity });
                     if (state.blend) |blend| dictionary_state = try parser.put(temporary, dictionary_state, "BM", .{ .name = @tagName(blend) });
                     const name = try std.fmt.allocPrint(temporary, "{s}{d}", .{ page.state_prefix, index });
-                    states = try parser.put(temporary, states, name, try snapshot.add(dictionary_state));
+                    try states.set(temporary, name, try snapshot.add(dictionary_state));
                 }
-                resources = try parser.put(temporary, resources, "ExtGState", states);
+                try resources.set(temporary, "ExtGState", states.object());
             }
-            dictionary = try parser.put(temporary, dictionary, "Resources", resources);
+            try page_entries.set(temporary, "Resources", resources.object());
             if (page.contents.items.len != 0 or page.boundaries.items.len != 0 or page.transforms.items.len != 0) {
                 var contents: std.ArrayList(parser.Object) = .empty;
                 var reverse = page.transforms.items.len;
@@ -2337,7 +2341,7 @@ pub const Document = struct {
                     const prefix = try std.fmt.allocPrint(temporary, "q\n{d} {d} {d} {d} {d} {d} cm\n", .{ matrix[0], matrix[1], matrix[2], matrix[3], matrix[4], matrix[5] });
                     try contents.append(temporary, try snapshot.add(.{ .stream = .{ .dictionary = &.{}, .data = prefix } }));
                 }
-                if (dictionary.get("Contents")) |original| {
+                if (page_entries.get("Contents")) |original| {
                     const resolved = try snapshot.dereference(original);
                     if (resolved != .null) {
                         try contents.append(temporary, try snapshot.add(.{ .stream = .{ .dictionary = &.{}, .data = "q\n" } }));
@@ -2354,8 +2358,9 @@ pub const Document = struct {
                     }
                     start = end;
                 }
-                dictionary = try parser.put(temporary, dictionary, "Contents", .{ .array = try contents.toOwnedSlice(temporary) });
+                try page_entries.set(temporary, "Contents", .{ .array = try contents.toOwnedSlice(temporary) });
             }
+            const dictionary = page_entries.object();
             const reference = if (page.reference) |reference| blk: {
                 try snapshot.replace(reference, dictionary);
                 break :blk parser.Object{ .reference = reference };

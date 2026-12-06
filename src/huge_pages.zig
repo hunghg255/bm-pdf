@@ -115,7 +115,7 @@ test "huge buffers are writable and released" {
 
 /// Blocks of at least this many bytes come from huge-page mappings in
 /// `allocator`.
-pub const large = 1024 * 1024;
+pub const large = 4 * 1024 * 1024;
 
 /// The general-purpose C allocator, except that large blocks (saved PDFs)
 /// are separate mappings backed by huge pages: filling them takes a few
@@ -141,12 +141,29 @@ fn allocLarge(_: *anyopaque, length: usize, alignment: std.mem.Alignment, return
     const capacity = @intFromPtr(mapping.ptr) + mapping.len - start;
     const block: [*]align(std.heap.page_size_min) u8 = @ptrFromInt(start);
     std.posix.madvise(block, std.mem.alignBackward(usize, capacity, huge_page), std.posix.MADV.HUGEPAGE) catch {};
+    populate(block, 0, length);
     header(block).* = .{ .mapping = mapping.ptr, .total = mapping.len, .capacity = capacity };
     return block;
 }
 
+/// Faults in `block[from..to]` with one call: where huge pages are not
+/// granted, a fresh megabyte otherwise costs 256 separate page faults as it
+/// is first written. (Pages already present, as in a reused mapping, are
+/// skipped; kernels without MADV_POPULATE_WRITE fault them lazily.)
+fn populate(block: [*]align(std.heap.page_size_min) u8, from: usize, to: usize) void {
+    const start = std.mem.alignBackward(usize, from, std.heap.page_size_min);
+    const end = std.mem.alignForward(usize, to, std.heap.page_size_min);
+    if (end <= start) return;
+    const MADV_POPULATE_WRITE = 23;
+    _ = std.os.linux.madvise(block + start, end - start, MADV_POPULATE_WRITE);
+}
+
 fn resizeLarge(_: *anyopaque, memory: []u8, alignment: std.mem.Alignment, new_length: usize, return_address: usize) bool {
-    if (memory.len >= large and alignment.toByteUnits() <= std.heap.page_size_min) return new_length >= large and new_length <= header(memory.ptr).capacity;
+    if (memory.len >= large and alignment.toByteUnits() <= std.heap.page_size_min) {
+        if (new_length < large or new_length > header(memory.ptr).capacity) return false;
+        if (new_length > memory.len) populate(@alignCast(memory.ptr), memory.len, new_length);
+        return true;
+    }
     if (new_length >= large) return false;
     return backing.rawResize(memory, alignment, new_length, return_address);
 }
