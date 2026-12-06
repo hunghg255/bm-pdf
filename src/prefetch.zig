@@ -94,6 +94,15 @@ pub fn take(job: *Job) ?[]const u8 {
         return null;
     }
     release();
+    return wait(job, patience);
+}
+
+/// How long a reader waits for a job the helper is at work on before
+/// inflating it itself (the helper may have been descheduled).
+const patience = 100 * std.time.ns_per_us;
+
+fn wait(job: *Job, limit: ?u64) ?[]const u8 {
+    const start = now();
     var spins: usize = 0;
     while (true) : (spins += 1) {
         switch (job.state.load(.acquire)) {
@@ -102,14 +111,38 @@ pub fn take(job: *Job) ?[]const u8 {
                 return job.output;
             },
             failed, taken => return null,
-            else => if (spins < 4096) std.atomic.spinLoopHint() else std.Thread.yield() catch {},
+            else => {
+                std.atomic.spinLoopHint();
+                if (spins % 64 != 63) continue;
+                const elapsed = now() -% start;
+                if (limit) |bound| if (elapsed > bound) return null;
+                if (elapsed > patience) std.Thread.yield() catch {};
+            },
         }
     }
 }
 
+fn now() u64 {
+    var time: std.c.timespec = undefined;
+    _ = std.c.clock_gettime(.MONOTONIC, &time);
+    return @as(u64, @intCast(time.sec)) * std.time.ns_per_s + @as(u64, @intCast(time.nsec));
+}
+
 /// Makes sure the helper is done with `job` before its memory goes.
 pub fn cancel(job: *Job) void {
-    _ = take(job);
+    acquire();
+    if (job.state.load(.monotonic) == queued) {
+        for (queue[0..queue_length], 0..) |item, index| if (item == job) {
+            std.mem.copyForwards(*Job, queue[index .. queue_length - 1], queue[index + 1 .. queue_length]);
+            queue_length -= 1;
+            break;
+        };
+        job.state.store(taken, .monotonic);
+        release();
+        return;
+    }
+    release();
+    _ = wait(job, null);
 }
 
 fn work() void {
