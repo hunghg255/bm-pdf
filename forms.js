@@ -4,7 +4,8 @@ const references = new WeakMap();
 const { layoutText } = require('./text-layout');
 const { PDFRef } = require('./operators');
 const errors = require('./errors');
-const { versionOf } = require('./native-state');
+const nativeState = require('./native-state');
+const { versionOf } = nativeState;
 const key = reference => `${reference.id}:${reference.generation}`;
 const TextAlignment = Object.freeze({ Left: 0, Center: 1, Right: 2, 0: 'Left', 1: 'Center', 2: 'Right' });
 const ImageAlignment = Object.freeze({ Left: 0, Center: 1, Right: 2, 0: 'Left', 1: 'Center', 2: 'Right' });
@@ -84,9 +85,30 @@ class PDFTextField extends PDFField {
     this.doc._validateFormFont(font);
     if (provider !== undefined) throw new Error('Custom text appearance providers are not implemented yet');
     const reference = references.get(this);
+    if (this._updateStandardAppearances(font, reference)) {
+      this._form._dirty.delete(key(reference));
+      return;
+    }
     const layouts = this._layouts(font, this.doc._native.textWidgetInfos(reference));
     this.doc._native.updateTextAppearances(reference, layouts);
     this._form._dirty.delete(key(reference));
+  }
+  // ASCII text in a standard font is laid out natively (src/text_layout.zig,
+  // the same steps as text-layout.js) in the call that writes the
+  // appearances. False when the JavaScript layout must run.
+  _updateStandardAppearances(font, reference) {
+    const metrics = this.doc._standardFontMetrics(font);
+    if (metrics === undefined || nativeState.nativeTextLayout === false) return false;
+    let text, alignment, mode, maxLength;
+    try {
+      text = this.getText() ?? '';
+      alignment = this.getAlignment();
+      mode = this.isMultiline() ? 1 : this.isCombed() ? 2 : 0;
+      maxLength = this.getMaxLength();
+    } catch {
+      return false;
+    }
+    return this.doc._native.updateStandardTextAppearances(reference, font.id, metrics, font.name, text, mode, alignment, maxLength);
   }
   getText() {
     const info = this._info();

@@ -23,6 +23,7 @@ pub const viewer_preferences = @import("viewer_preferences.zig");
 pub const object_bridge = @import("object_bridge.zig");
 pub const document_assets = @import("document_assets.zig");
 pub const embedded_pages = @import("embedded_pages.zig");
+pub const text_layout = @import("text_layout.zig");
 
 test {
     _ = @import("objects.zig");
@@ -30,6 +31,7 @@ test {
     _ = @import("huge_pages.zig");
     _ = @import("warm_pool.zig");
     _ = @import("arena.zig");
+    _ = @import("text_layout.zig");
     _ = @import("saved_blocks.zig");
     _ = @import("deflate_small.zig");
     _ = @import("filters.zig");
@@ -1822,6 +1824,28 @@ pub const Document = struct {
 
     pub fn updateTextAppearances(self: *Document, field_ref: parser.Ref, layouts: []const text_appearance.Layout) !void {
         try self.updateTextualAppearances(field_ref, false, layouts);
+    }
+
+    /// PDFTextField.updateAppearances for ASCII text in a standard font:
+    /// the widgets' layouts (text_layout.zig) and their appearances in one
+    /// call. False, with nothing changed, where the JavaScript layout must
+    /// run instead.
+    pub fn updateStandardTextAppearances(self: *Document, field_ref: parser.Ref, font: text_layout.Font, text: []const u8, mode: text_layout.Mode, alignment: u32, max_length: ?u32) !bool {
+        if (!text_layout.supported(text)) return false;
+        var arena = @import("arena.zig").Arena.init(self.allocator);
+        defer arena.deinit();
+        const allocator = arena.allocator();
+        const infos = try self.textWidgetInfos(field_ref, allocator);
+        const layouts = try allocator.alloc(text_appearance.Layout, infos.len);
+        var field_size: ?f64 = if (infos.len > 0) infos[0].field_font_size else null;
+        for (infos, layouts) |info, *target| {
+            const inset = info.border_width + info.padding;
+            const bounds = text_layout.Bounds{ .x = inset, .y = inset, .width = info.width - 2 * inset, .height = info.height - 2 * inset };
+            target.* = (try text_layout.layout(allocator, allocator, text, font, bounds, mode, alignment, info.widget_font_size orelse field_size, max_length)) orelse return false;
+            if (!info.update_widget) field_size = target.font_size;
+        }
+        try self.updateTextAppearances(field_ref, layouts);
+        return true;
     }
 
     pub fn setFieldImage(self: *Document, field_ref: parser.Ref, image_id: u32, alignment: i32) !void {

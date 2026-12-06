@@ -876,6 +876,14 @@ pub const NativeDocument = struct {
         try self._document.updateTextAppearances(field, layouts);
     }
 
+    /// See Document.updateStandardTextAppearances; `mode` 0 single line, 1
+    /// multiline, 2 combed.
+    pub fn updateStandardTextAppearances(self: *NativeDocument, field: @import("parser.zig").Ref, font: u32, metrics: u32, font_name: []const u8, text: []const u8, mode: u32, alignment: u32, max_length: ?f64) !bool {
+        if (mode > 2) return error.InvalidTextAppearance;
+        const count: ?u32 = if (max_length) |value| (if (value >= 0 and value <= std.math.maxInt(u32) and value == @floor(value)) @intFromFloat(value) else return false) else null;
+        return self._document.updateStandardTextAppearances(field, .{ .id = font, .metrics = metrics, .name = font_name }, text, @enumFromInt(mode), alignment, count);
+    }
+
     pub fn drawPage(self: *NativeDocument, id: u32, embedded: u32, options: pdf.ImageOptions) !void {
         try self._document.drawPage(id, embedded, options);
     }

@@ -38173,6 +38173,7 @@
       "test/load.test.cjs",
       "test/lzw-reader.test.cjs",
       "test/metadata.test.cjs",
+      "test/native-text-layout.test.cjs",
       "test/object-primitives.test.cjs",
       "test/operators.test.cjs",
       "test/packed-drawing.test.cjs",

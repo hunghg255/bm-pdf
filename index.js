@@ -707,6 +707,8 @@ class PDFDocument {
   _validateFormFont(font) {
     if (!(font instanceof PDFFont) || font.doc !== this) throw new TypeError('Font belongs to another document');
   }
+  // The standard font a form font measures with, or undefined for a custom font.
+  _standardFontMetrics(font) { return customFontStates.has(font) ? undefined : standardFontIds.get(font); }
   _setFieldImage(reference, image, alignment) {
     if (!(image instanceof PDFImage) || image.doc !== this) throw new TypeError('Image belongs to another document');
     this._native.setFieldImage(reference, imageIds.get(image), alignment === 1 ? 1 : alignment === 2 ? 2 : 0);
