@@ -315,10 +315,28 @@ fn fixedTables() *const Tables {
 /// Decodes a zlib stream (header, DEFLATE data, Adler-32 trailer) into a
 /// new buffer of at most `limit` bytes owned by `allocator`.
 pub fn zlib(allocator: Allocator, input: []const u8, limit: usize) Error![]u8 {
-    if (input.len < 2) return error.InvalidFlateStream;
-    if (input[0] & 0x0f != 8 or input[0] >> 4 > 7) return error.InvalidFlateStream;
     var output: std.ArrayList(u8) = .empty;
     errdefer output.deinit(allocator);
+    try decodeInto(allocator, &output, input, limit, true);
+    return output.toOwnedSlice(allocator);
+}
+
+/// For damaged streams: decodes as far as the data goes and ignores the
+/// Adler-32 trailer, like pdf.js's (and pdf-lib's) decoder. Fails only when
+/// nothing could be decoded.
+pub fn zlibPartial(allocator: Allocator, input: []const u8, limit: usize) Error![]u8 {
+    var output: std.ArrayList(u8) = .empty;
+    errdefer output.deinit(allocator);
+    decodeInto(allocator, &output, input, limit, false) catch |failure| switch (failure) {
+        error.OutOfMemory, error.DecodedStreamTooLarge => return failure,
+        error.InvalidFlateStream => if (output.items.len == 0) return failure,
+    };
+    return output.toOwnedSlice(allocator);
+}
+
+fn decodeInto(allocator: Allocator, output: *std.ArrayList(u8), input: []const u8, limit: usize, comptime check_trailer: bool) Error!void {
+    if (input.len < 2) return error.InvalidFlateStream;
+    if (input[0] & 0x0f != 8 or input[0] >> 4 > 7) return error.InvalidFlateStream;
     try output.ensureTotalCapacity(allocator, @min(limit, @max(input.len * 4, 1024)));
     const dynamic = &dynamic_tables;
     var bits = Bits{ .input = input, .position = 2 };
@@ -339,21 +357,32 @@ pub fn zlib(allocator: Allocator, input: []const u8, limit: usize) Error![]u8 {
                 try output.appendSlice(allocator, input[bits.position..][0..length]);
                 bits.position += length;
             },
-            1 => try block(allocator, &output, &bits, fixedTables(), limit),
+            1 => try block(allocator, output, &bits, fixedTables(), limit),
             2 => {
                 try readDynamic(&bits, dynamic);
-                try block(allocator, &output, &bits, dynamic, limit);
+                try block(allocator, output, &bits, dynamic, limit);
             },
             else => return error.InvalidFlateStream,
         }
         if (bits.exhausted()) return error.InvalidFlateStream;
         if (final == 1) break;
     }
+    if (!check_trailer) return;
     try bits.toByte();
     if (input.len - bits.position < 4) return error.InvalidFlateStream;
     const expected = std.mem.readInt(u32, input[bits.position..][0..4], .big);
     if (adler32(output.items) != expected) return error.InvalidFlateStream;
-    return output.toOwnedSlice(allocator);
+}
+
+test "partial decoding keeps the data before damage and ignores the trailer" {
+    const allocator = std.testing.allocator;
+    // "abc" stored, then a truncated Adler-32 trailer.
+    const stored = [_]u8{ 0x78, 0x01, 0x01, 0x03, 0x00, 0xfc, 0xff, 'a', 'b', 'c', 0x02, 0x4d };
+    try std.testing.expectError(error.InvalidFlateStream, zlib(allocator, &stored, 16));
+    const partial = try zlibPartial(allocator, &stored, 16);
+    defer allocator.free(partial);
+    try std.testing.expectEqualStrings("abc", partial);
+    try std.testing.expectError(error.InvalidFlateStream, zlibPartial(allocator, &.{ 0x78, 0x01, 0x07, 0x00 }, 16));
 }
 
 const code_length_order = [19]u8{ 16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15 };

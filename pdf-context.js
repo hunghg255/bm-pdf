@@ -115,18 +115,34 @@ class PDFContext {
   #graphStale = true;
   #hooked = false;
   #syncing = false;
+  #trailerInfo;
   constructor(document) {
     this.#document = document;
     this.#standalone = document ? undefined : new NativeDocument();
     this.header = PDFHeader.forVersion(1, 7);
-    if (!document) this.trailerInfo = {};
+    if (!document) this.#trailerInfo = {};
     this.rng = SimpleRNG.withSeed(1);
   }
   static create() { return new PDFContext(); }
   get _native() { return this.#document?._native ?? this.#standalone; }
+  // The largest object number in use: the document's own objects and those
+  // registered through this context. (Objects the engine synthesizes at
+  // save, such as a new page tree, get numbers after it.)
   get largestObjectNumber() {
-    if (this.#document) throw new Error('Full document graph counters are not implemented yet');
     return this._native.contextObjectLimit();
+  }
+  // A loaded or created document's trailer as it would be saved now: Root,
+  // Info, ID and Encrypt. Read-only there: the engine manages the trailer.
+  get trailerInfo() {
+    if (!this.#document) return this.#trailerInfo;
+    if (this.#graphStale) { this._native.graphInvalidate(); this.#graphStale = false; }
+    const trailer = this.#build(this._native.graphTrailer());
+    const entry = name => (trailer instanceof PDFDict ? trailer.get(PDFName.of(name)) : undefined);
+    return Object.freeze({ Root: entry('Root'), Encrypt: entry('Encrypt'), Info: entry('Info'), ID: entry('ID') });
+  }
+  set trailerInfo(value) {
+    if (this.#document) throw new Error('context.trailerInfo is read-only for documents: the trailer is managed by the engine');
+    this.#trailerInfo = value;
   }
   nextRef() {
     const reference = this._native.nextContextReference();

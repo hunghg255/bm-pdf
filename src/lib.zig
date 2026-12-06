@@ -589,6 +589,16 @@ pub const NativeDocument = struct {
         return self._document.graphReferences(allocator);
     }
 
+    pub fn graphTrailer(self: *NativeDocument, allocator: std.mem.Allocator) ![]ContextNode {
+        const nodes = try self._document.graphTrailer(allocator);
+        const result = try allocator.alloc(ContextNode, nodes.len);
+        for (nodes, result) |node, *converted| {
+            const value = node.value;
+            converted.* = .{ .value = .{ .kind = value.kind, .flag = value.flag, .number = value.number, .reference = value.reference, .data = .{ .data = @constCast(value.data) } }, .count = node.count };
+        }
+        return result;
+    }
+
     pub fn graphRoot(self: *NativeDocument) !@import("parser.zig").Ref {
         return self._document.graphRoot();
     }

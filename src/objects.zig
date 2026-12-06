@@ -903,7 +903,8 @@ pub const Parser = struct {
                 return result.toOwnedSlice(self.allocator);
             }
             if (whitespace(byte)) continue;
-            const nibble = std.fmt.charToDigit(byte, 16) catch return error.InvalidHexString;
+            // Other characters are skipped, as pdf.js and pdf-lib read them.
+            const nibble = std.fmt.charToDigit(byte, 16) catch continue;
             if (high) |previous| {
                 try result.append(self.allocator, previous << 4 | nibble);
                 high = null;
@@ -1034,7 +1035,7 @@ test "reference lookahead matches the general readers" {
 test "invalid and excessively nested tokens fail with bounded recursion" {
     var arena = @import("arena.zig").Arena.init(std.testing.allocator);
     defer arena.deinit();
-    const invalid = [_][]const u8{ "[", "<< /Key >>", "<xy>", "(unterminated", "1e9", "/a#xy", "trueSuffix", ".", "1.2.3" };
+    const invalid = [_][]const u8{ "[", "<< /Key >>", "<0f", "(unterminated", "1e9", "/a#xy", "trueSuffix", ".", "1.2.3" };
     for (invalid) |data| {
         var parser = Parser{ .allocator = arena.allocator(), .data = data };
         if (parser.value(0)) |_| return error.ExpectedInvalidPdf else |_| {}

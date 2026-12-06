@@ -118,15 +118,17 @@ const differences = [
   'Page content you draw is saved uncompressed by default, which is faster but makes files larger than pdf-lib\'s (often 5–8 times for text-heavy pages). Pass <code>save({ compress: true })</code> to Flate-compress it as pdf-lib does; files are then about as small as pdf-lib\'s or smaller. Loaded content keeps its compression; images, fonts and embedded pages are always compressed.',
   'Errors from the engine have a readable message and the engine\'s error name in <code>error.code</code> (for example <code>InvalidPdfHeader</code>). Where pdf-lib throws one of its error classes, bm-pdf throws the same class with the same message.',
   'pdf-lib prints <code>console.warn</code> messages while parsing damaged files; bm-pdf repairs them without printing.',
+  'For loaded documents, <code>context.trailerInfo</code> is read-only (the engine writes the trailer), and objects the engine creates when it saves, such as a rebuilt page tree, have temporary object numbers above 2<sup>30</sup> until then. <code>largestObjectNumber</code> also counts the file\'s cross-reference streams, so it can be a little larger than pdf-lib\'s.',
+  'The metadata and file ID of linearized files are read from the document trailer; pdf-lib reads the first-page trailer and finds neither.',
   'Errors are real subclasses (<code>instanceof EncryptedPDFError</code> works); pdf-lib 1.17.1\'s compiled classes return plain <code>Error</code> objects.',
 ];
 
-const limits = `<p>All 620 tests of pdf-lib's own test suite pass against bm-pdf, along with bm-pdf's own 324 tests on both engines, a browser test, and a package test on every platform above. The table below lists what is still being worked on; <a href="${repository}/issues">tell us</a> what you need.</p>
+const limits = `<p>All 620 tests of pdf-lib's own test suite pass against bm-pdf, along with bm-pdf's own 330+ tests on both engines, a browser test, and a package test on every platform above. The table below lists what is still being worked on; <a href="${repository}/issues">tell us</a> what you need.</p>
     <table>
       <thead><tr><th>Area</th><th>Status</th></tr></thead>
       <tbody>
         <tr><td>Custom fonts</td><td>Works with <code>@pdf-lib/fontkit</code> (TrueType and OpenType/CFF, subsetting, Unicode text). Complex scripts are shaped by fontkit as in pdf-lib.</td></tr>
-        <tr><td>Low-level object API (<code>PDFContext</code>, <code>PDFDict</code>, …)</td><td>Available and used by pdf-lib's tests; a few rarely used members (<code>context.trailerInfo</code> on loaded files, <code>largestObjectNumber</code>) are not implemented yet.</td></tr>
+        <tr><td>Low-level object API (<code>PDFContext</code>, <code>PDFDict</code>, …)</td><td>Available and used by pdf-lib's tests (<code>context.obj</code>, <code>register</code>, <code>lookup</code>, <code>trailerInfo</code>, …). Objects the engine manages (the page tree, pages, fonts, images) are edited through the high-level API; <code>context.assign</code> and <code>delete</code> on them throw instead of being silently ignored.</td></tr>
         <tr><td>Encrypted PDFs</td><td>As in pdf-lib: loading needs <code>ignoreEncryption: true</code>, and encrypted content is not decrypted.</td></tr>
       </tbody>
     </table>`;

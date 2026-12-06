@@ -523,6 +523,19 @@ pub const Document = struct {
         return document;
     }
 
+    const default_media_box = [4]f64{ 0, 0, 612, 792 };
+
+    fn mediaBoxOf(source: *parser.Source, raw: ?parser.Object) ![4]f64 {
+        const box = try source.dereference(raw orelse return error.MissingMediaBox);
+        if (box != .array or box.array.len != 4) return error.InvalidMediaBox;
+        var coordinates: [4]f64 = undefined;
+        for (box.array, &coordinates) |coordinate, *destination| {
+            destination.* = try (try source.dereference(coordinate)).number();
+            if (!std.math.isFinite(destination.*)) return error.InvalidMediaBox;
+        }
+        return coordinates;
+    }
+
     fn loadPageTree(self: *Document) !void {
         const source = self.source.?;
         const catalog = try source.dereference(source.trailer.get("Root") orelse return error.MissingCatalog);
@@ -577,7 +590,13 @@ pub const Document = struct {
         if (std.mem.eql(u8, kind.name, "Pages")) {
             const kids = try source.dereference(node.get("Kids") orelse return error.InvalidPageTree);
             if (kids != .array) return error.InvalidPageTree;
-            for (kids.array) |child| try self.loadPages(child, attributes, seen, loaded, depth + 1);
+            for (kids.array) |child| self.loadPages(child, attributes, seen, loaded, depth + 1) catch |failure| switch (failure) {
+                // A kid that cannot be read is left out, as pdf-lib does
+                // (it parses such objects as PDFInvalidObject and its page
+                // tree walk skips them); the rest of the document loads.
+                error.OutOfMemory, error.TooManyPages, error.TooManyObjects, error.CyclicPageTree, error.PageTreeTooDeep => return failure,
+                else => {},
+            };
             return;
         }
         if (!std.mem.eql(u8, kind.name, "Page")) return error.InvalidPageTree;
@@ -588,10 +607,12 @@ pub const Document = struct {
         for (keys, attributes) |key, attribute| if (attribute) |value| {
             node = try parser.put(allocator, node, key, value);
         };
-        const box = try source.dereference(attributes[0] orelse return error.MissingMediaBox);
-        if (box != .array or box.array.len != 4) return error.InvalidMediaBox;
-        var coordinates: [4]f64 = undefined;
-        for (box.array, &coordinates) |coordinate, *destination| destination.* = try (try source.dereference(coordinate)).number();
+        // A missing or unreadable MediaBox reads as US Letter, the default
+        // PDF viewers use; the page's dictionary is kept as it was.
+        const coordinates = mediaBoxOf(source, attributes[0]) catch |failure| switch (failure) {
+            error.OutOfMemory => return failure,
+            else => default_media_box,
+        };
         const id = try self.insertPage(@intCast(self.pages.items.len), coordinates[2] - coordinates[0], coordinates[3] - coordinates[1]);
         const page = try self.findPage(id);
         page.original = node;
@@ -600,19 +621,26 @@ pub const Document = struct {
         page.origin = .{ coordinates[0], coordinates[1] };
         for (box_keys, 0..) |key, index| {
             if (node.get(key)) |raw_box| {
-                const rectangle = try source.dereference(raw_box);
-                if (rectangle == .null) continue;
-                if (rectangle != .array or rectangle.array.len != 4) return error.InvalidPageBox;
-                var values: [4]f64 = undefined;
-                for (rectangle.array, &values) |coordinate, *value| value.* = try (try source.dereference(coordinate)).number();
+                // An unreadable CropBox, BleedBox, TrimBox or ArtBox is
+                // ignored (the page then uses its MediaBox for it).
+                const values = mediaBoxOf(source, raw_box) catch |failure| switch (failure) {
+                    error.OutOfMemory => return failure,
+                    else => continue,
+                };
                 const parsed_box = Box{ .x = values[0], .y = values[1], .width = values[2] - values[0], .height = values[3] - values[1] };
-                try validBox(parsed_box);
+                validBox(parsed_box) catch continue;
                 page.boxes[index] = parsed_box;
             }
         }
-        if (attributes[2]) |rotation| {
-            const angle = try (try source.dereference(rotation)).number();
-            if (!std.math.isFinite(angle) or angle < std.math.minInt(i32) or angle > std.math.maxInt(i32) or @mod(angle, 90) != 0) return error.InvalidRotation;
+        if (attributes[2]) |rotation| rotate: {
+            // An unreadable /Rotate, or one that is not a multiple of 90, is
+            // ignored as viewers do.
+            const value = source.dereference(rotation) catch |failure| switch (failure) {
+                error.OutOfMemory => return failure,
+                else => break :rotate,
+            };
+            const angle = value.number() catch break :rotate;
+            if (!std.math.isFinite(angle) or angle < std.math.minInt(i32) or angle > std.math.maxInt(i32) or @mod(angle, 90) != 0) break :rotate;
             page.rotation = @intFromFloat(angle);
         }
         // Resource-name prefixes need the page's resources: computed on first
@@ -1158,6 +1186,19 @@ pub const Document = struct {
         const result = try allocator.alloc(parser.Ref, ids.len);
         for (ids, result) |id, *reference| reference.* = .{ .id = id, .generation = view.graph.generationOf(id) orelse 0 };
         return result;
+    }
+
+    /// The trailer of the graph view, as context nodes (pdf-lib's
+    /// `context.trailerInfo`).
+    pub fn graphTrailer(self: *Document, allocator: Allocator) ![]ContextNode {
+        const view = try self.graphView();
+        var nodes: std.ArrayList(ContextNode) = .empty;
+        errdefer {
+            for (nodes.items) |node| allocator.free(node.value.data);
+            nodes.deinit(allocator);
+        }
+        try self.graphNodes(allocator, &nodes, view.graph.trailer, 0);
+        return nodes.toOwnedSlice(allocator);
     }
 
     pub fn graphRoot(self: *Document) !parser.Ref {
@@ -2622,10 +2663,17 @@ pub const Document = struct {
                     try contents.append(temporary, try snapshot.add(.{ .stream = .{ .dictionary = &.{}, .data = prefix } }));
                 }
                 if (page_entries.get("Contents")) |original| {
-                    const resolved = try snapshot.dereference(original);
+                    // Damaged files: missing contents read as none; contents
+                    // that cannot be parsed are kept by reference, unread, as
+                    // pdf-lib writes back objects it could not parse.
+                    const resolved: parser.Object = snapshot.dereference(original) catch |failure| switch (failure) {
+                        error.OutOfMemory => return failure,
+                        error.MissingPdfObject => .null,
+                        else => if (original == .reference) .{ .stream = .{ .dictionary = &.{}, .data = "" } } else return failure,
+                    };
                     if (resolved != .null) {
                         try contents.append(temporary, try snapshot.add(.{ .stream = .{ .dictionary = &.{}, .data = "q\n" } }));
-                        if (resolved == .array) try contents.appendSlice(temporary, resolved.array) else if (resolved == .stream) try contents.append(temporary, original) else return error.InvalidPageContents;
+                        if (resolved == .array) try contents.appendSlice(temporary, resolved.array) else if (resolved == .stream or original == .reference) try contents.append(temporary, original) else return error.InvalidPageContents;
                         try contents.append(temporary, try snapshot.add(.{ .stream = .{ .dictionary = &.{}, .data = "\nQ\n" } }));
                     }
                 }

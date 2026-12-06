@@ -97,20 +97,31 @@ pub fn decode(allocator: Allocator, stream: Object) ![]const u8 {
 
 fn inflate(allocator: Allocator, data: []const u8) ![]const u8 {
     // The direct decoder handles well-formed streams; whatever it rejects is
-    // decoded by std's decoder, which then decides the error.
+    // decoded by std's decoder, and what that rejects decoded partially.
     if (@import("inflate.zig").zlib(allocator, data, max_decoded_size)) |decoded| return decoded else |failure| {
         if (failure == error.OutOfMemory) return error.OutOfMemory;
     }
     var input = std.Io.Reader.fixed(data);
     var window: [std.compress.flate.max_window_len]u8 = undefined;
     var decompress = std.compress.flate.Decompress.init(&input, .zlib, &window);
-    const decoded = decompress.reader.allocRemaining(allocator, .limited(max_decoded_size)) catch |failure| switch (failure) {
+    // Damaged streams decode as far as they go, and a wrong Adler-32
+    // checksum is ignored: pdf-lib's decoder (a port of pdf.js's) does the
+    // same, so objects stored before the damage in an object stream, often
+    // the catalog, can still be read.
+    var decoded: std.ArrayList(u8) = .empty;
+    errdefer decoded.deinit(allocator);
+    decompress.reader.appendRemaining(allocator, &decoded, .limited(max_decoded_size)) catch |failure| switch (failure) {
         error.StreamTooLong => return error.DecodedStreamTooLarge,
-        error.ReadFailed => return error.InvalidFlateStream,
+        // Damaged or truncated data: std's decoder keeps what it has
+        // buffered, so decode again with the direct decoder, which stops
+        // where the damage starts.
+        error.ReadFailed => {
+            decoded.clearAndFree(allocator);
+            return @import("inflate.zig").zlibPartial(allocator, data, max_decoded_size);
+        },
         else => return failure,
     };
-    if (std.hash.Adler32.hash(decoded) != decompress.container_metadata.zlib.adler) return error.InvalidFlateChecksum;
-    return decoded;
+    return decoded.toOwnedSlice(allocator);
 }
 
 fn named(value: []const u8, full: []const u8, abbreviation: []const u8) bool {

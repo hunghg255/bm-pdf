@@ -16,8 +16,8 @@
     "members": 2114,
     "memberStatuses": {
       "instance-state-uninspected": 263,
-      "missing": 137,
-      "shape-present-unverified": 1714
+      "missing": 82,
+      "shape-present-unverified": 1769
     },
     "declaredPublicMembers": 1361
   },
@@ -13587,8 +13587,8 @@
           "scope": "static",
           "visibility": "public",
           "expectedKind": "function",
-          "actualKind": "absent",
-          "status": "missing",
+          "actualKind": "function",
+          "status": "shape-present-unverified",
           "declaration": {
             "file": "node_modules/pdf-lib/cjs/api/form/PDFButton.d.ts",
             "inheritedFrom": null,
@@ -14809,8 +14809,8 @@
           "scope": "static",
           "visibility": "public",
           "expectedKind": "function",
-          "actualKind": "absent",
-          "status": "missing",
+          "actualKind": "function",
+          "status": "shape-present-unverified",
           "declaration": {
             "file": "node_modules/pdf-lib/cjs/api/form/PDFCheckBox.d.ts",
             "inheritedFrom": null,
@@ -15657,7 +15657,7 @@
           "scope": "instance",
           "visibility": "public",
           "expectedKind": "absent",
-          "actualKind": "absent",
+          "actualKind": "accessor",
           "status": "instance-state-uninspected",
           "declaration": {
             "file": "node_modules/pdf-lib/cjs/core/PDFContext.d.ts",
@@ -18931,8 +18931,8 @@
           "scope": "static",
           "visibility": "public",
           "expectedKind": "function",
-          "actualKind": "absent",
-          "status": "missing",
+          "actualKind": "function",
+          "status": "shape-present-unverified",
           "declaration": {
             "file": "node_modules/pdf-lib/cjs/api/form/PDFDropdown.d.ts",
             "inheritedFrom": null,
@@ -20701,8 +20701,8 @@
           "scope": "static",
           "visibility": "public",
           "expectedKind": "function",
-          "actualKind": "absent",
-          "status": "missing",
+          "actualKind": "function",
+          "status": "shape-present-unverified",
           "declaration": {
             "file": "node_modules/pdf-lib/cjs/api/form/PDFForm.d.ts",
             "inheritedFrom": null,
@@ -25619,8 +25619,8 @@
           "scope": "static",
           "visibility": "public",
           "expectedKind": "function",
-          "actualKind": "absent",
-          "status": "missing",
+          "actualKind": "function",
+          "status": "shape-present-unverified",
           "declaration": {
             "file": "node_modules/pdf-lib/cjs/api/form/PDFOptionList.d.ts",
             "inheritedFrom": null,
@@ -26819,8 +26819,8 @@
           "scope": "static",
           "visibility": "public",
           "expectedKind": "function",
-          "actualKind": "absent",
-          "status": "missing",
+          "actualKind": "function",
+          "status": "shape-present-unverified",
           "declaration": {
             "file": "node_modules/pdf-lib/cjs/api/PDFPage.d.ts",
             "inheritedFrom": null,
@@ -30132,8 +30132,8 @@
           "scope": "static",
           "visibility": "public",
           "expectedKind": "function",
-          "actualKind": "absent",
-          "status": "missing",
+          "actualKind": "function",
+          "status": "shape-present-unverified",
           "declaration": {
             "file": "node_modules/pdf-lib/cjs/api/form/PDFRadioGroup.d.ts",
             "inheritedFrom": null,
@@ -30996,8 +30996,8 @@
           "scope": "static",
           "visibility": "public",
           "expectedKind": "function",
-          "actualKind": "absent",
-          "status": "missing",
+          "actualKind": "function",
+          "status": "shape-present-unverified",
           "declaration": {
             "file": "node_modules/pdf-lib/cjs/api/form/PDFSignature.d.ts",
             "inheritedFrom": null,
@@ -32675,8 +32675,8 @@
           "scope": "static",
           "visibility": "public",
           "expectedKind": "function",
-          "actualKind": "absent",
-          "status": "missing",
+          "actualKind": "function",
+          "status": "shape-present-unverified",
           "declaration": {
             "file": "node_modules/pdf-lib/cjs/api/form/PDFTextField.d.ts",
             "inheritedFrom": null,
@@ -33943,8 +33943,8 @@
           "scope": "instance",
           "visibility": "runtime-only",
           "expectedKind": "array",
-          "actualKind": "absent",
-          "status": "missing",
+          "actualKind": "array",
+          "status": "shape-present-unverified",
           "declaration": null
         },
         {
@@ -33952,8 +33952,8 @@
           "scope": "instance",
           "visibility": "runtime-only",
           "expectedKind": "array",
-          "actualKind": "absent",
-          "status": "missing",
+          "actualKind": "array",
+          "status": "shape-present-unverified",
           "declaration": null
         },
         {
@@ -33961,8 +33961,8 @@
           "scope": "instance",
           "visibility": "runtime-only",
           "expectedKind": "array",
-          "actualKind": "absent",
-          "status": "missing",
+          "actualKind": "array",
+          "status": "shape-present-unverified",
           "declaration": null
         },
         {
@@ -33970,8 +33970,8 @@
           "scope": "instance",
           "visibility": "runtime-only",
           "expectedKind": "array",
-          "actualKind": "absent",
-          "status": "missing",
+          "actualKind": "array",
+          "status": "shape-present-unverified",
           "declaration": null
         },
         {
@@ -33979,8 +33979,8 @@
           "scope": "instance",
           "visibility": "runtime-only",
           "expectedKind": "array",
-          "actualKind": "absent",
-          "status": "missing",
+          "actualKind": "array",
+          "status": "shape-present-unverified",
           "declaration": null
         },
         {
@@ -33988,8 +33988,8 @@
           "scope": "instance",
           "visibility": "runtime-only",
           "expectedKind": "array",
-          "actualKind": "absent",
-          "status": "missing",
+          "actualKind": "array",
+          "status": "shape-present-unverified",
           "declaration": null
         },
         {
@@ -33997,8 +33997,8 @@
           "scope": "instance",
           "visibility": "runtime-only",
           "expectedKind": "array",
-          "actualKind": "absent",
-          "status": "missing",
+          "actualKind": "array",
+          "status": "shape-present-unverified",
           "declaration": null
         },
         {
@@ -34015,8 +34015,8 @@
           "scope": "instance",
           "visibility": "runtime-only",
           "expectedKind": "array",
-          "actualKind": "absent",
-          "status": "missing",
+          "actualKind": "array",
+          "status": "shape-present-unverified",
           "declaration": null
         },
         {
@@ -34024,8 +34024,8 @@
           "scope": "instance",
           "visibility": "runtime-only",
           "expectedKind": "array",
-          "actualKind": "absent",
-          "status": "missing",
+          "actualKind": "array",
+          "status": "shape-present-unverified",
           "declaration": null
         },
         {
@@ -34033,8 +34033,8 @@
           "scope": "instance",
           "visibility": "runtime-only",
           "expectedKind": "array",
-          "actualKind": "absent",
-          "status": "missing",
+          "actualKind": "array",
+          "status": "shape-present-unverified",
           "declaration": null
         },
         {
@@ -34042,8 +34042,8 @@
           "scope": "instance",
           "visibility": "runtime-only",
           "expectedKind": "array",
-          "actualKind": "absent",
-          "status": "missing",
+          "actualKind": "array",
+          "status": "shape-present-unverified",
           "declaration": null
         },
         {
@@ -34051,8 +34051,8 @@
           "scope": "instance",
           "visibility": "runtime-only",
           "expectedKind": "array",
-          "actualKind": "absent",
-          "status": "missing",
+          "actualKind": "array",
+          "status": "shape-present-unverified",
           "declaration": null
         },
         {
@@ -34060,8 +34060,8 @@
           "scope": "instance",
           "visibility": "runtime-only",
           "expectedKind": "array",
-          "actualKind": "absent",
-          "status": "missing",
+          "actualKind": "array",
+          "status": "shape-present-unverified",
           "declaration": null
         },
         {
@@ -34069,8 +34069,8 @@
           "scope": "instance",
           "visibility": "runtime-only",
           "expectedKind": "array",
-          "actualKind": "absent",
-          "status": "missing",
+          "actualKind": "array",
+          "status": "shape-present-unverified",
           "declaration": null
         },
         {
@@ -34078,8 +34078,8 @@
           "scope": "instance",
           "visibility": "runtime-only",
           "expectedKind": "array",
-          "actualKind": "absent",
-          "status": "missing",
+          "actualKind": "array",
+          "status": "shape-present-unverified",
           "declaration": null
         },
         {
@@ -34087,8 +34087,8 @@
           "scope": "instance",
           "visibility": "runtime-only",
           "expectedKind": "array",
-          "actualKind": "absent",
-          "status": "missing",
+          "actualKind": "array",
+          "status": "shape-present-unverified",
           "declaration": null
         },
         {
@@ -34096,8 +34096,8 @@
           "scope": "instance",
           "visibility": "runtime-only",
           "expectedKind": "array",
-          "actualKind": "absent",
-          "status": "missing",
+          "actualKind": "array",
+          "status": "shape-present-unverified",
           "declaration": null
         },
         {
@@ -34105,8 +34105,8 @@
           "scope": "instance",
           "visibility": "runtime-only",
           "expectedKind": "array",
-          "actualKind": "absent",
-          "status": "missing",
+          "actualKind": "array",
+          "status": "shape-present-unverified",
           "declaration": null
         },
         {
@@ -34114,8 +34114,8 @@
           "scope": "instance",
           "visibility": "runtime-only",
           "expectedKind": "array",
-          "actualKind": "absent",
-          "status": "missing",
+          "actualKind": "array",
+          "status": "shape-present-unverified",
           "declaration": null
         },
         {
@@ -34123,8 +34123,8 @@
           "scope": "instance",
           "visibility": "runtime-only",
           "expectedKind": "array",
-          "actualKind": "absent",
-          "status": "missing",
+          "actualKind": "array",
+          "status": "shape-present-unverified",
           "declaration": null
         },
         {
@@ -34132,8 +34132,8 @@
           "scope": "instance",
           "visibility": "runtime-only",
           "expectedKind": "array",
-          "actualKind": "absent",
-          "status": "missing",
+          "actualKind": "array",
+          "status": "shape-present-unverified",
           "declaration": null
         },
         {
@@ -34141,8 +34141,8 @@
           "scope": "instance",
           "visibility": "runtime-only",
           "expectedKind": "array",
-          "actualKind": "absent",
-          "status": "missing",
+          "actualKind": "array",
+          "status": "shape-present-unverified",
           "declaration": null
         },
         {
@@ -34150,8 +34150,8 @@
           "scope": "instance",
           "visibility": "runtime-only",
           "expectedKind": "array",
-          "actualKind": "absent",
-          "status": "missing",
+          "actualKind": "array",
+          "status": "shape-present-unverified",
           "declaration": null
         },
         {
@@ -34159,8 +34159,8 @@
           "scope": "instance",
           "visibility": "runtime-only",
           "expectedKind": "array",
-          "actualKind": "absent",
-          "status": "missing",
+          "actualKind": "array",
+          "status": "shape-present-unverified",
           "declaration": null
         },
         {
@@ -34168,8 +34168,8 @@
           "scope": "instance",
           "visibility": "runtime-only",
           "expectedKind": "array",
-          "actualKind": "absent",
-          "status": "missing",
+          "actualKind": "array",
+          "status": "shape-present-unverified",
           "declaration": null
         },
         {
@@ -34177,8 +34177,8 @@
           "scope": "instance",
           "visibility": "runtime-only",
           "expectedKind": "array",
-          "actualKind": "absent",
-          "status": "missing",
+          "actualKind": "array",
+          "status": "shape-present-unverified",
           "declaration": null
         },
         {
@@ -34186,8 +34186,8 @@
           "scope": "instance",
           "visibility": "runtime-only",
           "expectedKind": "array",
-          "actualKind": "absent",
-          "status": "missing",
+          "actualKind": "array",
+          "status": "shape-present-unverified",
           "declaration": null
         },
         {
@@ -34195,8 +34195,8 @@
           "scope": "instance",
           "visibility": "runtime-only",
           "expectedKind": "array",
-          "actualKind": "absent",
-          "status": "missing",
+          "actualKind": "array",
+          "status": "shape-present-unverified",
           "declaration": null
         },
         {
@@ -34204,8 +34204,8 @@
           "scope": "instance",
           "visibility": "runtime-only",
           "expectedKind": "array",
-          "actualKind": "absent",
-          "status": "missing",
+          "actualKind": "array",
+          "status": "shape-present-unverified",
           "declaration": null
         },
         {
@@ -34213,8 +34213,8 @@
           "scope": "instance",
           "visibility": "runtime-only",
           "expectedKind": "array",
-          "actualKind": "absent",
-          "status": "missing",
+          "actualKind": "array",
+          "status": "shape-present-unverified",
           "declaration": null
         },
         {
@@ -34222,8 +34222,8 @@
           "scope": "instance",
           "visibility": "runtime-only",
           "expectedKind": "array",
-          "actualKind": "absent",
-          "status": "missing",
+          "actualKind": "array",
+          "status": "shape-present-unverified",
           "declaration": null
         },
         {
@@ -34231,8 +34231,8 @@
           "scope": "instance",
           "visibility": "runtime-only",
           "expectedKind": "array",
-          "actualKind": "absent",
-          "status": "missing",
+          "actualKind": "array",
+          "status": "shape-present-unverified",
           "declaration": null
         },
         {
@@ -34240,8 +34240,8 @@
           "scope": "instance",
           "visibility": "runtime-only",
           "expectedKind": "array",
-          "actualKind": "absent",
-          "status": "missing",
+          "actualKind": "array",
+          "status": "shape-present-unverified",
           "declaration": null
         },
         {
@@ -34249,8 +34249,8 @@
           "scope": "instance",
           "visibility": "runtime-only",
           "expectedKind": "array",
-          "actualKind": "absent",
-          "status": "missing",
+          "actualKind": "array",
+          "status": "shape-present-unverified",
           "declaration": null
         },
         {
@@ -34258,8 +34258,8 @@
           "scope": "instance",
           "visibility": "runtime-only",
           "expectedKind": "array",
-          "actualKind": "absent",
-          "status": "missing",
+          "actualKind": "array",
+          "status": "shape-present-unverified",
           "declaration": null
         },
         {
@@ -34267,8 +34267,8 @@
           "scope": "instance",
           "visibility": "runtime-only",
           "expectedKind": "array",
-          "actualKind": "absent",
-          "status": "missing",
+          "actualKind": "array",
+          "status": "shape-present-unverified",
           "declaration": null
         },
         {
@@ -34294,8 +34294,8 @@
           "scope": "instance",
           "visibility": "runtime-only",
           "expectedKind": "array",
-          "actualKind": "absent",
-          "status": "missing",
+          "actualKind": "array",
+          "status": "shape-present-unverified",
           "declaration": null
         },
         {
@@ -34303,8 +34303,8 @@
           "scope": "instance",
           "visibility": "runtime-only",
           "expectedKind": "array",
-          "actualKind": "absent",
-          "status": "missing",
+          "actualKind": "array",
+          "status": "shape-present-unverified",
           "declaration": null
         },
         {
@@ -34312,8 +34312,8 @@
           "scope": "instance",
           "visibility": "runtime-only",
           "expectedKind": "array",
-          "actualKind": "absent",
-          "status": "missing",
+          "actualKind": "array",
+          "status": "shape-present-unverified",
           "declaration": null
         },
         {
@@ -34321,8 +34321,8 @@
           "scope": "instance",
           "visibility": "runtime-only",
           "expectedKind": "array",
-          "actualKind": "absent",
-          "status": "missing",
+          "actualKind": "array",
+          "status": "shape-present-unverified",
           "declaration": null
         },
         {
@@ -34330,8 +34330,8 @@
           "scope": "instance",
           "visibility": "runtime-only",
           "expectedKind": "array",
-          "actualKind": "absent",
-          "status": "missing",
+          "actualKind": "array",
+          "status": "shape-present-unverified",
           "declaration": null
         },
         {
@@ -34339,8 +34339,8 @@
           "scope": "instance",
           "visibility": "runtime-only",
           "expectedKind": "array",
-          "actualKind": "absent",
-          "status": "missing",
+          "actualKind": "array",
+          "status": "shape-present-unverified",
           "declaration": null
         },
         {
@@ -34348,8 +34348,8 @@
           "scope": "instance",
           "visibility": "runtime-only",
           "expectedKind": "array",
-          "actualKind": "absent",
-          "status": "missing",
+          "actualKind": "array",
+          "status": "shape-present-unverified",
           "declaration": null
         },
         {
@@ -34357,8 +34357,8 @@
           "scope": "instance",
           "visibility": "runtime-only",
           "expectedKind": "array",
-          "actualKind": "absent",
-          "status": "missing",
+          "actualKind": "array",
+          "status": "shape-present-unverified",
           "declaration": null
         },
         {
@@ -34366,8 +34366,8 @@
           "scope": "instance",
           "visibility": "runtime-only",
           "expectedKind": "array",
-          "actualKind": "absent",
-          "status": "missing",
+          "actualKind": "array",
+          "status": "shape-present-unverified",
           "declaration": null
         },
         {
@@ -34375,8 +34375,8 @@
           "scope": "instance",
           "visibility": "runtime-only",
           "expectedKind": "array",
-          "actualKind": "absent",
-          "status": "missing",
+          "actualKind": "array",
+          "status": "shape-present-unverified",
           "declaration": null
         },
         {
@@ -38154,6 +38154,7 @@
       "test/context-scalars.test.cjs",
       "test/copy.test.cjs",
       "test/custom-fonts.test.cjs",
+      "test/damaged-pdfs.test.cjs",
       "test/document-assets.test.cjs",
       "test/document-structures.test.cjs",
       "test/document.test.cjs",
@@ -38163,6 +38164,7 @@
       "test/errors.test.cjs",
       "test/filters.test.cjs",
       "test/flate-reader.test.cjs",
+      "test/fontkit.test.cjs",
       "test/fonts.test.cjs",
       "test/form-creation.test.cjs",
       "test/form-lifecycle.test.cjs",
@@ -38171,6 +38173,7 @@
       "test/images.test.cjs",
       "test/load-save-options.test.cjs",
       "test/load.test.cjs",
+      "test/low-level-factories.test.cjs",
       "test/lzw-reader.test.cjs",
       "test/metadata.test.cjs",
       "test/native-text-layout.test.cjs",
@@ -38184,6 +38187,7 @@
       "test/radio-fields.test.cjs",
       "test/real-world-pdfs.test.cjs",
       "test/resource-references.test.cjs",
+      "test/soak.test.cjs",
       "test/stream-decode.test.cjs",
       "test/stream-objects.test.cjs",
       "test/stream-readers.test.cjs",

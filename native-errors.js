@@ -83,8 +83,11 @@ function translate(error, context) {
     return result;
   }
   const original = error.message;
+  // V8 formats the stack on first read, from the message at that time: read
+  // it before changing the message, then swap the message in it.
+  const stack = error.stack;
   error.message = `${messages[code] ?? humanize(code)} (${code})`;
-  if (typeof error.stack === 'string' && error.stack.includes(original)) error.stack = error.stack.replace(original, error.message);
+  if (typeof stack === 'string' && stack.includes(original)) error.stack = stack.replace(original, error.message);
   return error;
 }
 

@@ -14,6 +14,12 @@ const ImageAlignment = Object.freeze({ Left: 0, Center: 1, Right: 2, 0: 'Left', 
 
 class PDFField {
   constructor(form, info) { this.doc = form.doc; this._form = form; this.ref = PDFRef.of(info.reference.id, info.reference.generation); references.set(this, info.reference); }
+  /** pdf-lib's low-level constructor. Fields belong to their form, so this returns the document's field with `ref`. */
+  static of(acroField, ref, document) {
+    const field = document.getForm().getFields().find(candidate => candidate.ref.objectNumber === ref?.objectNumber && candidate.ref.generationNumber === ref?.generationNumber);
+    if (!(field instanceof this)) throw new Error(`${this.name}.of: ${ref} is not a ${this.name} of this document`);
+    return field;
+  }
   /** pdf-lib's PDFAcroField over this field's dictionary in the native graph. */
   get acroField() { return require('./compat.js').createPDFAcroField(this.doc.context.lookup(this.ref), this.ref); }
   _info() {
@@ -339,6 +345,8 @@ function splitFieldName(name) {
 
 class PDFForm {
   constructor(document) { this.doc = document; this._dirty = new Set(); document._native.editForm({ action: 'ensure' }); }
+  /** pdf-lib's low-level constructor: the document's form. */
+  static of(acroForm, document) { return document.getForm(); }
   markFieldAsDirty(fieldRef) { this._dirty.add(this._dirtyKey(fieldRef)); }
   markFieldAsClean(fieldRef) { this._dirty.delete(this._dirtyKey(fieldRef)); }
   fieldIsDirty(fieldRef) { return this._dirty.has(this._dirtyKey(fieldRef)); }

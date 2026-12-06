@@ -146,7 +146,7 @@ test('native failures reach callers with readable messages, their code and pdf-l
   assert.equal(humanize('MissingDAEntry'), 'Missing DA entry');
 
   await assert.rejects(library.PDFDocument.load(new Uint8Array([1, 2, 3])), error =>
-    error.code === 'InvalidPdfHeader' && error.message === 'Not a PDF file: no %PDF- header was found (InvalidPdfHeader)' && error.stack.includes(error.message));
+    error.code === 'InvalidPdfHeader' && error.message === 'Not a PDF file: no %PDF- header was found (InvalidPdfHeader)' && error.stack.startsWith(`Error: ${error.message}\n`));
 
   const doc = await library.PDFDocument.create();
   const field = doc.getForm().createTextField('person.name');

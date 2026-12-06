@@ -25,7 +25,7 @@ const standardFontIds = new WeakMap();
 // it and advances the document's version, which invalidates JS-side caches
 // (form field listings). Unknown methods count as mutating, so a missing
 // entry costs speed, never correctness.
-const readOnlyNativeMethods = new Set(['getPageIds', 'getPageCount', 'getSize', 'getBox', 'getRotation', 'getMetadata', 'hasViewerPreferences', 'getViewerPreference', 'contextObjectLimit', 'contextHeaderVersion', 'contextObjectState', 'contextObjectIsStream', 'readContextScalar', 'readContextObject', 'findAnnotationPage', 'customFontWidth', 'customFontHeight', 'customFontSizeAtHeight', 'validateTextOptions', 'formFields', 'formFieldsJson', 'formNeedsAppearance', 'formHasXFA', 'buttonCaptions', 'textWidgetInfos', 'isEncrypted', 'graphObject', 'graphReferences', 'graphRoot', 'hasPendingEmbeds']);
+const readOnlyNativeMethods = new Set(['getPageIds', 'getPageCount', 'getSize', 'getBox', 'getRotation', 'getMetadata', 'hasViewerPreferences', 'getViewerPreference', 'contextObjectLimit', 'contextHeaderVersion', 'contextObjectState', 'contextObjectIsStream', 'readContextScalar', 'readContextObject', 'findAnnotationPage', 'customFontWidth', 'customFontHeight', 'customFontSizeAtHeight', 'validateTextOptions', 'formFields', 'formFieldsJson', 'formNeedsAppearance', 'formHasXFA', 'buttonCaptions', 'textWidgetInfos', 'isEncrypted', 'graphObject', 'graphReferences', 'graphRoot', 'graphTrailer', 'hasPendingEmbeds']);
 const nativeVersions = nativeState.versions;
 // The wrapped methods live on one prototype between each NativeDocument
 // and its class prototype (built once), so tracking a document is cheap.
@@ -84,7 +84,22 @@ const AFRelationship = Object.freeze({ Source: 'Source', Data: 'Data', Alternati
 const pageIds = new WeakMap();
 const imageIds = new WeakMap();
 const embeddedPageIds = new WeakMap();
-const PageSizes = Object.freeze({ A4: [595.28, 841.89], Letter: [612, 792], Legal: [612, 1008], Tabloid: [792, 1224] });
+// pdf-lib's page sizes in PDF points (1/72 inch), same keys and order.
+const PageSizes = {
+  "4A0": [4767.87, 6740.79], "2A0": [3370.39, 4767.87], A0: [2383.94, 3370.39],
+  A1: [1683.78, 2383.94], A2: [1190.55, 1683.78], A3: [841.89, 1190.55], A4: [595.28, 841.89],
+  A5: [419.53, 595.28], A6: [297.64, 419.53], A7: [209.76, 297.64], A8: [147.4, 209.76],
+  A9: [104.88, 147.4], A10: [73.7, 104.88], B0: [2834.65, 4008.19], B1: [2004.09, 2834.65],
+  B2: [1417.32, 2004.09], B3: [1000.63, 1417.32], B4: [708.66, 1000.63], B5: [498.9, 708.66],
+  B6: [354.33, 498.9], B7: [249.45, 354.33], B8: [175.75, 249.45], B9: [124.72, 175.75],
+  B10: [87.87, 124.72], C0: [2599.37, 3676.54], C1: [1836.85, 2599.37], C2: [1298.27, 1836.85],
+  C3: [918.43, 1298.27], C4: [649.13, 918.43], C5: [459.21, 649.13], C6: [323.15, 459.21],
+  C7: [229.61, 323.15], C8: [161.57, 229.61], C9: [113.39, 161.57], C10: [79.37, 113.39],
+  RA0: [2437.8, 3458.27], RA1: [1729.13, 2437.8], RA2: [1218.9, 1729.13], RA3: [864.57, 1218.9],
+  RA4: [609.45, 864.57], SRA0: [2551.18, 3628.35], SRA1: [1814.17, 2551.18],
+  SRA2: [1275.59, 1814.17], SRA3: [907.09, 1275.59], SRA4: [637.8, 907.09], Executive: [521.86, 756],
+  Folio: [612, 936], Legal: [612, 1008], Letter: [612, 792], Tabloid: [792, 1224],
+};
 
 function finite(value, name) {
   if (typeof value !== 'number' || !Number.isFinite(value)) throw new TypeError(`${name} must be a finite number`);
@@ -403,6 +418,12 @@ class PDFPage {
   #fontColor = rgb(0, 0, 0);
 
   constructor(document, id, ref) { this.#document = document; this.#id = id; this.ref = ref ?? publicReference(document._native.pageReference(id)); pageIds.set(this, id); }
+  /** pdf-lib's low-level constructor. Pages belong to their document, so this returns the document's page with `ref`. */
+  static of(leafNode, ref, document) {
+    const page = document.getPages().find(candidate => candidate.ref.objectNumber === ref?.objectNumber && candidate.ref.generationNumber === ref?.generationNumber);
+    if (!page) throw new Error(`PDFPage.of: ${ref} is not a page of this document`);
+    return page;
+  }
   /** pdf-lib's PDFPageLeaf over this page's dictionary as it would be saved now; entry edits reach the page. */
   get node() { return this.#document.context.lookup(this.ref); }
   get doc() { return this.#document; }

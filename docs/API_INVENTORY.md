@@ -19,9 +19,9 @@ unique implementation. Symbols and built-in base-class members are excluded.
 - Exports: 311; shape-present-unverified: 311.
 - Members: 2114; declared public members: 1361.
 - Member instance-state-uninspected: 263.
-- Member missing: 137.
-- Member shape-present-unverified: 1714.
-- Upstream test files: 65; native Node test files: 50.
+- Member missing: 82.
+- Member shape-present-unverified: 1769.
+- Upstream test files: 65; native Node test files: 54.
 
 ## Export Matrix
 
@@ -90,21 +90,21 @@ unique implementation. Symbols and built-in base-class members are excluded.
 | `PDFArray` | shape-present-unverified | 17 | 0 | 0 |
 | `PDFArrayIsNotRectangleError` | shape-present-unverified | 0 | 0 | 0 |
 | `PDFBool` | shape-present-unverified | 7 | 0 | 0 |
-| `PDFButton` | shape-present-unverified | 20 | 1 | 3 |
+| `PDFButton` | shape-present-unverified | 20 | 0 | 3 |
 | `PDFCatalog` | shape-present-unverified | 28 | 0 | 1 |
-| `PDFCheckBox` | shape-present-unverified | 21 | 1 | 3 |
+| `PDFCheckBox` | shape-present-unverified | 21 | 0 | 3 |
 | `PDFContentStream` | shape-present-unverified | 14 | 0 | 2 |
 | `PDFContext` | shape-present-unverified | 21 | 0 | 4 |
 | `PDFCrossRefSection` | shape-present-unverified | 7 | 0 | 0 |
 | `PDFCrossRefStream` | shape-present-unverified | 17 | 0 | 2 |
 | `PDFDict` | shape-present-unverified | 18 | 0 | 1 |
 | `PDFDocument` | shape-present-unverified | 47 | 0 | 4 |
-| `PDFDropdown` | shape-present-unverified | 40 | 1 | 3 |
+| `PDFDropdown` | shape-present-unverified | 40 | 0 | 3 |
 | `PDFEmbeddedPage` | shape-present-unverified | 8 | 1 | 4 |
 | `PDFField` | shape-present-unverified | 15 | 1 | 3 |
 | `PDFFlateStream` | shape-present-unverified | 11 | 0 | 2 |
 | `PDFFont` | shape-present-unverified | 10 | 1 | 3 |
-| `PDFForm` | shape-present-unverified | 28 | 1 | 2 |
+| `PDFForm` | shape-present-unverified | 28 | 0 | 2 |
 | `PDFHeader` | shape-present-unverified | 4 | 0 | 0 |
 | `PDFHexString` | shape-present-unverified | 10 | 0 | 0 |
 | `PDFImage` | shape-present-unverified | 9 | 0 | 4 |
@@ -122,22 +122,22 @@ unique implementation. Symbols and built-in base-class members are excluded.
 | `PDFObjectStreamParser` | shape-present-unverified | 5 | 0 | 0 |
 | `PDFOperator` | shape-present-unverified | 5 | 0 | 0 |
 | `PDFOperatorNames` | shape-present-unverified | 0 | 0 | 0 |
-| `PDFOptionList` | shape-present-unverified | 34 | 1 | 3 |
-| `PDFPage` | shape-present-unverified | 50 | 2 | 3 |
+| `PDFOptionList` | shape-present-unverified | 34 | 0 | 3 |
+| `PDFPage` | shape-present-unverified | 50 | 1 | 3 |
 | `PDFPageEmbedder` | shape-present-unverified | 6 | 0 | 4 |
 | `PDFPageLeaf` | shape-present-unverified | 48 | 0 | 1 |
 | `PDFPageTree` | shape-present-unverified | 27 | 0 | 1 |
 | `PDFParser` | shape-present-unverified | 5 | 0 | 0 |
 | `PDFParsingError` | shape-present-unverified | 0 | 0 | 0 |
-| `PDFRadioGroup` | shape-present-unverified | 28 | 1 | 3 |
+| `PDFRadioGroup` | shape-present-unverified | 28 | 0 | 3 |
 | `PDFRawStream` | shape-present-unverified | 12 | 0 | 2 |
 | `PDFRef` | shape-present-unverified | 8 | 0 | 3 |
-| `PDFSignature` | shape-present-unverified | 16 | 2 | 3 |
+| `PDFSignature` | shape-present-unverified | 16 | 1 | 3 |
 | `PDFStream` | shape-present-unverified | 9 | 0 | 1 |
 | `PDFStreamParsingError` | shape-present-unverified | 0 | 0 | 0 |
 | `PDFStreamWriter` | shape-present-unverified | 2 | 0 | 0 |
 | `PDFString` | shape-present-unverified | 10 | 0 | 0 |
-| `PDFTextField` | shape-present-unverified | 48 | 1 | 3 |
+| `PDFTextField` | shape-present-unverified | 48 | 0 | 3 |
 | `PDFTrailer` | shape-present-unverified | 4 | 0 | 0 |
 | `PDFTrailerDict` | shape-present-unverified | 5 | 0 | 1 |
 | `PDFWidgetAnnotation` | shape-present-unverified | 37 | 0 | 1 |
