@@ -258,24 +258,66 @@ test('stream length changes reparse native bodies and record the oracle indirect
   assert.deepEqual(reports[0], ['abc', 'abc', 'abc']);
 });
 
-test('partial context bridge rejects unsupported existing graph access rather than returning fake views', async () => {
+test('context bridge edits and deletes pages through the engine', async () => {
   const document = await native.PDFDocument.create({ updateMetadata: false });
   const page = document.addPage();
   const context = document.context;
-  assert.throws(() => context.lookup(page.ref), /Reading existing native graph/);
-  assert.throws(() => context.assign(page.ref, context.obj({ Type: 'Page' })), /Editing existing native graph/);
-  assert.throws(() => context.delete(page.ref), /Deleting existing native graph/);
-  assert.throws(() => context.enumerateIndirectObjects(), /Enumerating the full native/);
-  assert.throws(() => context.largestObjectNumber, /Full document graph counters/);
+  assert.ok(context.lookup(page.ref) instanceof native.PDFPageLeaf);
+  assert.ok(context.enumerateIndirectObjects().some(([reference]) => reference === page.ref));
+  assert.ok(Number.isInteger(context.largestObjectNumber) && context.largestObjectNumber >= 1);
+  assert.throws(() => { context.trailerInfo = {}; }, /read-only/);
   const differentGeneration = native.PDFRef.of(page.ref.objectNumber, page.ref.generationNumber + 1);
   assert.equal(context.lookup(differentGeneration), undefined);
   assert.equal(context.delete(differentGeneration), false);
-  assert.throws(() => context.assign(differentGeneration, native.PDFNull), /Editing existing native graph/);
   const originalUser = context.register(context.obj({ BeforeLoad: true }));
   const loaded = await native.PDFDocument.load(await document.save(), { updateMetadata: false });
-  assert.throws(() => loaded.context.lookup(loaded.getPage(0).ref), /Reading existing native graph/);
+  assert.ok(loaded.context.lookup(loaded.getPage(0).ref) instanceof native.PDFPageLeaf);
   assert.equal(loaded.context.lookup(originalUser, native.PDFDict).lookup(native.PDFName.of('BeforeLoad')).asBoolean(), true);
   const own = loaded.context.register(loaded.context.obj({ LoadedAppend: true }));
   const parsed = await upstream.PDFDocument.load(await loaded.save(), { updateMetadata: false });
   assert.equal(parsed.context.lookup(oracleRef(own)).lookup(upstream.PDFName.of('LoadedAppend')).asBoolean(), true);
+});
+
+test('loaded documents expose trailerInfo and largestObjectNumber as pdf-lib does', async () => {
+  const fs = require('node:fs');
+  const path = require('node:path');
+  const directory = path.join(__dirname, '..', 'reference', 'pdf-lib', 'assets', 'pdfs');
+  if (!fs.existsSync(directory)) return;
+  let compared = 0;
+  for (const name of fs.readdirSync(directory).filter(file => file.endsWith('.pdf')).sort()) {
+    const bytes = fs.readFileSync(path.join(directory, name));
+    let theirs;
+    try { theirs = await upstream.PDFDocument.load(bytes, { ignoreEncryption: true, updateMetadata: false }); } catch { continue; }
+    const ours = await native.PDFDocument.load(bytes, { ignoreEncryption: true, updateMetadata: false });
+    for (const key of ['Root', 'Info', 'ID', 'Encrypt']) {
+      // pdf-lib reads only the first-page trailer of linearized files, which
+      // has no Info or ID; bm-pdf reads the document's (and its metadata with it).
+      if (name.startsWith('linearized') && (key === 'Info' || key === 'ID') && theirs.context.trailerInfo[key] === undefined) continue;
+      assert.equal(String(ours.context.trailerInfo[key]), String(theirs.context.trailerInfo[key]), `${name}: trailerInfo.${key}`);
+    }
+    // pdf-lib counts the objects it kept; bm-pdf also counts the file's
+    // cross-reference and object streams, so it can be larger, never smaller:
+    // numbers above it are free either way.
+    assert.ok(ours.context.largestObjectNumber >= theirs.context.largestObjectNumber, `${name}: largestObjectNumber`);
+    const fresh = ours.context.register(ours.context.obj({ Fresh: true }));
+    assert.equal(fresh.objectNumber, ours.context.largestObjectNumber, `${name}: register takes the next number`);
+    compared++;
+  }
+  assert.ok(compared >= 10);
+});
+
+test('a link annotation built with context.obj and register round-trips', async () => {
+  const document = await native.PDFDocument.create({ updateMetadata: false });
+  const page = document.addPage();
+  const { context } = document;
+  const link = context.register(context.obj({
+    Type: 'Annot', Subtype: 'Link', Rect: [10, 10, 110, 30], Border: [0, 0, 0],
+    A: { Type: 'Action', S: 'URI', URI: native.PDFString.of('https://example.com/') },
+  }));
+  page.node.set(native.PDFName.of('Annots'), context.obj([link]));
+  const parsed = await upstream.PDFDocument.load(await document.save());
+  const annots = parsed.getPage(0).node.Annots();
+  assert.equal(annots.size(), 1);
+  const action = parsed.context.lookup(annots.get(0)).lookup(upstream.PDFName.of('A'));
+  assert.equal(action.lookup(upstream.PDFName.of('URI')).decodeText(), 'https://example.com/');
 });

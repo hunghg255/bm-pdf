@@ -1,5 +1,8 @@
 'use strict';
 
+// Saves the native graph as it is, without first writing pending JS edits.
+const rawSave = document => require('../native-state').rawMethods.save.call(document._native);
+
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const { mkdirSync, writeFileSync } = require('node:fs');
@@ -197,7 +200,7 @@ test('failed raw-stream dictionary batches preserve native bytes and retained pa
   stream.dict.set(native.PDFName.of('Broken'), new Invalid());
   stream.contents[0] = 88;
   await assert.rejects(document.save());
-  assert.deepEqual(document._native.save(), original);
+  assert.deepEqual(rawSave(document), original);
   assert.equal(document.context.lookup(selected), stream);
   stream.dict.delete(native.PDFName.of('Broken'));
   const parsed = await upstream.PDFDocument.load(await document.save(), { updateMetadata: false });

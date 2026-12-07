@@ -108,16 +108,17 @@ test('native LZW dictionaries and block cursors match deterministic malformed so
 });
 
 test('native LZW adapter guards reject invalid code, state and buffer bounds before mutation', () => {
-  const binding = require('../zig-out/bm-pdf.node');
+  const binding = require('../binding');
   const reader = new native.LZWStream(new native.Stream(new Uint8Array(0)), undefined, 1);
   const state = reader.lzwState;
   const buffers = { values: Buffer.from(state.dictionaryValues.buffer), lengths: Buffer.from(state.dictionaryLengths.buffer), previous: Buffer.from(state.dictionaryPrevCodes.buffer), sequence: Buffer.from(state.currentSequence.buffer) };
   const metadata = { nextCode: 258, codeLength: 9, sequenceLength: 0, earlyChange: 1, previousCode: null };
   const before = Object.values(buffers).map(value => Buffer.from(value));
-  assert.throws(() => binding.stepLzwReader(buffers, metadata, 4096), /InvalidLzwReaderCode/);
-  assert.throws(() => binding.stepLzwReader(buffers, { ...metadata, nextCode: 0xfffffffe }, 65), /InvalidLzwReaderState/);
-  assert.throws(() => binding.stepLzwReader({ ...buffers, values: Buffer.alloc(0) }, metadata, 65), /InvalidLzwReaderArrays/);
-  assert.throws(() => binding.stepLzwReader({ ...buffers, lengths: Buffer.alloc(1) }, metadata, 65), /InvalidLzwReaderArrays/);
+  const step = (arrays, state, code) => binding.stepLzwReader(arrays.values, arrays.lengths, arrays.previous, arrays.sequence, state, code);
+  assert.throws(() => step(buffers, metadata, 4096), /InvalidLzwReaderCode/);
+  assert.throws(() => step(buffers, { ...metadata, nextCode: 0xfffffffe }, 65), /InvalidLzwReaderState/);
+  assert.throws(() => step({ ...buffers, values: Buffer.alloc(0) }, metadata, 65), /InvalidLzwReaderArrays/);
+  assert.throws(() => step({ ...buffers, lengths: Buffer.alloc(1) }, metadata, 65), /InvalidLzwReaderArrays/);
   assert.deepEqual(Object.values(buffers), before);
 });
 

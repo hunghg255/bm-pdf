@@ -78,7 +78,7 @@ test('text widget invalid layout and unsupported encoding leave page and field u
   const document = await native.PDFDocument.create();
   const page = document.addPage();
   const field = document.getForm().createTextField('text');
-  assert.throws(() => field.setFontSize(12), /MissingDAEntry/);
+  assert.throws(() => field.setFontSize(12), error => error instanceof native.MissingDAEntryError && error.message === 'No /DA (default appearance) entry found for field: text');
   field.setText('\u{1f4c4}');
   document.getForm().getDefaultFont();
   const before = await document.save({ updateFieldAppearances: false });

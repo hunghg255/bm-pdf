@@ -1,7 +1,7 @@
 'use strict';
 
 const { PDFRef } = require('./operators');
-const { formatPdfDocumentStructure } = require('./zig-out/bm-pdf.node');
+const { formatPdfDocumentStructure } = require('./binding');
 
 const units = text => Array.from({ length: text.length }, (_, index) => text.charCodeAt(index));
 const formatted = (kind, first, second = '') => formatPdfDocumentStructure(kind, units(first), units(second));

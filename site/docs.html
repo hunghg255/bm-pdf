@@ -1,0 +1,125 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Documentation · bm-pdf</title>
+<meta name="description" content="Install bm-pdf, move code from pdf-lib, and examples for every feature.">
+<link rel="icon" href="assets/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="assets/site.css">
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+{{HEADER}}
+<div class="docs">
+  <nav class="toc" aria-label="On this page">
+    <h2>Guide</h2>
+    <ul>
+      <li><a href="#install">Install</a></li>
+      <li><a href="#node">Node.js</a></li>
+      <li><a href="#browser">Browsers and bundlers</a></li>
+      <li><a href="#migrating">Moving from pdf-lib</a></li>
+      <li><a href="#platforms">Platforms</a></li>
+      <li><a href="#api">API reference</a></li>
+      <li><a href="#limits">Status and limits</a></li>
+      <li><a href="#troubleshooting">Troubleshooting</a></li>
+    </ul>
+    <h2>Examples</h2>
+    <ul>
+{{EXAMPLE_TOC}}
+    </ul>
+  </nav>
+  <main id="main" class="content">
+    <h1>Documentation</h1>
+    <p>bm-pdf creates and modifies PDF documents in Node.js and browsers. Its API is pdf-lib's: the same classes, methods, options and errors. The work happens in a PDF engine written in Zig, loaded as a native Node-API addon where one is available and as WebAssembly everywhere else.</p>
+
+    <h2 id="install">Install<a class="anchor" href="#install">#</a></h2>
+<pre><code>npm install bm-pdf</code></pre>
+    <p>The package contains the prebuilt native addons and the WebAssembly build; nothing is compiled during installation. Custom fonts also need fontkit, as in pdf-lib:</p>
+<pre><code>npm install @pdf-lib/fontkit</code></pre>
+    <p>Node.js 18.17 or later. Browsers need WebAssembly and ES modules (every current browser).</p>
+
+    <h2 id="node">Node.js<a class="anchor" href="#node">#</a></h2>
+{{CODE:node}}
+    <p>The library is ready as soon as it is required: there is nothing to initialize. ES module imports work too (<code>import { PDFDocument } from 'bm-pdf'</code>).</p>
+    <h3 id="engine">Which engine runs</h3>
+    <table>
+      <thead><tr><th>Situation</th><th>Engine</th></tr></thead>
+      <tbody>
+        <tr><td>Linux (glibc 2.17+), macOS, Windows on x64 or arm64</td><td>Prebuilt native addon</td></tr>
+        <tr><td>Other platforms (Alpine/musl, FreeBSD, 32-bit, …)</td><td>WebAssembly, automatically</td></tr>
+        <tr><td><code>BM_PDF_WASM=1</code></td><td>WebAssembly, always</td></tr>
+        <tr><td><code>BM_PDF_WASM=0</code></td><td>Native addon; loading fails with the addon's error instead of falling back</td></tr>
+        <tr><td><code>BM_PDF_WASM_PATH=/path/bm-pdf.wasm</code></td><td>Loads the WebAssembly module from that file</td></tr>
+      </tbody>
+    </table>
+    <p>Both engines produce identical bytes. The native addon is usually several times faster than WebAssembly (2–20 times in the benchmarks, depending on the workload).</p>
+
+    <h2 id="browser">Browsers and bundlers<a class="anchor" href="#browser">#</a></h2>
+    <p>In the browser the engine is a WebAssembly module, which has to be fetched and compiled before use. The browser build's default export, <code>init()</code>, does that once; the named exports are usable after it resolves.</p>
+{{CODE:browser}}
+    <p>Bundlers that follow the <code>browser</code> export condition (Vite, webpack 5, esbuild, Rollup with node-resolve) pick the browser build for <code>import … from 'bm-pdf'</code>. <code>init()</code> fetches <code>bm-pdf.wasm</code> next to the module. When your bundler moves assets, pass the URL it gives you:</p>
+{{CODE:bundler}}
+    <p><code>init()</code> also accepts a <code>Response</code>, the module's bytes or a compiled <code>WebAssembly.Module</code>. Without a bundler, import the module straight from a CDN or your own server:</p>
+{{CODE:cdn}}
+    <p>For custom fonts, load <code>@pdf-lib/fontkit</code> as you would with pdf-lib and pass it to <code>registerFontkit</code>.</p>
+    <p id="low-level">The browser build is one module: about 108 KB of JavaScript and 297 KB of WebAssembly, gzipped. pdf-lib's low-level classes (<code>PDFParser</code>, the embedders, <code>PDFPageLeaf</code>, the <code>PDFAcro*</code> classes, decode streams and utilities) are part of it and usable as soon as <code>init()</code> resolves.</p>
+
+    <h2 id="migrating">Moving from pdf-lib<a class="anchor" href="#migrating">#</a></h2>
+    <ol>
+      <li>Replace <code>pdf-lib</code> with <code>bm-pdf</code> in your imports and <code>package.json</code>.</li>
+      <li>In browser code, call <code>await init()</code> once before using the library.</li>
+      <li>Run your tests. That is all most applications need.</li>
+    </ol>
+    <p>Things that behave differently:</p>
+    <ul>
+{{DIFFERENCES}}
+    </ul>
+
+    <h2 id="platforms">Platforms<a class="anchor" href="#platforms">#</a></h2>
+    <table>
+      <thead><tr><th>Platform</th><th>Engine</th><th>Checked in CI</th></tr></thead>
+      <tbody>
+        <tr><td>Linux x64, arm64 (glibc 2.17+)</td><td>native</td><td>full test suite, installed package</td></tr>
+        <tr><td>macOS x64, arm64</td><td>native</td><td>full test suite, installed package</td></tr>
+        <tr><td>Windows x64, arm64</td><td>native</td><td>full test suite, installed package</td></tr>
+        <tr><td>Any other Node.js 18.17+</td><td>WebAssembly</td><td>full test suite on WebAssembly</td></tr>
+        <tr><td>Browsers</td><td>WebAssembly</td><td>end-to-end test in Chromium</td></tr>
+      </tbody>
+    </table>
+    <p>Every CI run also executes pdf-lib's own test suite (620 tests) and its 18 integration scripts (<code>apps/node</code>, rendered and compared with pdf-lib's output) against bm-pdf and installs the packed package on Node.js 18, 20 and 22.</p>
+
+    <h2 id="api">API reference<a class="anchor" href="#api">#</a></h2>
+    <p>bm-pdf exports the same names as pdf-lib 1.17.1, so <a href="https://pdf-lib.js.org/docs/api/">pdf-lib's API documentation</a> describes it. The package includes TypeScript declarations (pdf-lib's, with bm-pdf's additions); <code>bm-pdf/browser</code> has the browser build's. What bm-pdf adds:</p>
+    <table>
+      <thead><tr><th>Name</th><th>Where</th><th>What it does</th></tr></thead>
+      <tbody>
+        <tr><td><code>init(input?)</code></td><td>browser build (default and named export); Node.js (named export)</td><td>Loads the WebAssembly engine once and resolves to the library namespace. <code>input</code>: URL, <code>Response</code>, bytes or <code>WebAssembly.Module</code>. In Node.js the engine is ready on import and <code>init()</code> resolves at once, so code that calls it runs in both.</td></tr>
+        <tr><td><code>loadLowLevel()</code></td><td>browser build; Node.js (resolves at once)</td><td>Kept for code written against earlier versions, which loaded the low-level API separately; now only waits for <code>init()</code> (see <a href="#low-level">above</a>).</td></tr>
+        <tr><td><code>save({ compress })</code></td><td><code>PDFDocument.save</code>, <code>saveAsBase64</code></td><td>Flate-compresses the page content drawn with bm-pdf, as pdf-lib does: smaller files, slightly slower saves. Default: on in browsers, off in Node.js.</td></tr>
+        <tr><td><code>BM_PDF_WASM</code>, <code>BM_PDF_WASM_PATH</code></td><td>Node.js environment</td><td>Choose the engine; see <a href="#engine">Which engine runs</a>.</td></tr>
+      </tbody>
+    </table>
+
+    <h2 id="limits">Status and limits<a class="anchor" href="#limits">#</a></h2>
+{{LIMITS}}
+
+    <h2 id="troubleshooting">Troubleshooting<a class="anchor" href="#troubleshooting">#</a></h2>
+    <h3><code>bm-pdf: call init() before using the library</code></h3>
+    <p>Browser code used an export before <code>init()</code> resolved. Await <code>init()</code> first, for example in your application's startup code.</p>
+    <h3><code>failed to fetch WebAssembly module (404)</code></h3>
+    <p>The bundler did not copy <code>bm-pdf.wasm</code> next to the module. Import its URL explicitly as shown in <a href="#browser">Browsers and bundlers</a>, or copy <code>node_modules/bm-pdf/dist/bm-pdf.wasm</code> to your public folder and pass its URL to <code>init()</code>.</p>
+    <h3>Which engine am I running?</h3>
+    <p>Set <code>BM_PDF_WASM=0</code>: if the native addon cannot load on your platform, requiring bm-pdf throws the loader's error instead of falling back to WebAssembly.</p>
+    <h3>Something works in pdf-lib but not in bm-pdf</h3>
+    <p>That is a bug. Please <a href="https://github.com/hunghg255/bm-pdf/issues">open an issue</a> with the code (the <a href="playground.html">playground</a>'s Share button gives you a link) and, if you can, the PDF.</p>
+
+    <h2 id="examples">Examples<a class="anchor" href="#examples">#</a></h2>
+    <p>Each example runs in the <a href="playground.html">playground</a>, where you can edit it, see the PDF, and run the same code with pdf-lib to compare. <code>asset(name)</code> and <code>upload()</code> are playground helpers that return file bytes; in your code, read the file (<code>fs.readFile</code>, <code>fetch</code>, a file input).</p>
+{{EXAMPLES}}
+  </main>
+</div>
+{{FOOTER}}
+<script src="assets/site.js" defer></script>
+</body>
+</html>

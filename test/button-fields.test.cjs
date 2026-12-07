@@ -116,7 +116,7 @@ test('invalid push-button insertion and font size edits leave existing widgets u
   const document = await native.PDFDocument.create();
   const page = document.addPage();
   const button = document.getForm().createButton('button');
-  assert.throws(() => button.setFontSize(12), /MissingDAEntry/);
+  assert.throws(() => button.setFontSize(12), error => error instanceof native.MissingDAEntryError && error.code === 'MissingDAEntry' && error.message === 'No /DA (default appearance) entry found for field: button');
   button.addToPage('Caption', page);
   const before = await document.save();
   for (const invalid of [() => button.addToPage(null, page), () => button.addToPage('\u03a9', page), () => button.addToPage('Bad', page, { rotate: native.degrees(45) }), () => button.addToPage('Bad', page, { borderWidth: -1 }), () => button.addToPage('Bad', page, { x: '12' }), () => button.addToPage('Bad', page, { borderWidth: null }), () => button.addToPage('Bad', page, { textColor: null }), () => button.setFontSize(-1), () => button.setFontSize(NaN)]) {

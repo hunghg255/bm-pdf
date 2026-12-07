@@ -1,6 +1,6 @@
 'use strict';
 
-const binding = require('./zig-out/bm-pdf.node');
+const binding = require('./binding');
 
 class MethodNotImplementedError extends Error {
   constructor(className, methodName) { super(`Method ${className}.${methodName}() not implemented`); }
@@ -19,6 +19,9 @@ class PrivateConstructorError extends Error {
 
 const privateConstructor = {};
 const references = new Map();
+// Generation-0 references by object number: the same objects, found
+// without building their tag.
+const zeroReferences = new Map();
 const copyCharacters = (text, buffer, offset) => {
   for (let index = 0; index < text.length; index++) buffer[offset++] = text.charCodeAt(index);
   return text.length;
@@ -56,9 +59,15 @@ class PDFRef extends PDFObject {
     this.tag = `${objectNumber} ${generationNumber} R`;
   }
   static of(objectNumber, generationNumber = 0) {
+    if (generationNumber === 0) {
+      const known = zeroReferences.get(objectNumber);
+      if (known !== undefined) return known;
+    }
     const tag = `${objectNumber} ${generationNumber} R`;
     if (!references.has(tag)) references.set(tag, new PDFRef(privateConstructor, objectNumber, generationNumber));
-    return references.get(tag);
+    const reference = references.get(tag);
+    if (generationNumber === 0 && typeof objectNumber === 'number') zeroReferences.set(objectNumber, reference);
+    return reference;
   }
   clone() { return this; }
   toString() { return this.tag; }
@@ -79,6 +88,11 @@ class PDFInvalidObject extends PDFObject {
   }
 }
 
+function hugeNumberText(value) {
+  const exponent = parseInt(value.toString().split('+')[1], 10) - 20;
+  return (value / Math.pow(10, exponent)).toString() + '0'.repeat(exponent);
+}
+
 class PDFNumber extends PDFObject {
   #value;
   #text;
@@ -86,7 +100,15 @@ class PDFNumber extends PDFObject {
     super();
     if (typeof value !== 'number' || !Number.isFinite(value)) throw new TypeError('Expected a finite PDF number');
     this.#value = value;
-    this.#text = binding.formatPdfNumber(value);
+    // From 1e-6 up, below 1e21, JavaScript writes no exponent and pdf-lib
+    // writes numbers as JavaScript does. From 1e21 up pdf-lib rescales
+    // lossily; match it. Below 1e-6 the engine writes the exact decimal
+    // (pdf-lib's rewrite is lossy there, and broken for subnormals).
+    const magnitude = Math.abs(value);
+    this.#text = magnitude >= 1e21 ? hugeNumberText(value) : Number.isInteger(value) || magnitude >= 1e-6 ? String(value) : binding.formatPdfNumber(value);
+    // pdf-lib's fields, so deep equality distinguishes values as it does there.
+    this.numberValue = value;
+    this.stringValue = this.#text;
   }
   static of(value) { return new PDFNumber(value); }
   asNumber() { return this.#value; }
@@ -100,15 +122,19 @@ class PDFNumber extends PDFObject {
 const names = new Map();
 class PDFName extends PDFObject {
   #text;
-  constructor(value) {
+  constructor(enforcer, value) {
+    if (enforcer !== privateConstructor) throw new PrivateConstructorError('PDFName');
     super();
     this.#text = binding.formatPdfName(Array.from({ length: value.length }, (_, index) => value.charCodeAt(index)));
+    this.encodedName = this.#text;
   }
   static of(value) {
     if (typeof value !== 'string') throw new TypeError('Expected a PDF name string');
-    const decoded = value.replace(/#([0-9A-F]{2})/g, (_, hex) => String.fromCharCode(parseInt(hex, 16)));
-    if (!names.has(decoded)) names.set(decoded, new PDFName(decoded));
-    return names.get(decoded);
+    // Most names have no #xx escapes: looked up as they are.
+    const decoded = value.includes('#') ? value.replace(/#([0-9A-F]{2})/g, (_, hex) => String.fromCharCode(parseInt(hex, 16))) : value;
+    let name = names.get(decoded);
+    if (name === undefined) { name = new PDFName(privateConstructor, decoded); names.set(decoded, name); }
+    return name;
   }
   asBytes() {
     const decoded = this.#text.slice(1).replace(/#([0-9a-fA-F]{1,2})/g, (_, hex) => String.fromCharCode(parseInt(hex, 16)));
@@ -130,6 +156,7 @@ class PDFHexString extends PDFObject {
     super();
     if (typeof value !== 'string') throw new TypeError('Expected hexadecimal PDF string data');
     this.#value = value;
+    this.value = value;
   }
   static of(value) { return new PDFHexString(value); }
   static fromText(value) { return PDFHexString.of(binding.formatPdfText(value)); }
@@ -152,6 +179,7 @@ class PDFString extends PDFObject {
     super();
     if (typeof value !== 'string') throw new TypeError('Expected a PDF string');
     this.#value = value;
+    this.value = value;
   }
   static of(value) { return new PDFString(value); }
   static fromDate(date) {
@@ -254,3 +282,13 @@ api.PDFOperatorNames = Object.freeze({
   BeginText: 'BT', EndText: 'ET', MoveText: 'Td', MoveTextSetLeading: 'TD', NextLine: 'T*', SetCharacterSpacing: 'Tc', SetFontAndSize: 'Tf', SetTextHorizontalScaling: 'Tz', SetTextLineHeight: 'TL', SetTextRenderingMode: 'Tr', SetTextRise: 'Ts', SetWordSpacing: 'Tw', ShowText: 'Tj', ShowTextAdjusted: 'TJ', ShowTextLine: "'", ShowTextLineAndSpace: '"', Type3D0: 'd0', Type3D1: 'd1', BeginCompatibilitySection: 'BX', EndCompatibilitySection: 'EX',
 });
 module.exports = api;
+// The PDFName whose decoded value is `value` (PDFName.of without decoding
+// #xx escapes first), for names read from the engine. Not part of the API.
+Object.defineProperty(module.exports, 'nameOfDecoded', {
+  enumerable: false,
+  value(value) {
+    let name = names.get(value);
+    if (name === undefined) { name = new PDFName(privateConstructor, value); names.set(value, name); }
+    return name;
+  },
+});

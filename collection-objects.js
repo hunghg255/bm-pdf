@@ -1,6 +1,6 @@
 'use strict';
 
-const binding = require('./zig-out/bm-pdf.node');
+const binding = require('./binding');
 const { PDFObject, PDFNumber, PDFName, PDFNull } = require('./operators');
 
 function format(parts, dictionary) {
@@ -99,8 +99,7 @@ class PDFDict extends PDFObject {
   }
   clone(context) {
     const clone = PDFDict.withContext(context || this.context);
-    const entries = this.entries();
-    for (const [key, value] of entries) clone.set(key, value);
+    this.dict.forEach((value, key) => clone.set(key, value));
     return clone;
   }
   toString() {

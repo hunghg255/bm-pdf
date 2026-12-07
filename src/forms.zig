@@ -196,9 +196,12 @@ pub fn resolveKey(snapshot: *parser.Snapshot, dictionary: Object, key: []const u
     return snapshot.dereference(dictionary.get(key) orelse .null);
 }
 
+threadlocal var inherit_seen: [128]parser.Ref = undefined;
+
 fn inherit(snapshot: *parser.Snapshot, raw: Object, key: []const u8) !Object {
     var current = raw;
-    var seen: [128]parser.Ref = undefined;
+    // Not a local: safe builds would fill its 1 KiB on every call.
+    const seen = &inherit_seen;
     var count: usize = 0;
     var depth: usize = 0;
     while (true) {
@@ -249,11 +252,16 @@ pub fn defaultFont(snapshot: *parser.Snapshot, dictionary: Object, decode: Decod
     const raw = try resolveKey(snapshot, dictionary, "DA");
     if (raw != .string) return null;
     const text = try decode(snapshot.allocator, raw.string);
-    var tokens = std.mem.tokenizeAny(u8, text, " \t\r\n\x0c\x00");
     var font: []const u8 = "";
     var previous: []const u8 = "";
     var result: ?FontMatch = null;
-    while (tokens.next()) |token| {
+    var at: usize = 0;
+    while (true) {
+        while (at < text.len and daSpace(text[at])) at += 1;
+        if (at == text.len) break;
+        const token_start = at;
+        while (at < text.len and !daSpace(text[at])) at += 1;
+        const token = text[token_start..at];
         if (std.mem.eql(u8, token, "Tf") and std.mem.startsWith(u8, font, "/")) {
             if (std.fmt.parseFloat(f64, previous)) |size| {
                 if (std.math.isFinite(size)) result = .{ .text = text, .name = font, .size = size, .start = @intFromPtr(font.ptr) - @intFromPtr(text.ptr), .end = @intFromPtr(token.ptr) - @intFromPtr(text.ptr) + token.len };
@@ -265,9 +273,17 @@ pub fn defaultFont(snapshot: *parser.Snapshot, dictionary: Object, decode: Decod
     return result;
 }
 
+/// The separators of a default appearance string's tokens.
+fn daSpace(byte: u8) bool {
+    return switch (byte) {
+        ' ', '\t', '\r', '\n', 0x0c, 0 => true,
+        else => false,
+    };
+}
+
 fn qualifiedName(snapshot: *parser.Snapshot, raw: Object, allocator: Allocator, decode: Decoder) ![]const u8 {
     var parts: std.ArrayList([]const u8) = .empty;
-    var seen: std.AutoHashMapUnmanaged(parser.Ref, void) = .empty;
+    var seen: parser.objects.RefMap(void) = .empty;
     var current = raw;
     var missing = false;
     while (true) {
@@ -390,12 +406,12 @@ pub fn list(snapshot: *parser.Snapshot, allocator: Allocator, decode: Decoder) !
     if (roots == .null) return allocator.alloc(Field, 0);
     if (roots != .array) return error.InvalidFormFields;
     var output: std.ArrayList(Field) = .empty;
-    var active: std.AutoHashMapUnmanaged(parser.Ref, void) = .empty;
+    var active: parser.objects.RefMap(void) = .empty;
     for (roots.array) |raw| try visit(snapshot, raw, allocator, decode, &output, &active, 0);
     return output.toOwnedSlice(allocator);
 }
 
-fn visit(snapshot: *parser.Snapshot, raw: Object, allocator: Allocator, decode: Decoder, output: *std.ArrayList(Field), active: *std.AutoHashMapUnmanaged(parser.Ref, void), depth: usize) anyerror!void {
+fn visit(snapshot: *parser.Snapshot, raw: Object, allocator: Allocator, decode: Decoder, output: *std.ArrayList(Field), active: *parser.objects.RefMap(void), depth: usize) anyerror!void {
     if (depth >= 128) return error.FormTreeTooDeep;
     if (raw != .reference) return;
     if (active.contains(raw.reference)) return error.CyclicFormTree;
@@ -407,6 +423,8 @@ fn visit(snapshot: *parser.Snapshot, raw: Object, allocator: Allocator, decode: 
     var nonterminal = false;
     if (kids == .array) {
         for (kids.array) |kid| {
+            // pdf-lib normalizes a merged field/widget to /Kids [itself].
+            if (kid == .reference and std.meta.eql(kid.reference, raw.reference)) continue;
             const dictionary = try snapshot.dereference(kid);
             if (dictionary == .dictionary and dictionary.get("T") != null) nonterminal = true;
         }
@@ -415,8 +433,69 @@ fn visit(snapshot: *parser.Snapshot, raw: Object, allocator: Allocator, decode: 
         for (kids.array) |kid| try visit(snapshot, kid, allocator, decode, output, active, depth + 1);
         return;
     }
+    if (try terminalInfo(snapshot, raw, field, allocator, decode)) |info| try output.append(allocator, info);
+}
+
+/// Whether one of a field's widgets lacks a usable normal appearance (the
+/// listing's `needs_appearance`).
+fn widgetsNeedAppearance(snapshot: *parser.Snapshot, kind: Kind, widget_list: []const Object) !bool {
+    if (kind == .Signature) return false;
+    for (widget_list) |widget| {
+        if (kind == .CheckBox or kind == .RadioGroup) {
+            const appearance = try normalAppearance(snapshot, widget);
+            const state = try resolveKey(snapshot, try snapshot.dereference(widget), "AS");
+            if (appearance != .dictionary or (state == .name and appearance.get(state.name) == null)) return true;
+        } else {
+            const appearances = try resolveKey(snapshot, try snapshot.dereference(widget), "AP");
+            if (!try snapshot.isStream(appearances.get("N") orelse .null)) return true;
+        }
+    }
+    return false;
+}
+
+/// Whether a listed field would have `needs_appearance` set, walking the
+/// same fields as `list` without building their entries; stops at the first.
+pub fn anyNeedsAppearance(snapshot: *parser.Snapshot) !bool {
+    const form = try acroForm(snapshot);
+    const roots = try resolveKey(snapshot, form, "Fields");
+    if (roots == .null) return false;
+    if (roots != .array) return error.InvalidFormFields;
+    var active: parser.objects.RefMap(void) = .empty;
+    for (roots.array) |raw| if (try visitNeedsAppearance(snapshot, raw, &active, 0)) return true;
+    return false;
+}
+
+fn visitNeedsAppearance(snapshot: *parser.Snapshot, raw: Object, active: *parser.objects.RefMap(void), depth: usize) anyerror!bool {
+    if (depth >= 128) return error.FormTreeTooDeep;
+    if (raw != .reference) return false;
+    if (active.contains(raw.reference)) return error.CyclicFormTree;
+    try active.put(snapshot.allocator, raw.reference, {});
+    defer _ = active.remove(raw.reference);
+    const field = try snapshot.dereference(raw);
+    if (field != .dictionary) return false;
+    const kids = try resolveKey(snapshot, field, "Kids");
+    var nonterminal = false;
+    if (kids == .array) {
+        for (kids.array) |kid| {
+            if (kid == .reference and std.meta.eql(kid.reference, raw.reference)) continue;
+            const dictionary = try snapshot.dereference(kid);
+            if (dictionary == .dictionary and dictionary.get("T") != null) nonterminal = true;
+        }
+    } else if (kids != .null) return error.InvalidFieldKids;
+    if (nonterminal) {
+        for (kids.array) |kid| if (try visitNeedsAppearance(snapshot, kid, active, depth + 1)) return true;
+        return false;
+    }
     const flags = try fieldFlags(snapshot, raw);
-    const kind = (try fieldKind(snapshot, raw, flags)) orelse return;
+    const kind = (try fieldKind(snapshot, raw, flags)) orelse return false;
+    return widgetsNeedAppearance(snapshot, kind, try widgets(snapshot, raw));
+}
+
+/// The listing entry of the terminal field `raw` (dictionary `field`), or
+/// null when it is not a field kind the listing reports.
+fn terminalInfo(snapshot: *parser.Snapshot, raw: Object, field: Object, allocator: Allocator, decode: Decoder) !?Field {
+    const flags = try fieldFlags(snapshot, raw);
+    const kind = (try fieldKind(snapshot, raw, flags)) orelse return null;
     var info = Field{ .reference = raw.reference, .name = try qualifiedName(snapshot, raw, allocator, decode), .kind = kind, .flags = flags };
     const value = try inherit(snapshot, raw, "V");
     if (kind == .Text) {
@@ -432,13 +511,7 @@ fn visit(snapshot: *parser.Snapshot, raw: Object, allocator: Allocator, decode: 
     if (kind == .CheckBox and widget_list.len > 0) {
         if (try onValue(snapshot, widget_list[0])) |on| info.checked = value == .name and std.mem.eql(u8, on, value.name);
     }
-    if (kind != .Signature) for (widget_list) |widget| {
-        const appearance = try normalAppearance(snapshot, widget);
-        if (kind == .CheckBox or kind == .RadioGroup) {
-            const state = try resolveKey(snapshot, try snapshot.dereference(widget), "AS");
-            if (appearance != .dictionary or (state == .name and appearance.get(state.name) == null)) info.needs_appearance = true;
-        } else if (appearance != .stream) info.needs_appearance = true;
-    };
+    info.needs_appearance = try widgetsNeedAppearance(snapshot, kind, widget_list);
     if (kind == .RadioGroup) {
         const exports = try radioExports(snapshot, field);
         const on_values = try radioOnValues(snapshot, raw);
@@ -465,7 +538,24 @@ fn visit(snapshot: *parser.Snapshot, raw: Object, allocator: Allocator, decode: 
         };
         info.selected = try selected.toOwnedSlice(allocator);
     }
-    try output.append(allocator, info);
+    return info;
+}
+
+/// The listing entry of one terminal field, as `list` reports it; null when
+/// the field is not a terminal field of a listed kind.
+pub fn single(snapshot: *parser.Snapshot, reference: parser.Ref, allocator: Allocator, decode: Decoder) !?Field {
+    const raw: Object = .{ .reference = reference };
+    const field = try snapshot.dereference(raw);
+    if (field != .dictionary) return null;
+    const kids = try resolveKey(snapshot, field, "Kids");
+    if (kids == .array) {
+        for (kids.array) |kid| {
+            if (kid == .reference and std.meta.eql(kid.reference, reference)) continue;
+            const dictionary = try snapshot.dereference(kid);
+            if (dictionary == .dictionary and dictionary.get("T") != null) return null;
+        }
+    } else if (kids != .null) return error.InvalidFieldKids;
+    return terminalInfo(snapshot, raw, field, allocator, decode);
 }
 
 pub fn unicode(allocator: Allocator, text: []const u8) !Object {
@@ -523,6 +613,7 @@ pub fn create(snapshot: *parser.Snapshot, kind: Kind, name: []const u8, decode: 
             const kids = try resolveKey(snapshot, child_dictionary, "Kids");
             var branch = false;
             if (kids == .array) for (kids.array) |kid| {
+                if (kid == .reference and std.meta.eql(kid.reference, child.reference)) continue;
                 if ((try snapshot.dereference(kid)).get("T") != null) branch = true;
             };
             if (!branch) return error.FieldAlreadyExists;
@@ -650,4 +741,77 @@ pub fn apply(snapshot: *parser.Snapshot, edit: Edit, decode: Decoder) !void {
         else => unreachable,
     }
     try snapshot.replace(edit.reference, field);
+}
+
+/// Writes `fields` as JSON with the property names and values `formFields`
+/// gives JS through Node-API; false when a string is not valid UTF-8 or a
+/// number is not finite, which the JSON could not carry the same way.
+pub fn writeFieldsJson(writer: *std.Io.Writer, fields: []const Field) !bool {
+    try writer.writeByte('[');
+    for (fields, 0..) |field, index| {
+        if (index > 0) try writer.writeByte(',');
+        try writer.print("{{\"reference\":{{\"id\":{d},\"generation\":{d}}},\"name\":", .{ field.reference.id, field.reference.generation });
+        if (!try jsonString(writer, field.name)) return false;
+        try writer.print(",\"kind\":\"{s}\",\"flags\":{d},\"text\":", .{ @tagName(field.kind), field.flags });
+        if (field.text) |text| {
+            if (!try jsonString(writer, text)) return false;
+        } else try writer.writeAll("null");
+        try writer.writeAll(",\"maxLength\":");
+        if (field.max_length) |length| {
+            if (!try jsonNumber(writer, length)) return false;
+        } else try writer.writeAll("null");
+        try writer.writeAll(",\"alignment\":");
+        if (!try jsonNumber(writer, field.alignment)) return false;
+        try writer.print(",\"checked\":{},\"options\":", .{field.checked});
+        if (!try jsonStrings(writer, field.options)) return false;
+        try writer.writeAll(",\"selected\":");
+        if (!try jsonStrings(writer, field.selected)) return false;
+        try writer.print(",\"widgetCount\":{d},\"needsAppearance\":{}}}", .{ field.widget_count, field.needs_appearance });
+    }
+    try writer.writeByte(']');
+    return true;
+}
+
+fn jsonNumber(writer: *std.Io.Writer, value: f64) !bool {
+    if (!std.math.isFinite(value)) return false;
+    // Zig prints the shortest decimal that reads back as the same double.
+    if (value == 0) try writer.writeAll(if (std.math.signbit(value)) "-0" else "0") else try writer.print("{d}", .{value});
+    return true;
+}
+
+fn jsonStrings(writer: *std.Io.Writer, values: []const []const u8) !bool {
+    try writer.writeByte('[');
+    for (values, 0..) |value, index| {
+        if (index > 0) try writer.writeByte(',');
+        if (!try jsonString(writer, value)) return false;
+    }
+    try writer.writeByte(']');
+    return true;
+}
+
+fn jsonString(writer: *std.Io.Writer, value: []const u8) !bool {
+    if (!std.unicode.utf8ValidateSlice(value)) return false;
+    try writer.writeByte('"');
+    var start: usize = 0;
+    for (value, 0..) |byte, index| {
+        if (byte >= 0x20 and byte != '"' and byte != '\\') continue;
+        try writer.writeAll(value[start..index]);
+        try writer.print("\\u{x:0>4}", .{byte});
+        start = index + 1;
+    }
+    try writer.writeAll(value[start..]);
+    try writer.writeByte('"');
+    return true;
+}
+
+test "form field JSON matches the field listing" {
+    var buffer: [512]u8 = undefined;
+    var writer: std.Io.Writer = .fixed(&buffer);
+    const fields = [_]Field{.{ .reference = .{ .id = 7, .generation = 1 }, .name = "a\"b\\c\n\u{e9}", .kind = .Text, .flags = 4096, .text = "x", .max_length = 0.1, .alignment = 2, .options = &.{ "p", "q" }, .widget_count = 3, .needs_appearance = true }};
+    try std.testing.expect(try writeFieldsJson(&writer, &fields));
+    try std.testing.expectEqualStrings(
+        \\[{"reference":{"id":7,"generation":1},"name":"a\u0022b\u005cc\u000aé","kind":"Text","flags":4096,"text":"x","maxLength":0.1,"alignment":2,"checked":false,"options":["p","q"],"selected":[],"widgetCount":3,"needsAppearance":true}]
+    , writer.buffered());
+    writer = .fixed(&buffer);
+    try std.testing.expect(!try writeFieldsJson(&writer, &.{.{ .reference = .{ .id = 1 }, .name = "\xff", .kind = .Text, .flags = 0 }}));
 }

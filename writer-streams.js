@@ -3,7 +3,7 @@
 const { PDFName, PDFNumber, PDFRef } = require('./operators');
 const { PDFFlateStream } = require('./stream-objects');
 const { Cache } = require('./cache');
-const binding = require('./zig-out/bm-pdf.node');
+const binding = require('./binding');
 
 function objectOffset(number, offset) {
   const units = value => { const text = String(value); return Array.from({ length: text.length }, (_, index) => text.charCodeAt(index)); };

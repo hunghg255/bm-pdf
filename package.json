@@ -1,19 +1,108 @@
 {
   "name": "bm-pdf",
   "version": "0.1.0",
-  "description": "pdf-lib rewrite in Zig using napi-zig (in development)",
+  "description": "pdf-lib-compatible PDF library with a Zig engine for Node.js (native or WebAssembly) and browsers",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/hunghg255/bm-pdf.git"
+  },
+  "homepage": "https://github.com/hunghg255/bm-pdf#readme",
+  "bugs": {
+    "url": "https://github.com/hunghg255/bm-pdf/issues"
+  },
+  "keywords": [
+    "pdf",
+    "pdf-lib",
+    "zig",
+    "napi",
+    "wasm"
+  ],
   "main": "index.js",
   "scripts": {
-    "build": "zig build",
+    "build": "zig build -Doptimize=ReleaseSafe",
+    "build:debug": "zig build",
     "api:inventory": "node scripts/api-inventory.cjs",
     "api:check": "node scripts/api-inventory.cjs --check",
-    "test": "zig build test && zig build && node --test test/*.test.cjs"
+    "test:upstream": "node test/upstream/runner.cjs",
+    "test:apps": "node test/upstream/apps.cjs",
+    "test": "zig build test && zig build -Doptimize=ReleaseSafe && node --test test/*.test.cjs",
+    "build:wasm": "zig build -Dtarget=wasm32-wasi -Doptimize=ReleaseSmall -Dstrip=true -p zig-out-wasm && node scripts/copy-wasm.cjs",
+    "test:wasm": "node scripts/run-tests.cjs --wasm",
+    "build:browser": "node scripts/build-browser.cjs",
+    "test:browser": "node --test test/browser/run.cjs",
+    "bench": "node bench/compare.cjs",
+    "bench:browser": "node bench/run-browser.cjs",
+    "fetch:references": "node scripts/fetch-references.cjs",
+    "build:prebuilds": "node scripts/build-prebuilds.cjs",
+    "build:site": "node scripts/build-site.cjs",
+    "test:site": "node --test test/site/run.cjs",
+    "build:types": "node scripts/build-types.cjs",
+    "prepack": "node scripts/build-types.cjs",
+    "test:types": "node scripts/build-types.cjs && tsc -p test/types"
   },
   "engines": {
     "node": ">=18.17"
   },
-  "private": true,
   "devDependencies": {
-    "pdf-lib": "1.17.1"
-  }
+    "@codemirror/lang-javascript": "^6.2.5",
+    "@codemirror/theme-one-dark": "^6.1.3",
+    "@lezer/highlight": "^1.2.5",
+    "@lezer/javascript": "^1.5.7",
+    "@pdf-lib/fontkit": "^1.1.1",
+    "buffer": "^6.0.3",
+    "codemirror": "^6.0.2",
+    "esbuild": "^0.28.2",
+    "pdf-lib": "1.17.1",
+    "typescript": "^5.9.3"
+  },
+  "dependencies": {
+    "@emnapi/core": "^1.11.3",
+    "@emnapi/runtime": "^1.11.3"
+  },
+  "exports": {
+    ".": {
+      "types": "./types/index.d.ts",
+      "browser": "./dist/bm-pdf.browser.mjs",
+      "default": "./index.js"
+    },
+    "./browser": {
+      "types": "./types/browser.d.mts",
+      "default": "./dist/bm-pdf.browser.mjs"
+    },
+    "./browser.min": {
+      "types": "./types/browser.d.mts",
+      "default": "./dist/bm-pdf.browser.min.mjs"
+    },
+    "./bm-pdf.wasm": "./dist/bm-pdf.wasm",
+    "./package.json": "./package.json"
+  },
+  "browser": {
+    "./index.js": "./dist/bm-pdf.browser.mjs"
+  },
+  "files": [
+    "*.js",
+    "lowlevel/*.js",
+    "!scripts",
+    "prebuilds/*/bm-pdf.node",
+    "dist/bm-pdf.wasm",
+    "dist/bm-pdf.browser.mjs",
+    "dist/bm-pdf.browser.min.mjs",
+    "dist/bm-pdf.browser.min.mjs.map",
+    "dist/*.LEGAL.txt",
+    "browser/*.mjs",
+    "browser/*.cjs",
+    "!browser/entry.generated.mjs",
+    "types/",
+    "README.md",
+    "THIRD_PARTY_NOTICES.md"
+  ],
+  "sideEffects": [
+    "./dist/bm-pdf.browser.mjs",
+    "./dist/bm-pdf.browser.min.mjs",
+    "./browser/buffer-global.mjs"
+  ],
+  "publishConfig": {
+    "access": "public"
+  },
+  "types": "./types/index.d.ts"
 }

@@ -1142,3 +1142,165 @@ baseline does not close the complete source/API/type/test-case inventory gate.
   document context. Live trailerInfo/graph coherence, managed structures,
   enumeration/counters, writers, real fontkit, public types and browser/native
   platforms remain required. The original full rewrite goal remains open.
+
+## Object streams and cross-reference streams
+
+- Exported PDFObjectStream and PDFCrossRefStream on top of the existing
+  PDFFlateStream/Cache adapters. Object offsets/strings use the native document
+  structure formatter; cross-reference entry packing uses native `xref_stream.zig`
+  and keeps upstream's 32-bit shift/width quirks for large, negative, fractional
+  and non-finite values. Caches invalidate after each added entry.
+- Seven differential tests compare string/size/partial-target byte output against
+  pdf-lib 1.17.1 (upstream spec fixtures plus edge values), clone/context behavior,
+  empty-object-stream errors, encoded content via independent zlib inflation, and
+  a byte-identical PDF assembled from an object stream plus xref stream that both
+  engines load. Flate bytes are verified by decoding, not by matching pako output.
+- Toolchain note: renamed a test-local identifier that is a keyword in Zig 0.17.0.
+- Validation: zig build test, zig build, 288 Node tests and api:check pass on
+  Linux x64 (Zig 0.17.0, Node 22). Inventory now records 174 missing and 137
+  shape-present-unverified exports out of 311. PDFWriter/PDFStreamWriter, managed
+  structures, real fontkit, public types and browser/native platform gates remain.
+
+## PDFWriter and PDFStreamWriter
+
+- Exported PDFWriter and PDFStreamWriter for standalone contexts. They orchestrate
+  the native-formatted header, indirect objects, PDFCrossRefSection/trailer and
+  PDFObjectStream/PDFCrossRefStream classes exactly as upstream does, including
+  objectsPerTick yielding, objectsPerStream chunking, uncompressed placement of
+  streams/invalid objects/nonzero generations/Encrypt, and Size accounting.
+  Document-owned contexts still reject enumeration/counters (unchanged), so
+  `PDFDocument.save` keeps its native serializer and does not use these writers.
+- Five differential tests: classic and stream writers produce byte-identical
+  output to pdf-lib 1.17.1 for the upstream spec scene plus Info/ID, a generation-3
+  object, PDFInvalidObject, a content stream and many small objects, across
+  several objectsPerTick/objectsPerStream values; parsedObjects and setTimeout
+  yield counts match; encoded output inflates to upstream object/xref stream
+  contents and loads in both engines; protected helper/state shape matches.
+- Independent check: pypdf strict mode reads classic and stream-writer outputs
+  (`test-output/classic-writer.pdf`, `test-output/stream-writer.pdf`) and
+  extracts the expected text.
+- Validation: zig build test, zig build, 293 Node tests and api:check pass.
+  Inventory: 172 missing, 139 shape-present-unverified of 311 exports.
+  Document-context enumeration/counters, `useObjectStreams` save parity,
+  managed structures, real fontkit, public types and platform gates remain.
+
+## Upstream error classes
+
+- Exported all 36 remaining upstream error classes from `src/core/errors.ts` and
+  `src/api/errors.ts` (errors.js) with byte-identical messages, including the
+  upstream `contructor` lookup quirk in UnrecognizedStreamTypeError and the
+  PDFParsingError subclass hierarchy. They are real subclasses: pdf-lib 1.17.1's
+  ES5 build returns plain Error instances, so `instanceof` deliberately differs
+  while `message` and `String(error)` match.
+- Wired into existing paths instead of generic errors: encrypted load
+  (EncryptedPDFError), removePage on an empty document, foreign add/insert
+  pages, custom fonts without fontkit, mismatched embedPages sources, form
+  getField/typed getters, field-name validation (upstream's plain Error messages
+  for empty names/empty parts), FieldAlreadyExistsError with the upstream
+  conflicting partial name, rich-text reads and max-length set/text checks.
+- Three tests compare messages/String() against pdf-lib for these scenarios
+  (six name-conflict shapes, UTF-16 surrogate lengths, all typed getters) and
+  construct every exported class with upstream arguments; four older assertions
+  now expect the upstream classes.
+- Parser error classes are exported but the native parser still reports its own
+  error codes; mapping parser failures, upstream validator TypeError messages
+  (e.g. radio `assertIsOneOf`) and `ignoreEncryption` remain open.
+- Validation: zig build test, zig build, 296 Node tests and api:check pass.
+  Inventory: 136 missing, 175 shape-present-unverified of 311 exports.
+
+## Flag, character-code and constant enums
+
+- Exported AcroFieldFlags, AcroButtonFlags, AcroTextFlags, AcroChoiceFlags,
+  AnnotationFlags, CharCodes and ParseSpeeds as TypeScript-style numeric enums
+  with reverse mappings and upstream key order (including CharCodes Minus/Dash
+  aliasing and ParseSpeeds.Fastest = Infinity), plus RotationTypes and
+  StandardFontValues.
+- Two tests compare entries/order with pdf-lib and check that flags written by
+  native field edits decode with the exported values in upstream's reader.
+  ParseSpeeds is a constant only: `PDFDocument.load` still rejects `parseSpeed`.
+- Validation: zig build test, zig build, 298 Node tests and api:check pass.
+  Inventory: 127 missing, 184 shape-present-unverified of 311 exports. Next
+  candidates: upstream validators/utils (`assertIs`, `assertIsOneOf`, ...) and
+  their TypeError messages, Acro*/annotation low-level classes, page tree/leaf,
+  PDFObjectCopier/parsers, document-context enumeration and fontkit/platforms.
+
+## WebAssembly, browser bundle and production packaging
+
+- `npm run build:wasm` builds `dist/bm-pdf.wasm` (wasm32-wasi, ReleaseSafe, stripped: ~1 MB,
+  ~350 KB gzip; bounds/overflow checks stay on and failures trap as a JS
+  `RuntimeError` instead of corrupting memory; the only WASI import,
+  `random_get`, is supplied from `crypto.getRandomValues`)
+  through napi-zig/emnapi. `binding.js` picks the browser-installed binding,
+  the WebAssembly build (`BM_PDF_WASM=1`, or whenever no usable native addon
+  loads) or the local native addon. Node.js runs the module with emnapi's own
+  WASI shims, as browsers do, so `node:wasi` is not required.
+- Native buffer APIs that mutated buffers nested in structs (LZW reader state,
+  Flate back-references) take top-level buffers or return new bytes, since
+  emnapi copies back only top-level Buffer arguments.
+- `npm run build:browser` emits `dist/bm-pdf.browser.mjs` (+ minified/map): an
+  ES module whose default `init(url|Response|bytes|Module)` loads the engine and
+  fills the 184 named exports. A Playwright test drives Chromium through fonts
+  (standard and fontkit subsets), drawing, PNG/JPEG, forms, metadata,
+  attachments, load/edit/copy/embed/flatten; outputs are checked with pdf-lib
+  and poppler.
+- Package exports map `browser` conditions to the bundle; the native addon is
+  not published. An `npm pack` consumer smoke test installs the tarball into a
+  clean project, runs it from Node (WebAssembly fallback) and from an
+  esbuild bundle in Chromium.
+- Loading recovers malformed files like pdf-lib (object scan, merged trailers,
+  object streams, missing `endobj`, wrong `/Length`, catalog repair); the nine
+  pdf-lib asset PDFs in `test/fixtures/pdfs` load/edit/save with pdf-lib's
+  outcomes, and saved pages render pixel-identical to pdf-lib's with poppler.
+  Form appearance updates no longer re-snapshot the document per field
+  (726-field form: 234 s -> 1.5 s).
+- Memory: 600 create/draw/form/save + load/edit/save cycles plateau (native
+  ~93 MB RSS, WebAssembly ~190 MB RSS including the linear-memory high-water
+  mark, which WebAssembly cannot shrink).
+- Validation: zig build test, 307 native tests, 307 WebAssembly tests, the
+  Chromium e2e test and api:check pass.
+- Load/save options: `ignoreEncryption` (+ `isEncrypted`), `parseSpeed`,
+  `objectsPerTick` and `useObjectStreams: true` (native object streams and a
+  Flate cross-reference stream, renders identical to classic output) are
+  supported; option type errors match upstream. Default save keeps the loaded
+  file's format (see below). `updateMetadata`
+  checks Creator/CreationDate presence like upstream.
+- Known limits: browsers other than Chromium are not exercised;
+  `throwOnInvalidObject: true` and `capNumbers: true` are rejected; encrypted
+  files are not decrypted (as upstream); 127 upstream exports (mostly
+  low-level core classes) are missing; no `.d.ts`.
+
+## Lazy core and performance rewrite
+
+- Load indexes the cross-reference data and checks every object header; objects
+  are parsed on first use (lenient re-read on parse errors). A few rows that do
+  not point at their object are relocated by header scan (or dropped when the
+  object is absent) instead of rebuilding the whole file.
+- Save works on a layered snapshot (overrides over the loaded source) and copies
+  unmodified objects verbatim; streams with an indirect /Length are copied with
+  the length written direct. Files with object streams keep their unmodified
+  containers behind an uncompressed cross-reference stream (a container is
+  rewritten if any member changed or was removed). Natively the output is handed
+  to JS without a copy.
+- Drawing: rectangle/ellipse/line options cross Node-API as packed numbers
+  (through linear memory under wasm); content-stream numbers use a formatter
+  byte-identical to `{d}`; standard-font encoding/kerning use compile-time
+  tables; save scans each page's content once for font names.
+- PNG planes are deflated at the fastest level; custom fonts cache word
+  widths and encode without GPOS features.
+- Results and limits: [bench/RESULTS.md](bench/RESULTS.md). Native vs pdf-lib in
+  Node: 15-33x on load/save, forms and standard-font drawing; 3.6-5x on images
+  and custom fonts (deflate and fontkit bound). 100x is not reached: large
+  load/save is bound by copying the file in and out, drawing by one Node-API
+  call per operation.
+
+## Managed structures through PDFContext
+
+- `context.assign`/`delete`/in-place edits now reach the engine for pages, the
+  catalog and the page tree (entries, `Kids` order and new leaves, `Contents`
+  replacement), and for fonts, images and embedded pages (frozen as edited).
+  Generated objects are materialized to stored numbers when edited. A loaded
+  document keeps its page tree's number. Pages without their own `/Rotate` inherit
+  the page tree's, as in pdf-lib. Remaining difference: one generation per
+  object number.
+- `npm run test:apps` runs pdf-lib's 18 `apps/node` integration scripts under
+  both libraries and compares page counts, sizes and rendered pages (CI too).

@@ -6,3 +6,11 @@ node_modules/
 reference/
 .agent-guard/
 test-output/
+zig-out-wasm/
+dist/
+browser/entry.generated.mjs
+zig-out-prebuilds/
+prebuilds/
+*.tgz
+site-out/
+/types/

@@ -5,14 +5,27 @@ const Allocator = std.mem.Allocator;
 pub const max_decoded_size = 64 * 1024 * 1024;
 
 pub fn compress(allocator: Allocator, workspace: Allocator, bytes: []const u8) ![]u8 {
+    if (bytes.len <= small.limit) return small.zlib(allocator, bytes);
+    return compressLevel(allocator, workspace, bytes, .default);
+}
+
+const small = @import("deflate_small.zig");
+
+/// zlib at the fastest level: for regular data such as cross-reference rows.
+pub fn compressFast(allocator: Allocator, workspace: Allocator, bytes: []const u8) ![]u8 {
+    return compressLevel(allocator, workspace, bytes, .fastest);
+}
+
+fn compressLevel(allocator: Allocator, workspace: Allocator, bytes: []const u8, options: std.compress.flate.Compress.Options) ![]u8 {
     var output: std.Io.Writer.Allocating = .init(allocator);
     errdefer output.deinit();
     try output.ensureUnusedCapacity(64);
-    const window = try workspace.alloc(u8, std.compress.flate.max_window_len);
+    // Both are initialized by the compressor: no safety fill.
+    const window = (workspace.rawAlloc(std.compress.flate.max_window_len, .of(u8), @returnAddress()) orelse return error.OutOfMemory)[0..std.compress.flate.max_window_len];
     defer workspace.free(window);
-    const compressor = try workspace.create(std.compress.flate.Compress);
+    const compressor: *std.compress.flate.Compress = @ptrCast(@alignCast(workspace.rawAlloc(@sizeOf(std.compress.flate.Compress), .of(std.compress.flate.Compress), @returnAddress()) orelse return error.OutOfMemory));
     defer workspace.destroy(compressor);
-    compressor.* = try .init(&output.writer, window, .zlib, .default);
+    compressor.* = try .init(&output.writer, window, .zlib, options);
     try compressor.writer.writeAll(bytes);
     try compressor.finish();
     return output.toOwnedSlice();
@@ -54,7 +67,7 @@ pub fn decode(allocator: Allocator, stream: Object) ![]const u8 {
     const parameters = stream.get("DecodeParms") orelse Object.null;
     if (filters.len > 64) return error.TooManyStreamFilters;
     if (parameters == .array and parameters.array.len != filters.len) return error.InvalidDecodeParameters;
-    var arena = std.heap.ArenaAllocator.init(allocator);
+    var arena = @import("arena.zig").Arena.init(allocator);
     defer arena.deinit();
     const temporary = arena.allocator();
     var decoded_total: usize = 0;
@@ -62,15 +75,7 @@ pub fn decode(allocator: Allocator, stream: Object) ![]const u8 {
         if (item != .name) return error.InvalidStreamFilter;
         const params = if (parameters == .array) parameters.array[index] else parameters;
         if (named(item.name, "FlateDecode", "Fl")) {
-            var input = std.Io.Reader.fixed(data);
-            var window: [std.compress.flate.max_window_len]u8 = undefined;
-            var decompress = std.compress.flate.Decompress.init(&input, .zlib, &window);
-            data = decompress.reader.allocRemaining(temporary, .limited(max_decoded_size)) catch |failure| switch (failure) {
-                error.StreamTooLong => return error.DecodedStreamTooLarge,
-                error.ReadFailed => return error.InvalidFlateStream,
-                else => return failure,
-            };
-            if (std.hash.Adler32.hash(data) != decompress.container_metadata.zlib.adler) return error.InvalidFlateChecksum;
+            data = try inflate(temporary, data);
             data = try unpredict(temporary, data, params);
         } else if (named(item.name, "ASCIIHexDecode", "AHx")) {
             data = try asciiHex(temporary, data);
@@ -88,6 +93,35 @@ pub fn decode(allocator: Allocator, stream: Object) ![]const u8 {
         decoded_total += data.len;
     }
     return allocator.dupe(u8, data);
+}
+
+fn inflate(allocator: Allocator, data: []const u8) ![]const u8 {
+    // The direct decoder handles well-formed streams; whatever it rejects is
+    // decoded by std's decoder, and what that rejects decoded partially.
+    if (@import("inflate.zig").zlib(allocator, data, max_decoded_size)) |decoded| return decoded else |failure| {
+        if (failure == error.OutOfMemory) return error.OutOfMemory;
+    }
+    var input = std.Io.Reader.fixed(data);
+    var window: [std.compress.flate.max_window_len]u8 = undefined;
+    var decompress = std.compress.flate.Decompress.init(&input, .zlib, &window);
+    // Damaged streams decode as far as they go, and a wrong Adler-32
+    // checksum is ignored: pdf-lib's decoder (a port of pdf.js's) does the
+    // same, so objects stored before the damage in an object stream, often
+    // the catalog, can still be read.
+    var decoded: std.ArrayList(u8) = .empty;
+    errdefer decoded.deinit(allocator);
+    decompress.reader.appendRemaining(allocator, &decoded, .limited(max_decoded_size)) catch |failure| switch (failure) {
+        error.StreamTooLong => return error.DecodedStreamTooLarge,
+        // Damaged or truncated data: std's decoder keeps what it has
+        // buffered, so decode again with the direct decoder, which stops
+        // where the damage starts.
+        error.ReadFailed => {
+            decoded.clearAndFree(allocator);
+            return @import("inflate.zig").zlibPartial(allocator, data, max_decoded_size);
+        },
+        else => return failure,
+    };
+    return decoded.toOwnedSlice(allocator);
 }
 
 fn named(value: []const u8, full: []const u8, abbreviation: []const u8) bool {
@@ -287,26 +321,70 @@ pub fn unpredict(allocator: Allocator, data: []const u8, parameters: Object) ![]
     if (predictor < 10 or predictor > 15) return error.UnsupportedPredictor;
     if (data.len % (row_size + 1) != 0) return error.InvalidPredictorData;
     const rows = data.len / (row_size + 1);
-    const output = try allocator.alloc(u8, rows * row_size);
-    for (0..rows) |row| {
+    // Every byte is written below: no safety fill.
+    const output_size = rows * row_size;
+    const output: []u8 = if (output_size == 0) &.{} else (allocator.rawAlloc(output_size, .of(u8), @returnAddress()) orelse return error.OutOfMemory)[0..output_size];
+    // Rows of up to eight bytes (cross-reference streams) with the None or
+    // Up filter, the usual case, add a whole row at once (bytewise, in a
+    // word: the low seven bits of each byte, then the top bit).
+    const fast_rows = switch (row_size) {
+        inline 1...8 => |size| upRows(size, data, output, rows),
+        else => 0,
+    };
+    for (fast_rows..rows) |row| {
         const input = data[row * (row_size + 1) ..][0 .. row_size + 1];
-        if (input[0] > 4) return error.InvalidPredictorData;
-        for (0..row_size) |column| {
-            const left: u8 = if (column >= pixel_size) output[row * row_size + column - pixel_size] else 0;
-            const up: u8 = if (row > 0) output[(row - 1) * row_size + column] else 0;
-            const upper_left: u8 = if (row > 0 and column >= pixel_size) output[(row - 1) * row_size + column - pixel_size] else 0;
-            const correction: u8 = switch (input[0]) {
-                0 => 0,
-                1 => left,
-                2 => up,
-                3 => @intCast((@as(u16, left) + up) / 2),
-                4 => paeth(left, up, upper_left),
-                else => unreachable,
-            };
-            output[row * row_size + column] = input[column + 1] +% correction;
+        const samples = input[1..];
+        const target = output[row * row_size ..][0..row_size];
+        const previous: ?[]const u8 = if (row > 0) output[(row - 1) * row_size ..][0..row_size] else null;
+        const lead = @min(pixel_size, row_size);
+        switch (input[0]) {
+            0 => @memcpy(target, samples),
+            1 => {
+                @memcpy(target[0..lead], samples[0..lead]);
+                for (lead..row_size) |column| target[column] = samples[column] +% target[column - pixel_size];
+            },
+            2 => if (previous) |up| {
+                for (target, samples, up) |*byte, sample, above| byte.* = sample +% above;
+            } else @memcpy(target, samples),
+            3 => {
+                for (0..lead) |column| target[column] = samples[column] +% if (previous) |up| up[column] / 2 else 0;
+                for (lead..row_size) |column| {
+                    const above: u16 = if (previous) |up| up[column] else 0;
+                    target[column] = samples[column] +% @as(u8, @intCast((@as(u16, target[column - pixel_size]) + above) / 2));
+                }
+            },
+            4 => {
+                for (0..lead) |column| target[column] = samples[column] +% if (previous) |up| paeth(0, up[column], 0) else 0;
+                for (lead..row_size) |column| {
+                    const left = target[column - pixel_size];
+                    target[column] = samples[column] +% if (previous) |up| paeth(left, up[column], up[column - pixel_size]) else left;
+                }
+            },
+            else => return error.InvalidPredictorData,
         }
     }
     return output;
+}
+
+/// Reconstructs leading None and Up rows of `size` bytes a word at a time
+/// (bytewise sums: the low seven bits of each byte, then the top bit);
+/// returns how many rows it did.
+fn upRows(comptime size: usize, data: []const u8, output: []u8, rows: usize) usize {
+    const low: u64 = 0x7f7f7f7f7f7f7f7f;
+    var above: u64 = 0;
+    var row: usize = 0;
+    while (row < rows) : (row += 1) {
+        const input = data[row * (size + 1) ..][0 .. size + 1];
+        if (input[0] != 0 and input[0] != 2) break;
+        var word: [8]u8 = @splat(0);
+        word[0..size].* = input[1..].*;
+        const samples = std.mem.readInt(u64, &word, .little);
+        const value = if (input[0] == 0) samples else ((samples & low) +% (above & low)) ^ ((samples ^ above) & ~low);
+        std.mem.writeInt(u64, &word, value, .little);
+        output[row * size ..][0..size].* = word[0..size].*;
+        above = value;
+    }
+    return row;
 }
 
 fn readSample(row: []const u8, index: usize, bits: usize) u16 {
@@ -338,7 +416,7 @@ fn paeth(left: u8, up: u8, upper_left: u8) u8 {
 }
 
 test "PNG predictors reconstruct rows with independent filters" {
-    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    var arena = @import("arena.zig").Arena.init(std.testing.allocator);
     defer arena.deinit();
     var parameters = Object{ .dictionary = try arena.allocator().dupe(@import("objects.zig").Entry, &.{
         .{ .key = "Predictor", .value = .{ .integer = 15 } },
@@ -351,7 +429,7 @@ test "PNG predictors reconstruct rows with independent filters" {
 }
 
 test "stream encodings handle terminators partial groups repeats and LZW next-code sequences" {
-    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    var arena = @import("arena.zig").Arena.init(std.testing.allocator);
     defer arena.deinit();
     const allocator = arena.allocator();
     try std.testing.expectEqualSlices(u8, &.{ 0x61, 0x62, 0x30 }, try asciiHex(allocator, "61\x0062\t3>ignored"));
@@ -368,7 +446,7 @@ test "stream encodings handle terminators partial groups repeats and LZW next-co
 }
 
 test "TIFF predictors preserve packed padding and reconstruct big-endian samples" {
-    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    var arena = @import("arena.zig").Arena.init(std.testing.allocator);
     defer arena.deinit();
     const allocator = arena.allocator();
     const parameters = Object{ .dictionary = try allocator.dupe(@import("objects.zig").Entry, &.{
@@ -396,7 +474,7 @@ fn exerciseCompression(allocator: Allocator) !void {
     for (payloads) |bytes| {
         const compressed = compress(allocator, allocator, bytes) catch |failure| return if (failure == error.WriteFailed) error.OutOfMemory else failure;
         defer allocator.free(compressed);
-        var arena = std.heap.ArenaAllocator.init(allocator);
+        var arena = @import("arena.zig").Arena.init(allocator);
         defer arena.deinit();
         const dictionary = [_]@import("objects.zig").Entry{.{ .key = "Filter", .value = .{ .name = "FlateDecode" } }};
         const decoded = try decode(arena.allocator(), .{ .stream = .{ .dictionary = @constCast(&dictionary), .data = compressed } });
@@ -405,7 +483,7 @@ fn exerciseCompression(allocator: Allocator) !void {
 }
 
 fn exerciseFilters(allocator: Allocator) !void {
-    var arena = std.heap.ArenaAllocator.init(allocator);
+    var arena = @import("arena.zig").Arena.init(allocator);
     defer arena.deinit();
     const temporary = arena.allocator();
     const entries = try temporary.dupe(@import("objects.zig").Entry, &.{
@@ -421,4 +499,41 @@ fn exerciseFilters(allocator: Allocator) !void {
         .{ .key = "BitsPerComponent", .value = .{ .integer = 4 } },
     }) };
     _ = try unpredict(temporary, &.{ 0x32, 0x4f }, parameters);
+}
+
+test "PNG None and Up rows of up to eight bytes match bytewise reconstruction" {
+    var arena = @import("arena.zig").Arena.init(std.testing.allocator);
+    defer arena.deinit();
+    var prng = std.Random.DefaultPrng.init(5);
+    const random = prng.random();
+    for (1..11) |columns| {
+        var parameters_entries = [_]@import("objects.zig").Entry{ .{ .key = "Predictor", .value = .{ .integer = 12 } }, .{ .key = "Columns", .value = .{ .integer = @intCast(columns) } } };
+        const parameters = Object{ .dictionary = &parameters_entries };
+        var data: [40 * 11]u8 = undefined;
+        const rows = 40;
+        const input = data[0 .. rows * (columns + 1)];
+        random.bytes(input);
+        for (0..rows) |row| {
+            // Mostly None and Up, then a Sub or Average row midway.
+            input[row * (columns + 1)] = if (row == 30) 3 else if (row == 20) 1 else random.uintLessThan(u8, 3) & 2;
+        }
+        const output = try unpredict(arena.allocator(), input, parameters);
+        var expected: [40 * 10]u8 = undefined;
+        for (0..rows) |row| {
+            const samples = input[row * (columns + 1) + 1 ..][0..columns];
+            const target = expected[row * columns ..][0..columns];
+            for (target, samples, 0..) |*byte, sample, column| {
+                const up: u8 = if (row > 0) expected[(row - 1) * columns + column] else 0;
+                const left: u8 = if (column > 0) target[column - 1] else 0;
+                byte.* = switch (input[row * (columns + 1)]) {
+                    0 => sample,
+                    1 => sample +% left,
+                    2 => sample +% up,
+                    3 => sample +% @as(u8, @intCast((@as(u16, left) + up) / 2)),
+                    else => unreachable,
+                };
+            }
+        }
+        try std.testing.expectEqualSlices(u8, expected[0 .. rows * columns], output);
+    }
 }

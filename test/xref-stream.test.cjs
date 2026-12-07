@@ -5,7 +5,7 @@ const assert = require('node:assert/strict');
 const { deflateSync } = require('node:zlib');
 const upstream = require('pdf-lib');
 const { PDFDocument } = require('..');
-const { rewritePdf } = require('../zig-out/bm-pdf.node');
+const { rewritePdf } = require('../binding');
 const { asciiHex, ascii85, runLength, lzw } = require('./filter-fixtures.cjs');
 
 function indirect(id, body) {
@@ -155,12 +155,27 @@ test('latest classic revision overrides objects stored in an older object stream
   assert.equal(reopened.catalog.Pages().lookup(upstream.PDFName.of('Retained')).asNumber(), 42);
 });
 
-test('invalid compressed-object indices, offsets, row widths and compressed data fail', () => {
-  for (const options of [{ badIndex: true }, { badFirst: true }, { predictor: true, badDeflate: true }, { predictor: true, badChecksum: true }]) assert.throws(() => rewritePdf(makeXrefPdf(options)));
+async function loadOutcome(bytes) {
+  const result = [];
+  try { result.push({ pages: (await upstream.PDFDocument.load(rewritePdf(bytes))).getPageCount() }); } catch { result.push('throws'); }
+  const warn = console.warn;
+  const log = console.log;
+  console.warn = console.log = () => {};
+  try { result.push({ pages: (await upstream.PDFDocument.load(bytes)).getPageCount() }); } catch { result.push('throws'); } finally { console.warn = warn; console.log = log; }
+  return result;
+}
+
+// Damaged cross-reference or object streams send loading to the scanning
+// recovery path; the outcome must match pdf-lib's and never crash.
+test('invalid compressed-object indices, offsets, row widths and compressed data load or fail like upstream', async () => {
+  const cases = [{ badIndex: true }, { badFirst: true }, { predictor: true, badDeflate: true }, { predictor: true, badChecksum: true }].map(makeXrefPdf);
   const input = makeXrefPdf();
   for (const [search, replacement] of [['/W [1 4 2]', '/W [9 4 2]'], ['/W [1 4 2]', '/W [0 0 0]'], ['/Size 5', '/Size 9'], ['/First 9', '/First 0']]) {
     const source = input.toString('latin1');
     assert.ok(source.includes(search));
-    assert.throws(() => rewritePdf(Buffer.from(source.replace(search, replacement), 'latin1')));
+    cases.push(Buffer.from(source.replace(search, replacement), 'latin1'));
   }
+  const outcomes = [];
+  for (const bytes of cases) outcomes.push(await loadOutcome(bytes));
+  for (const [index, [native, reference]] of outcomes.entries()) assert.deepEqual(native, reference, `case ${index}`);
 });

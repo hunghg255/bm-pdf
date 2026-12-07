@@ -68,8 +68,8 @@ test('native field traversal matches all supported field kinds, hierarchy and in
     assert.deepEqual(report(form), report(expected));
     assert.deepEqual(native.TextAlignment, upstream.TextAlignment);
     assert.equal(form.getFieldMaybe('absent'), undefined);
-    assert.throws(() => form.getField('absent'), /No such/);
-    assert.throws(() => form.getTextField('approval'), /Unexpected field type/);
+    assert.throws(() => form.getField('absent'), native.NoSuchFieldError);
+    assert.throws(() => form.getTextField('approval'), native.UnexpectedFieldTypeError);
     assert.ok(form.getOptionList('choices.tags') instanceof native.PDFField);
     assert.equal(form.getOptionList('choices.tags') instanceof native.PDFDropdown, false);
     assert.equal(form.getTextField('person.name').getMaxLength(), 20);
@@ -124,8 +124,8 @@ test('field edits validate UTF-16 lengths and reject invalid changes atomically'
   field.setText('📄');
   field.setMaxLength(2);
   const before = await document.save(saveOptions);
-  assert.throws(() => field.setText('📄a'), /ExceededMaxLength/);
-  assert.throws(() => field.setMaxLength(1), /InvalidMaxLength/);
+  assert.throws(() => field.setText('📄a'), native.ExceededMaxLengthError);
+  assert.throws(() => field.setMaxLength(1), native.InvalidMaxLengthError);
   assert.throws(() => field.setAlignment(5));
   assert.throws(() => field.setText(null));
   assert.deepEqual(await document.save(saveOptions), before);

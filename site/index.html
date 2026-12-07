@@ -1,0 +1,70 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>bm-pdf: pdf-lib's API with a Zig engine</title>
+<meta name="description" content="Create and modify PDF documents in Node.js and browsers. The pdf-lib API, with a Zig engine as a native addon or WebAssembly.">
+<link rel="icon" href="assets/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="assets/site.css">
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+{{HEADER}}
+<main id="main">
+  <section class="hero">
+    <div>
+      <h1>pdf-lib's API.<br><em>A Zig engine</em> underneath.</h1>
+      <p class="lede">Create and modify PDF documents in Node.js and the browser. Code written for pdf-lib runs unchanged; parsing, drawing, fonts, images and saving run in Zig, as a native addon or WebAssembly.</p>
+      <div class="actions">
+        <a class="button" href="playground.html">Open the playground</a>
+        <a class="button secondary" href="docs.html">Read the docs</a>
+        <span class="install"><span class="prompt">$</span><code id="install-cmd">npm install bm-pdf</code><button type="button" data-copy="#install-cmd">Copy</button></span>
+      </div>
+    </div>
+    <figure class="sheet" style="margin:0">
+      {{HELLO_CODE}}
+      <figcaption class="caption"><span>hello.js</span><span>v{{VERSION}}</span></figcaption>
+    </figure>
+  </section>
+
+  <section class="band">
+    <div class="inner">
+      <h2>What you get</h2>
+      <p class="sub">The same classes, methods and options as pdf-lib 1.17.1, checked against pdf-lib's own test suite.</p>
+      <div class="features">
+        <div class="feature"><h3>Drop-in API</h3><p>Change the import from <code>pdf-lib</code> to <code>bm-pdf</code>. All 620 tests of pdf-lib's own suite pass against bm-pdf.</p></div>
+        <div class="feature"><h3>Native or WebAssembly</h3><p>Prebuilt addons for Linux, macOS and Windows on x64 and arm64. Everywhere else, including browsers, the same engine runs as WebAssembly.</p></div>
+        <div class="feature"><h3>Everything pdf-lib does</h3><p>Create, load, edit and save; text with standard or custom fonts; images; SVG paths; forms (create, fill, flatten); copy and embed pages; attachments; metadata.</p></div>
+        <div class="feature"><h3>Tolerant parser</h3><p>Loads damaged files seen in the wild: broken cross-reference tables, missing keywords, junk before the header. Size and nesting limits stop malicious input.</p></div>
+        <div class="feature"><h3>Lazy loading</h3><p>Objects are parsed when first used, and unchanged objects are saved byte for byte. Large documents load and save in milliseconds.</p></div>
+        <div class="feature"><h3>Checked output</h3><p>Output is checked with pdf-lib, pypdf, MuPDF and poppler, and the native and WebAssembly builds produce identical bytes.</p></div>
+      </div>
+    </div>
+  </section>
+
+  <section class="band" id="performance">
+    <div class="inner">
+      <h2>Performance</h2>
+      <p class="sub">How many times faster than pdf-lib 1.17.1 each workload runs: median of 15 runs in one process, Node.js 22, native addon. Hover a row for the times.</p>
+      <div class="table-scroll"><table class="speed" aria-label="Speedup over pdf-lib, Node.js native addon">
+        <thead><tr><th>Workload</th><th class="num hide-narrow">pdf-lib</th><th class="num hide-narrow">bm-pdf</th><th>Times faster</th></tr></thead>
+        <tbody>
+{{NODE_ROWS}}
+        </tbody>
+      </table></div>
+      <h3 style="margin-top:2.5rem">In the browser (WebAssembly, Chromium)</h3>
+      <div class="table-scroll"><table class="speed" aria-label="Speedup over pdf-lib, browser WebAssembly">
+        <thead><tr><th>Workload</th><th class="num hide-narrow">pdf-lib</th><th class="num hide-narrow">bm-pdf</th><th>Times faster</th></tr></thead>
+        <tbody>
+{{BROWSER_ROWS}}
+        </tbody>
+      </table></div>
+      <p class="note">From <a href="https://github.com/hunghg255/bm-pdf/blob/main/bench/RESULTS.md">bench/RESULTS.md</a>, which also lists what the numbers include and how to reproduce them. Results vary by machine; run the <a href="playground.html#example=benchmark">benchmark example</a> in the playground to compare in your own browser.</p>
+    </div>
+  </section>
+</main>
+{{FOOTER}}
+<script src="assets/site.js" defer></script>
+</body>
+</html>

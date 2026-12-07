@@ -51,7 +51,10 @@ pub fn catalogReference(snapshot: *parser.Snapshot) !parser.Ref {
 pub fn language(snapshot: *parser.Snapshot, bytes: []const u8) !void {
     const reference = try catalogReference(snapshot);
     const dictionary = try snapshot.dereference(.{ .reference = reference });
-    try snapshot.replace(reference, try parser.put(snapshot.allocator, dictionary, "Lang", .{ .string = try snapshot.allocator.dupe(u8, bytes) }));
+    // pdf-lib writes the language as a literal string, unescaped.
+    const text = try snapshot.allocator.dupe(u8, bytes);
+    try snapshot.string_formats.own.put(snapshot.allocator, @intFromPtr(text.ptr), .{ .literal = true, .raw = text });
+    try snapshot.replace(reference, try parser.put(snapshot.allocator, dictionary, "Lang", .{ .string = text }));
 }
 
 pub fn displayTitle(snapshot: *parser.Snapshot) !void {
