@@ -185,3 +185,54 @@ test('page copies follow JS edits to the page and what it references', async () 
   }
   assert.equal(results[0], results[1]);
 });
+
+test('a page copy takes inherited entries in place of null ones, as upstream', async () => {
+  const texts = [];
+  for (const implementation of [upstream, native]) {
+    const source = await implementation.PDFDocument.create({ updateMetadata: false });
+    const destination = await implementation.PDFDocument.create({ updateMetadata: false });
+    const context = source.context;
+    const name = implementation.PDFName.of;
+    const font = context.register(context.obj({ Type: 'Font', Subtype: 'Type1', BaseFont: 'Helvetica' }));
+    const parent = implementation.PDFPageTree.withContext(context);
+    parent.set(name('Resources'), context.obj({ Font: { F1: font } }));
+    parent.set(name('MediaBox'), context.obj([0, 0, 10, 20]));
+    parent.set(name('Rotate'), context.obj(90));
+    const page = implementation.PDFPageLeaf.fromMapWithContext(new Map(), context);
+    page.set(name('Type'), name('Page'));
+    page.set(name('Resources'), implementation.PDFNull);
+    page.set(name('Parent'), context.register(parent));
+    page.set(name('Contents'), context.register(context.flateStream('q Q')));
+    page.set(name('CropBox'), implementation.PDFNull);
+    const copy = implementation.PDFObjectCopier.for(context, destination.context).copy(page);
+    // The destinations number their own objects differently.
+    texts.push(copy.toString().replace(/\d+ 0 R/g, 'R').replace(/\s+/g, ' '));
+  }
+  assert.equal(texts[1], texts[0]);
+});
+
+// With every page read first, the first copies reach pages JS has lent out:
+// the engine stops for JS to check them and then carries on with the copy
+// it numbered (or numbers again, after edits).
+test('page copies that reach pages read beforehand are numbered as the JS copier does', async () => {
+  const { readFileSync } = require('node:fs');
+  for (const name of ['with_large_page_count.pdf', 'with_annots.pdf', 'us_constitution.pdf']) {
+    const bytes = readFileSync(`${__dirname}/../reference/pdf-lib/assets/pdfs/${name}`);
+    const results = [];
+    for (const [nativePath, edit] of [[true, false], [false, false], [true, true], [false, true]]) {
+      const source = await native.PDFDocument.load(bytes, { updateMetadata: false });
+      const destination = await native.PDFDocument.create({ updateMetadata: false });
+      const copier = native.PDFObjectCopier.for(source.context, destination.context);
+      if (!nativePath) copier.session = 0;
+      const nodes = source.getPages().map(page => page.node);
+      // An edit to a page the first copies reach, but not to those copied.
+      if (edit) nodes[nodes.length - 1].set(native.PDFName.of('Edited'), native.PDFNumber.of(1));
+      const refs = nodes.slice(0, 3).map(node => String(destination.context.register(copier.copy(node))));
+      results.push({ refs, bytes: Buffer.from(await destination.save({ useObjectStreams: false })) });
+    }
+    for (const [fast, slow] of [[results[0], results[1]], [results[2], results[3]]]) {
+      assert.deepEqual(fast.refs, slow.refs, name);
+      assert.ok(fast.bytes.equals(slow.bytes), name);
+    }
+  }
+});

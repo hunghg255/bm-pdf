@@ -257,6 +257,37 @@ const ContextCopy = struct {
     batch: ?*ImportBatch = null,
 };
 
+/// Which copy a suspended copy is, and the state it was numbered in: a
+/// retry resumes it only when all of this is unchanged.
+const SuspendKey = struct {
+    session: u32,
+    root: parser.Ref,
+    page: bool,
+    donor: *Document,
+    donor_token: u64,
+    donor_views: u64,
+};
+
+/// A copy that reached objects the donor's JS context lent out, numbered
+/// but not copied while JS checks those objects (Document.suspended_copy).
+const SuspendedCopy = struct {
+    key: SuspendKey,
+    first_number: u32,
+    /// context_max_id after the numbering.
+    numbered_to: u32,
+    pending: std.ArrayList(ContextCopier.Pending) = .empty,
+    /// The numbered objects (map entries to remove when undone).
+    visited: std.ArrayList(parser.Ref) = .empty,
+    /// copyPage: the references in the page's entries.
+    found: std.ArrayList(parser.Ref) = .empty,
+
+    fn deinit(self: *SuspendedCopy, allocator: Allocator) void {
+        self.pending.deinit(allocator);
+        self.visited.deinit(allocator);
+        self.found.deinit(allocator);
+    }
+};
+
 /// See Document.copyContextObject.
 const ContextCopier = struct {
     donor: *Document,
@@ -273,6 +304,9 @@ const ContextCopier = struct {
     /// False while walking a value the parser found free of page-tree
     /// dictionaries: no dictionary in it is a page.
     pages_possible: bool = true,
+    /// When an unchecked copy reaches lent objects: keep it numbered as
+    /// Document.suspended_copy (with this key) instead of undoing it.
+    suspend_as: ?SuspendKey = null,
 
     const inheritable = [_][]const u8{ "Resources", "MediaBox", "CropBox", "Rotate" };
 
@@ -341,7 +375,10 @@ const ContextCopier = struct {
         var visited: std.ArrayList(parser.Ref) = .empty;
         const first_number = self.target.context_max_id;
         try self.visit(temporary, root, &pending, &stack, &visited);
-        if (!try self.finish(temporary, &pending, &stack, &visited, first_number, null)) return null;
+        if (!try self.finish(temporary, &pending, &stack, &visited, null)) {
+            try self.suspendOrUndo(pending.items, visited.items, 0, first_number, &.{});
+            return null;
+        }
         return self.references.get(root).?;
     }
 
@@ -373,17 +410,21 @@ const ContextCopier = struct {
         if (found.items.len != 0) try stack.append(temporary, .{ .references = found.items });
         for (ancestors.items) |ancestor| try visited.append(temporary, ancestor);
         const skip = visited.items.len;
-        if (!try self.finish(temporary, &pending, &stack, &visited, first_number, .{ .root = root, .unnumbered = skip })) return .lent;
+        if (!try self.finish(temporary, &pending, &stack, &visited, .{ .root = root, .unnumbered = skip })) {
+            try self.suspendOrUndo(pending.items, visited.items, skip, first_number, found.items);
+            return .lent;
+        }
         return .{ .copied = found.items };
     }
 
     const Exempt = struct { root: parser.Ref, unnumbered: usize };
 
     /// Numbers what the stack reaches, then (unless the copy reaches lent
-    /// objects and is unchecked: then it is undone and false returned)
-    /// copies every pending object. `exempt`: the first `unnumbered`
-    /// visited entries were only read, and `root` was checked already.
-    fn finish(self: *ContextCopier, temporary: Allocator, pending: *std.ArrayList(Pending), stack: *std.ArrayList(Frame), visited: *std.ArrayList(parser.Ref), first_number: u32, exempt: ?Exempt) !bool {
+    /// objects and is unchecked: then false is returned, and the caller
+    /// suspends or undoes it) copies every pending object. `exempt`: the
+    /// first `unnumbered` visited entries were only read, and `root` was
+    /// checked already.
+    fn finish(self: *ContextCopier, temporary: Allocator, pending: *std.ArrayList(Pending), stack: *std.ArrayList(Frame), visited: *std.ArrayList(parser.Ref), exempt: ?Exempt) !bool {
         while (stack.items.len != 0) {
             const top = &stack.items[stack.items.len - 1];
             if (top.next == top.references.len) {
@@ -394,7 +435,6 @@ const ContextCopier = struct {
             top.next += 1;
             if (!self.references.contains(next)) try self.visit(temporary, next, pending, stack, visited);
         }
-        const numbered = if (exempt) |rule| rule.unnumbered else 0;
         if (!self.checked) {
             const lent = &self.target.context_copy_lent;
             lent.clearRetainingCapacity();
@@ -402,17 +442,18 @@ const ContextCopier = struct {
                 if (exempt) |rule| if (source.id == rule.root.id and source.generation == rule.root.generation) continue;
                 if (self.donor.lent_ids.contains(source.id)) try lent.appendSlice(self.target.allocator, &.{ source.id, source.generation });
             }
-            if (lent.items.len != 0) {
-                // Nothing is copied: the numbers and map entries are undone.
-                for (visited.items[numbered..]) |source| _ = self.references.remove(source);
-                self.target.context_max_id = first_number;
-                return false;
-            }
+            if (lent.items.len != 0) return false;
         }
+        try self.copyPending(pending.items);
+        return true;
+    }
+
+    /// Copies numbered objects into the batch.
+    fn copyPending(self: *ContextCopier, pending: []const Pending) !void {
         const owned = self.batch.arena.allocator();
-        try self.batch.graph.entries.ensureUnusedCapacity(owned, @intCast(pending.items.len));
+        try self.batch.graph.entries.ensureUnusedCapacity(owned, @intCast(pending.len));
         defer self.pages_possible = true;
-        for (pending.items) |item| {
+        for (pending) |item| {
             self.from_source = item.source;
             // The donor file's values the parser found plain are shared as
             // they are: copy would share all they hold (stream data, names,
@@ -422,7 +463,28 @@ const ContextCopier = struct {
             self.batch.graph.entries.putAssumeCapacity(item.target.id, .{ .generation = item.target.generation, .value = copied });
             self.batch.graph.max_id = @max(self.batch.graph.max_id, item.target.id);
         }
-        return true;
+    }
+
+    /// A copy that reached lent objects copies nothing yet: kept numbered
+    /// for a checked retry to resume when it may, else undone (its numbers
+    /// and map entries removed). `visited[0..unnumbered]` were only read.
+    fn suspendOrUndo(self: *ContextCopier, pending: []const Pending, visited: []const parser.Ref, unnumbered: usize, first_number: u32, found: []const parser.Ref) !void {
+        const target = self.target;
+        if (self.suspend_as) |key| keep: {
+            const allocator = target.allocator;
+            var kept: SuspendedCopy = .{ .key = key, .first_number = first_number, .numbered_to = target.context_max_id };
+            errdefer kept.deinit(allocator);
+            kept.pending = std.ArrayList(Pending).initCapacity(allocator, pending.len) catch break :keep;
+            kept.pending.appendSliceAssumeCapacity(pending);
+            kept.visited = std.ArrayList(parser.Ref).initCapacity(allocator, visited.len - unnumbered) catch break :keep;
+            kept.visited.appendSliceAssumeCapacity(visited[unnumbered..]);
+            kept.found = std.ArrayList(parser.Ref).initCapacity(allocator, found.len) catch break :keep;
+            kept.found.appendSliceAssumeCapacity(found);
+            target.suspended_copy = kept;
+            return;
+        }
+        for (visited[unnumbered..]) |source| _ = self.references.remove(source);
+        target.context_max_id = first_number;
     }
 
     fn visit(self: *ContextCopier, temporary: Allocator, source: parser.Ref, pending: *std.ArrayList(Pending), stack: *std.ArrayList(Frame), visited: *std.ArrayList(parser.Ref)) !void {
@@ -613,6 +675,12 @@ pub const Document = struct {
     lent_ids: std.AutoHashMapUnmanaged(u32, void) = .empty,
     /// The lent objects the last unchecked copyContextObject reached.
     context_copy_lent: std.ArrayList(u32) = .empty,
+    /// The last copy that stopped at lent objects, kept numbered for a
+    /// checked retry of it (see SuspendedCopy); undone by any other copy.
+    suspended_copy: ?SuspendedCopy = null,
+    /// How many graph views were dropped: values read from one are valid
+    /// while this is unchanged.
+    graph_views_dropped: u64 = 0,
     /// Set by callers for the length of one call: the JS side's version of
     /// this document (0: unknown). managedReference then answers from an
     /// index built once per version instead of scanning every page.
@@ -674,6 +742,7 @@ pub const Document = struct {
         self.context_copies.deinit(self.allocator);
         self.lent_ids.deinit(self.allocator);
         self.context_copy_lent.deinit(self.allocator);
+        if (self.suspended_copy) |*kept| kept.deinit(self.allocator);
         self.managed_index.deinit(self.allocator);
         if (self.source) |source| source.deinit(self.allocator);
         for (self.shared_sources.items) |source| source.deinit(self.allocator);
@@ -1524,6 +1593,7 @@ pub const Document = struct {
             view.arena.deinit();
             self.allocator.destroy(view);
             self.graph_view = null;
+            self.graph_views_dropped +%= 1;
         }
     }
 
@@ -1757,10 +1827,57 @@ pub const Document = struct {
         const slot = try self.context_copies.getOrPut(self.allocator, session);
         if (!slot.found_existing) slot.value_ptr.* = .{};
         const state = slot.value_ptr;
+        const key = suspendKey(session, reference, false, donor, donor_token);
+        if (self.takeSuspendedCopy(key, checked)) |taken| {
+            var kept = taken;
+            defer kept.deinit(self.allocator);
+            var copier = try self.contextCopier(state, donor, true);
+            defer copier.batch.graph.max_id = @max(copier.batch.graph.max_id, self.context_max_id);
+            try copier.copyPending(kept.pending.items);
+            return state.references.get(reference).?;
+        }
         if (state.references.get(reference)) |mapped| return mapped;
         var copier = try self.contextCopier(state, donor, checked);
-        defer copier.batch.graph.max_id = @max(copier.batch.graph.max_id, self.context_max_id);
+        // A suspended copy's numbers are not the batch's yet.
+        defer if (self.suspended_copy == null) {
+            copier.batch.graph.max_id = @max(copier.batch.graph.max_id, self.context_max_id);
+        };
+        if (donor_token != 0) copier.suspend_as = key;
         return copier.copyRoot(reference);
+    }
+
+    fn suspendKey(session: u32, root: parser.Ref, page: bool, donor: *Document, donor_token: u64) SuspendKey {
+        return .{ .session = session, .root = root, .page = page, .donor = donor, .donor_token = donor_token, .donor_views = donor.graph_views_dropped };
+    }
+
+    /// The suspended copy, when it is the copy `key` names and may resume
+    /// (a checked retry, nothing numbered since, the donor unchanged: same
+    /// version and graph view); any other suspended copy is undone.
+    fn takeSuspendedCopy(self: *Document, key: SuspendKey, checked: bool) ?SuspendedCopy {
+        var kept = self.suspended_copy orelse return null;
+        self.suspended_copy = null;
+        const old = kept.key;
+        const same = old.session == key.session and old.root.id == key.root.id and old.root.generation == key.root.generation and old.page == key.page and
+            old.donor == key.donor and old.donor_token == key.donor_token and old.donor_views == key.donor_views;
+        if (checked and same and self.context_max_id == kept.numbered_to) return kept;
+        self.undoSuspendedCopy(&kept);
+        return null;
+    }
+
+    fn undoSuspendedCopy(self: *Document, kept: *SuspendedCopy) void {
+        if (self.context_copies.getPtr(kept.key.session)) |state| for (kept.visited.items) |source| {
+            _ = state.references.remove(source);
+        };
+        // (Numbers given out since stay given out.)
+        if (self.context_max_id == kept.numbered_to) self.context_max_id = kept.first_number;
+        kept.deinit(self.allocator);
+    }
+
+    /// Undoes a suspended copy (for a caller that will not retry it).
+    pub fn discardSuspendedCopy(self: *Document) void {
+        var kept = self.suspended_copy orelse return;
+        self.suspended_copy = null;
+        self.undoSuspendedCopy(&kept);
     }
 
     /// The copier for a session's next copy: its import batch (reused while
@@ -1815,20 +1932,27 @@ pub const Document = struct {
         if (self == donor) return error.CopyIntoSameDocument;
         donor.managed_token = donor_token;
         defer donor.managed_token = 0;
+        const key = suspendKey(session, reference, true, donor, donor_token);
+        if (self.takeSuspendedCopy(key, checked)) |taken| {
+            var kept = taken;
+            defer kept.deinit(self.allocator);
+            var copier = try self.contextCopier(state, donor, true);
+            defer copier.batch.graph.max_id = @max(copier.batch.graph.max_id, self.context_max_id);
+            try copier.copyPending(kept.pending.items);
+            try writePageCopy(allocator, output, state, kept.found.items);
+            return .copied;
+        }
         var copier = try self.contextCopier(state, donor, checked);
-        defer copier.batch.graph.max_id = @max(copier.batch.graph.max_id, self.context_max_id);
+        // A suspended copy's numbers are not the batch's yet.
+        defer if (self.suspended_copy == null) {
+            copier.batch.graph.max_id = @max(copier.batch.graph.max_id, self.context_max_id);
+        };
+        if (donor_token != 0) copier.suspend_as = key;
         var found: std.ArrayList(parser.Ref) = .empty;
         defer found.deinit(self.allocator);
         const status: PageCopyStatus = switch (try copier.copyPage(reference, self.allocator, &found)) {
             .copied => |references| {
-                try output.ensureTotalCapacity(allocator, 8 + references.len * 12);
-                output.appendSliceAssumeCapacity(&.{ 0, 0, 0, 0 });
-                appendU32(output, @intCast(references.len));
-                for (references) |source| {
-                    appendU32(output, source.id);
-                    appendU32(output, source.generation);
-                    appendU32(output, state.references.get(source).?.id);
-                }
+                try writePageCopy(allocator, output, state, references);
                 return .copied;
             },
             .lent => .lent,
@@ -1836,6 +1960,18 @@ pub const Document = struct {
         };
         try output.appendSlice(allocator, &.{ @intFromEnum(status), 0, 0, 0 });
         return status;
+    }
+
+    /// copyContextPage's output for a copied page: see there.
+    fn writePageCopy(allocator: Allocator, output: *std.ArrayList(u8), state: *ContextCopy, references: []const parser.Ref) !void {
+        try output.ensureTotalCapacity(allocator, 8 + references.len * 12);
+        output.appendSliceAssumeCapacity(&.{ 0, 0, 0, 0 });
+        appendU32(output, @intCast(references.len));
+        for (references) |source| {
+            appendU32(output, source.id);
+            appendU32(output, source.generation);
+            appendU32(output, state.references.get(source).?.id);
+        }
     }
 
     fn appendU32(output: *std.ArrayList(u8), number: u32) void {

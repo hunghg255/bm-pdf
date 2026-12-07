@@ -810,6 +810,12 @@ pub const NativeDocument = struct {
         self._document.dropGraphView();
     }
 
+    /// Undoes a copy that stopped at lent objects and was kept numbered for
+    /// its retry (see Document.suspended_copy), when it will not be retried.
+    pub fn discardContextCopy(self: *NativeDocument) void {
+        self._document.discardSuspendedCopy();
+    }
+
     pub fn ensureCatalogObject(self: *NativeDocument) !@import("parser.zig").Ref {
         return self._document.ensureCatalogObject();
     }

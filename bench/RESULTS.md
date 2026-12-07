@@ -11,6 +11,23 @@ Every scenario runs repeatedly in one process, so caches that a real application
 - **copyPages**: the source document's parsed copy is reused by later `copyPages` calls while the source is unchanged (the scenario copies three times per run).
 - **load/save of large files**: freed large buffers are kept for the next load or save (up to 8 buffers, 256 MiB), so repeated large loads do not pay fresh page faults.
 
+## 2026-12-07: PDFObjectCopier's JS side and lent-object retries
+
+Copying every page of with_large_page_count.pdf after reading every page (`src.getPages().map(p => p.node)`, then `copier.copy(node)` for each), median of 6 interleaved rounds of 21 runs each, against the previous commit:
+
+| | before | after |
+|---|---|---|
+| native: copy every page | 17.0 ms | **13.5 ms** (−21%) |
+| native: of which in the engine | 10.1 ms | 8.6 ms |
+| native: of which in JS | 6.7 ms | 4.6 ms |
+| native: reading every page's node | 6.2 ms | 5.7 ms |
+| WebAssembly: copy every page | 22.7 ms | **19.1 ms** (−16%) |
+| WebAssembly: reading every page's node | 9.6 ms | 8.6 ms |
+
+- A copy that reaches objects JS has lent out (here the first page's annotations reach almost every page, all read beforehand) stops so JS can check them for edits. The engine used to undo that copy and number everything again on the retry; it now keeps the copy numbered and finishes it when the retry comes with nothing changed since (same document version and graph view, nothing numbered in between). Any other copy, or an error in the JS check, undoes it as before.
+- `copyPDFPage` builds the page's copy directly instead of cloning the page and then copying the clone; plain dictionaries and arrays are copied in one pass; each object is looked up once in the copier's map; references are checked first.
+- Names read from the engine are found by their bytes in a small cache, without making a string and looking it up.
+
 ## 2026-12-07: parser summaries for the copier
 
 The parser now notes, for each object it reads from the file, whether the object holds references, strings or page-tree dictionaries (/Type /Page, /Pages or /Catalog). The engine's copier uses that instead of walking each object three times: it no longer searches every object it reads for page-tree dictionaries, skips the reference walk for objects without references, and shares objects without references or strings (streams included) instead of copying them. In the parser, dictionary and array items that are names or plain integers are read without a recursive call, a repeated-key check is skipped for keys whose length and first byte no earlier key had, and names are scanned with one table lookup per byte.

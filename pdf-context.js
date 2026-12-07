@@ -128,6 +128,29 @@ function sameRead(kept, packed, contents) {
   return kept.length === packed.length - length && kept.compare(packed, 0, 6, 0, 6) === 0 && kept.compare(packed, 6 + length, packed.length, 6) === 0 && contents instanceof Uint8Array && packed.subarray(6, 6 + length).equals(contents);
 }
 
+// Names read from the engine, by their bytes: most names repeat (/Type,
+// /Font, resource names), and finding one by its bytes skips making a
+// string and looking that up. A slot is overwritten on a collision.
+const nameSlots = 1024;
+const nameCacheBytes = new Array(nameSlots);
+const nameCacheValues = new Array(nameSlots);
+function nameAt(packed, start, length) {
+  if (length > 32) return nameOfDecoded(packed.toString('latin1', start, start + length));
+  let hash = length;
+  for (let index = start; index < start + length; index++) hash = Math.imul(hash ^ packed[index], 0x01000193);
+  const slot = (hash >>> 0) & (nameSlots - 1);
+  const known = nameCacheBytes[slot];
+  if (known !== undefined && known.length === length) {
+    let same = true;
+    for (let index = 0; index < length; index++) if (known[index] !== packed[start + index]) { same = false; break; }
+    if (same) return nameCacheValues[slot];
+  }
+  const name = nameOfDecoded(packed.toString('latin1', start, start + length));
+  nameCacheBytes[slot] = Uint8Array.prototype.slice.call(packed, start, start + length);
+  nameCacheValues[slot] = name;
+  return name;
+}
+
 function streamBytes(contents) {
   if (contents instanceof Uint8Array) return contents;
   return Uint8Array.from({ length: contents.length }, (_, index) => contents.charCodeAt(index));
@@ -321,6 +344,16 @@ class PDFContext {
   // has lent out or written; those come back to be checked (and edits
   // written). Returns whether the next attempt may copy without asking.
   #checkCopyLent(dest, round) {
+    // The engine keeps the copy numbered for its retry: undo it if this
+    // throws (there is no retry then).
+    try {
+      return this.#checkCopyLentFor(dest, round);
+    } catch (error) {
+      dest._native.discardContextCopy();
+      throw error;
+    }
+  }
+  #checkCopyLentFor(dest, round) {
     const result = dest._native.contextCopyLent();
     let owned = false;
     const edited = [];
@@ -413,7 +446,12 @@ class PDFContext {
       switch (kind) {
         case 2: return packed[position++] ? PDFBool.True : PDFBool.False;
         case 3: { const value = view.getFloat64(position, true); position += 8; return PDFNumber.of(value); }
-        case 4: return nameOfDecoded(text());
+        case 4: {
+          const length = view.getUint32(position, true);
+          const start = position + 4;
+          position = start + length;
+          return nameAt(packed, start, length);
+        }
         case 5: return PDFString.of(text());
         case 6: return PDFHexString.of(text());
         case 7: { const id = view.getUint32(position, true); const generation = view.getUint32(position + 4, true); position += 8; return PDFRef.of(id, generation); }

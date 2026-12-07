@@ -368,7 +368,10 @@ only when a copy reaches them; edits found are written first and the copy is
 retried. Copied stream data shares the source file's bytes. The parser notes
 for each object it reads from the file whether it holds references, strings or
 page-tree dictionaries (`objects.Summary`); the copier skips the walks those
-notes answer, and shares objects without references or strings.
+notes answer, and shares objects without references or strings. A copy that
+stops at lent objects stays numbered (`Document.suspended_copy`) and is
+finished by the checked retry when nothing changed in between; anything else
+undoes it.
 
 The WebAssembly build uses its own allocator (`src/wasm_heap.zig`, the design
 of Zig's BrkAllocator) that grows linear memory by at least an eighth of its
