@@ -358,6 +358,20 @@ streams behind a cross-reference stream); `save({ useObjectStreams: false })`
 always writes a classic table and `save({ useObjectStreams: true })` packs objects
 into new compressed object streams. Benchmarks against pdf-lib, and what limits
 them, are in [bench/RESULTS.md](../bench/RESULTS.md).
+
+Between two loaded documents, the low-level `PDFObjectCopier` copies in the
+engine (`copyContextObject`, and `copyContextPage` for a page read from the
+source and not edited since): the objects the source's JS context would
+return, numbered in the JS copier's order, so the saved output is byte for
+byte the JS copier's. Objects JS has read (lent) are checked for pending edits
+only when a copy reaches them; edits found are written first and the copy is
+retried. Copied stream data shares the source file's bytes.
+
+The WebAssembly build uses its own allocator (`src/wasm_heap.zig`, the design
+of Zig's BrkAllocator) that grows linear memory by at least an eighth of its
+size (4 MiB minimum) instead of per allocation: each `memory.grow` costs
+milliseconds in V8 (detached views, collections brought forward by external
+memory pressure). std's page allocator is routed to it too.
 Unsupported drawing/save options fail
 explicitly. Metadata supports Unicode. Custom-font infrastructure accepts a
 caller-supplied fontkit-compatible instance with `registerFontkit(provider)` and

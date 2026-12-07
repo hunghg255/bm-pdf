@@ -1,9 +1,9 @@
 # Benchmark results
 
-Run on 2026-12-06 (updated), Node v22.23.5, 4 vCPU Linux container (shared and noisy: the same scenario varies by up to ±30% between runs); median of 15 runs after one warm-up.
+Run on 2026-12-07 (full rerun after the PDFObjectCopier and WebAssembly memory changes), Node v22.23.5, 4 vCPU Linux container (shared and noisy: the same scenario varies by up to ±30% between runs); median of 15 runs after one warm-up.
 pdf-lib 1.17.1 with default save options (object streams + compressed content). bm-pdf with defaults: a loaded file keeps its unmodified objects byte for byte (and its object streams, behind an uncompressed cross-reference stream); new page content is written uncompressed.
 
-Reproduce: `npm run build && npm run build:wasm && npm run build:browser`, then `node bench/compare.cjs 15` and `node bench/run-browser.cjs` (assets from `reference/pdf-lib/assets`, or set `BENCH_ASSETS`). The engine alone, without JS: `zig build bench -Doptimize=ReleaseSafe`, then `zig-out/bin/bench-load-save <file.pdf>`, `--text`, `--shapes`, `--png <file.png>`, `--copy <file.pdf>` or `--flatten <file.pdf>`.
+Reproduce: `npm run build && npm run build:wasm && npm run build:browser`, then `node bench/compare.cjs 15`, `node bench/run-browser.cjs` and `node bench/lowlevel.cjs 10` (assets from `reference/pdf-lib/assets`, or set `BENCH_ASSETS`). The engine alone, without JS: `zig build bench -Doptimize=ReleaseSafe`, then `zig-out/bin/bench-load-save <file.pdf>`, `--text`, `--shapes`, `--png <file.png>`, `--copy <file.pdf>` or `--flatten <file.pdf>`.
 
 Every scenario runs repeatedly in one process, so caches that a real application would also hit are warm after the first run:
 
@@ -24,7 +24,7 @@ Copy 100 pages of with_large_page_count.pdf (8.5 MB, 756 pages) with `copier.cop
 | save | 209 ms | 41 ms | **6 ms** | 9 ms |
 | peak RSS, 12 rounds without explicit GC | 252 MB | 532 MB | 326 MB | 211 MB |
 
-Every page (756), copy only, median of 5 interleaved rounds: pdf-lib 52–62 ms, bm-pdf native 32–35 ms, wasm 45 ms (wasm was 81–85 ms before the changes listed below, then 55 ms before the page and memory-growth changes; copying 100 pages is 1.6–1.8x faster than pdf-lib). With load and save (`node bench/compare.cjs`, new scenario): pdf-lib 538 ms, native 60 ms, wasm 105 ms.
+Every page (756), copy only, median of 5 interleaved rounds: pdf-lib 52–62 ms, bm-pdf native 32–35 ms, wasm 45 ms (wasm was 81–85 ms before the changes listed below, then 55 ms before the page and memory-growth changes; copying 100 pages is 1.6–1.8x faster than pdf-lib). With load and save (`node bench/compare.cjs`): pdf-lib 579–583 ms, native 57–72 ms, wasm 81–89 ms.
 
 Other changes behind these numbers:
 
@@ -78,80 +78,84 @@ Same machine type, but busier: pdf-lib itself ran 1.5–2x slower than in the 20
 | forms: flatten (form_to_flatten) | 23.0 ms | 1.4 ms | 16.4x |
 | library load (incl. wasm compile) | 43.9 ms | 85.7 ms | |
 
-The low-level API, now bm-pdf's own code (`lowlevel/`), against pdf-lib's same classes (median of 10, one process per engine):
+The low-level API, now bm-pdf's own code (`lowlevel/`), against pdf-lib's same classes: `node bench/lowlevel.cjs 10` (median of 10, one process per engine), rerun 2026-12-07 (pdf-lib's own times were about half those of the first run, so the machine was quieter). The copier row was 758 ms (pdf-lib), 892 ms (native) and 1702 ms (wasm) in the first run of this section, before the engine copied references:
 
 | Scenario | pdf-lib | bm-pdf native | bm-pdf wasm |
 |---|---|---|---|
-| PDFParser: parse normal.pdf (78 KB) | 6.5 ms | 5.4 ms | 12.1 ms |
-| PDFParser: parse with_large_page_count (8.5 MB) | 592 ms | 432 ms | 652 ms |
-| context.flateStream: deflate 1.4 MB content | 28.6 ms | 11.5 ms | 14.4 ms |
-| PngEmbedder.for + embed | 168 ms | 99.4 ms | 105 ms |
-| JpegEmbedder.for + embed | 0.02 ms | 0.02 ms | 0.10 ms |
-| svgPathToOperators (1000 commands) | not exported | 3.9 ms | 15.8 ms |
-| PDFObjectCopier: copy 100 pages | 758 ms | 892 ms | 1702 ms |
+| PDFParser: parse normal.pdf (78 KB) | 3.2 ms | 3.3 ms | 3.9 ms |
+| PDFParser: parse with_large_page_count (8.5 MB) | 223 ms | 172 ms | 223 ms |
+| context.flateStream: deflate 1.4 MB content | 11.0 ms | 5.1 ms | 9.7 ms |
+| PngEmbedder.for + embed | 88.4 ms | 54.6 ms | 67.6 ms |
+| JpegEmbedder.for + embed | 0.01 ms | 0.01 ms | 0.02 ms |
+| svgPathToOperators (1000 commands) | not exported | 1.8 ms | 2.0 ms |
+| PDFObjectCopier: load + copy 100 pages | 380 ms | 13.9 ms | 36.3 ms |
+| peak RSS | 187 MB | 339 MB | 341 MB |
 
 Fixed while measuring: a lookup of an object the context had already lent out read it back from the engine every time, and each `getPage(i)` re-serialized every lent object, so copying 100 loaded pages with `PDFObjectCopier` took 11.7 s (pdf-lib: 0.76 s); it now takes about 0.9 s. `PDFParser`'s fallback search for `endstream` went from 820 ms to about 430 ms on the 8.5 MB file. Memory: after 40 rounds of that copy scenario RSS stays at about 624 MB from round 10 on (the engine's retained buffers, not a leak); `node --expose-gc bench/soak.cjs 500` levels off at about 158 MB RSS, 10 MB heap.
 
 ## Node.js
 
-Four runs of `node bench/compare.cjs 15` back to back on the latest build. In three of them every scenario was above 30x (lowest: flatten 32.6x, fancy_fields 32.7x, fancy_fields 35.0x). In the fourth, every bm-pdf time was 1.5–1.8x its time in the other runs while pdf-lib's were not, and shapes (24.0x), copyPages (24.4x), fancy_fields (28.4x) and flatten (25.2x) fell below 30x. The first and fourth runs are shown in full.
+Two runs of `node bench/compare.cjs 15` back to back on the latest build (2026-12-07). Every scenario except the new `PDFObjectCopier` one is above 25x on native; the shortest ones (normal.pdf, fill every field, flatten: 0.1–0.9 ms) move between 26x and 42x from run to run. `PDFObjectCopier: every page` (load, copy all 756 pages with `copier.copy(page.node)`, save) is 8–10x native and 6.5–7x WebAssembly: loading and saving are as fast as in the other scenarios, the copy itself (32–45 ms) is about level with pdf-lib's copy (52 ms), because pdf-lib has already parsed every object at load while bm-pdf parses them during the copy.
 
-Earlier builds spent more CPU on the warm-pool thread (src/warm_pool.zig): it faulted in blocks that were then unmapped, up to 2 ms of CPU per copyPages run on a 4-vCPU machine. The thread now keeps the tail of a split block and up to 32 freed blocks per size, and prepares fewer blocks of a size whose freed blocks overflow; normal.pdf load + save went from 0.35–0.45 ms to 0.08–0.15 ms.
+Peak RSS is higher than in earlier runs (about 760 MB, was about 550 MB) because the process now also runs the PDFObjectCopier scenario 16 times; `node --expose-gc bench/soak.cjs 500` still levels off at about 157 MB RSS, 10 MB heap.
 
 Run 1:
 
 | Scenario | pdf-lib | bm-pdf native | bm-pdf wasm | native speedup | wasm speedup | size pdf-lib / bm-pdf |
 |---|---|---|---|---|---|---|
-| create: 100 pages of text | 59.5 ms | 1.4 ms | 5.3 ms | 43.5x | 11.3x | 41 KB / 335 KB |
-| create: 50 pages x 300 shapes | 323 ms | 6.8 ms | 14.4 ms | 47.7x | 22.4x | 460 KB / 2317 KB |
-| images: JPG + PNG(alpha) on 20 pages | 97.2 ms | 0.5 ms | 2.7 ms | 199.7x | 35.5x | 585 KB / 623 KB |
-| custom font: TTF subset, 20 pages | 165 ms | 1.6 ms | 7.4 ms | 100.9x | 22.1x | 15 KB / 113 KB |
-| load + save: normal.pdf (78 KB) | 5.1 ms | 0.1 ms | 2.0 ms | 53.2x | 2.5x | 66 KB / 76 KB |
-| load + edit + save: bixby_guide.pdf (24 MB) | 1221 ms | 22.3 ms | 52.4 ms | 54.7x | 23.3x | 21913 KB / 22485 KB |
-| load + save: with_large_page_count.pdf (8.5 MB) | 669 ms | 12.5 ms | 22.5 ms | 53.5x | 29.7x | 7259 KB / 8557 KB |
-| copyPages: us_constitution x 3 into a new doc | 30.8 ms | 0.8 ms | 3.1 ms | 37.5x | 10.1x | 1082 KB / 1128 KB |
-| forms: fill every text field (fancy_fields) | 29.3 ms | 0.8 ms | 1.4 ms | 35.0x | 21.1x | 89 KB / 122 KB |
-| forms: load + save 726-field combed form | 64.2 ms | 0.6 ms | 3.5 ms | 100.0x | 18.5x | 207 KB / 568 KB |
-| forms: flatten (form_to_flatten) | 10.3 ms | 0.3 ms | 0.5 ms | 37.5x | 20.2x | 31 KB / 37 KB |
-| module load | 86.3 ms | 8.8 ms | 26.8 ms |  |  |  |
-| peak RSS | 541 MB | 552 MB | 659 MB |  |  |  |
+| create: 100 pages of text | 53.3 ms | 1.1 ms | 4.7 ms | 47.1x | 11.4x | 41 KB / 335 KB |
+| create: 50 pages x 300 shapes | 285 ms | 6.0 ms | 12.8 ms | 47.8x | 22.2x | 460 KB / 2317 KB |
+| images: JPG + PNG(alpha) on 20 pages | 98.6 ms | 0.5 ms | 1.4 ms | 197.4x | 69.3x | 585 KB / 623 KB |
+| custom font: TTF subset, 20 pages | 151 ms | 1.8 ms | 10.4 ms | 85.3x | 14.6x | 15 KB / 113 KB |
+| load + save: normal.pdf (78 KB) | 4.8 ms | 0.1 ms | 0.3 ms | 42.3x | 14.4x | 66 KB / 76 KB |
+| load + edit + save: bixby_guide.pdf (24 MB) | 1119 ms | 20.3 ms | 46.1 ms | 55.1x | 24.3x | 21913 KB / 22485 KB |
+| load + save: with_large_page_count.pdf (8.5 MB) | 549 ms | 11.5 ms | 23.3 ms | 47.6x | 23.6x | 7259 KB / 8557 KB |
+| copyPages: us_constitution x 3 into a new doc | 22.5 ms | 0.8 ms | 1.6 ms | 29.5x | 13.9x | 1082 KB / 1128 KB |
+| PDFObjectCopier: every page of with_large_page_count.pdf | 583 ms | 56.6 ms | 81.4 ms | 10.3x | 7.2x | 7206 KB / 8264 KB |
+| forms: fill every text field (fancy_fields) | 22.6 ms | 0.8 ms | 1.4 ms | 29.6x | 16.5x | 89 KB / 122 KB |
+| forms: load + save 726-field combed form | 47.8 ms | 0.7 ms | 1.3 ms | 73.1x | 35.8x | 207 KB / 568 KB |
+| forms: flatten (form_to_flatten) | 8.0 ms | 0.3 ms | 0.6 ms | 29.9x | 14.4x | 31 KB / 37 KB |
+| module load | 88.7 ms | 12.4 ms | 32.2 ms |  |  |  |
+| peak RSS | 536 MB | 767 MB | 738 MB |  |  |  |
 
-Run 4 (bm-pdf slowed by the machine):
+Run 2:
 
 | Scenario | pdf-lib | bm-pdf native | bm-pdf wasm | native speedup | wasm speedup | size pdf-lib / bm-pdf |
 |---|---|---|---|---|---|---|
-| create: 100 pages of text | 67.8 ms | 1.4 ms | 5.2 ms | 48.1x | 13.0x | 41 KB / 335 KB |
-| create: 50 pages x 300 shapes | 313 ms | 13.1 ms | 17.6 ms | 24.0x | 17.7x | 460 KB / 2317 KB |
-| images: JPG + PNG(alpha) on 20 pages | 106 ms | 0.7 ms | 2.4 ms | 152.2x | 44.5x | 585 KB / 623 KB |
-| custom font: TTF subset, 20 pages | 174 ms | 3.1 ms | 7.2 ms | 55.5x | 24.1x | 15 KB / 113 KB |
-| load + save: normal.pdf (78 KB) | 6.5 ms | 0.2 ms | 2.1 ms | 39.6x | 3.1x | 66 KB / 76 KB |
-| load + edit + save: bixby_guide.pdf (24 MB) | 1287 ms | 30.5 ms | 40.8 ms | 42.3x | 31.5x | 21913 KB / 22485 KB |
-| load + save: with_large_page_count.pdf (8.5 MB) | 568 ms | 16.8 ms | 28.0 ms | 33.7x | 20.3x | 7259 KB / 8557 KB |
-| copyPages: us_constitution x 3 into a new doc | 32.6 ms | 1.3 ms | 3.8 ms | 24.4x | 8.6x | 1082 KB / 1128 KB |
-| forms: fill every text field (fancy_fields) | 32.7 ms | 1.2 ms | 1.8 ms | 28.4x | 18.3x | 89 KB / 122 KB |
-| forms: load + save 726-field combed form | 72.2 ms | 1.1 ms | 2.0 ms | 63.5x | 35.6x | 207 KB / 568 KB |
-| forms: flatten (form_to_flatten) | 10.4 ms | 0.4 ms | 0.8 ms | 25.2x | 13.7x | 31 KB / 37 KB |
-| module load | 66.6 ms | 13.2 ms | 23.3 ms |  |  |  |
-| peak RSS | 516 MB | 564 MB | 680 MB |  |  |  |
+| create: 100 pages of text | 49.6 ms | 1.1 ms | 4.8 ms | 45.6x | 10.4x | 41 KB / 335 KB |
+| create: 50 pages x 300 shapes | 280 ms | 6.0 ms | 12.5 ms | 46.4x | 22.3x | 460 KB / 2317 KB |
+| images: JPG + PNG(alpha) on 20 pages | 90.4 ms | 0.5 ms | 1.4 ms | 200.1x | 65.5x | 585 KB / 623 KB |
+| custom font: TTF subset, 20 pages | 142 ms | 2.9 ms | 10.2 ms | 49.5x | 13.9x | 15 KB / 113 KB |
+| load + save: normal.pdf (78 KB) | 4.7 ms | 0.2 ms | 0.4 ms | 27.3x | 12.4x | 66 KB / 76 KB |
+| load + edit + save: bixby_guide.pdf (24 MB) | 1076 ms | 22.0 ms | 45.5 ms | 48.8x | 23.6x | 21913 KB / 22485 KB |
+| load + save: with_large_page_count.pdf (8.5 MB) | 519 ms | 11.8 ms | 28.7 ms | 44.2x | 18.1x | 7259 KB / 8557 KB |
+| copyPages: us_constitution x 3 into a new doc | 25.3 ms | 0.8 ms | 1.7 ms | 30.1x | 14.5x | 1082 KB / 1128 KB |
+| PDFObjectCopier: every page of with_large_page_count.pdf | 579 ms | 72.1 ms | 89.4 ms | 8.0x | 6.5x | 7206 KB / 8264 KB |
+| forms: fill every text field (fancy_fields) | 22.8 ms | 0.9 ms | 1.3 ms | 26.5x | 17.9x | 89 KB / 122 KB |
+| forms: load + save 726-field combed form | 48.1 ms | 0.7 ms | 1.4 ms | 64.2x | 34.7x | 207 KB / 568 KB |
+| forms: flatten (form_to_flatten) | 8.2 ms | 0.3 ms | 0.6 ms | 28.4x | 13.4x | 31 KB / 37 KB |
+| module load | 46.6 ms | 12.7 ms | 26.4 ms |  |  |  |
+| peak RSS | 527 MB | 758 MB | 744 MB |  |  |  |
 
 ## Browser
 
-`node bench/run-browser.cjs`, Chromium 158.0.8127.88. The WebAssembly module is built with ReleaseSmall (278 KB gzipped instead of 418 KB for ReleaseSafe), the browser build compresses drawn page content by default, as pdf-lib does, and pdf-lib's low-level modules are a separate chunk loaded by `loadLowLevel()` (86 KB of JavaScript gzipped at startup instead of 236 KB). Measured against a ReleaseSafe module on the same machine, the times are within the run-to-run noise; compression adds about 4 ms to the 300-shapes scenario (2.3 MB of content). Library load (fetching and compiling the engine) went from 65–90 ms to about 30 ms, close to pdf-lib's.
+`node bench/run-browser.cjs`, Chromium 158.0.8127.88. The browser build is one module: 108 KB of JavaScript and 292 KB of WebAssembly gzipped (400 KB; pdf-lib: 202 KB). The WebAssembly module is built with ReleaseSmall and now has its own allocator, which grows linear memory in large steps (see the PDFObjectCopier section above). Library load (fetching and compiling the engine) varies between 30 and 50 ms here (pdf-lib: about 22 ms).
 
 | Scenario | pdf-lib | bm-pdf (wasm) | speedup |
 |---|---|---|---|
-| create: 100 pages of text | 68.6 ms | 5.8 ms | 11.8x |
-| create: 50 pages x 300 shapes | 278 ms | 23.0 ms | 12.1x |
-| images: JPG + PNG(alpha) on 20 pages | 100 ms | 2.1 ms | 47.6x |
-| custom font: TTF subset, 20 pages | 158 ms | 7.8 ms | 20.3x |
-| load + save: normal.pdf (78 KB) | 8.5 ms | 0.5 ms | 17.0x |
-| load + edit + save: bixby_guide.pdf (24 MB) | 2557 ms | 72.4 ms | 35.3x |
-| load + save: with_large_page_count.pdf (8.5 MB) | 1005 ms | 37.8 ms | 26.6x |
-| copyPages: us_constitution x 3 into a new doc | 35.7 ms | 6.2 ms | 5.8x |
-| forms: fill every text field (fancy_fields) | 58.8 ms | 1.6 ms | 36.8x |
-| forms: load + save 726-field combed form | 105 ms | 5.8 ms | 18.1x |
-| forms: flatten (form_to_flatten) | 20.3 ms | 0.6 ms | 33.8x |
-| library load (incl. wasm compile) | 20.9 ms | 30.9 ms | |
+| create: 100 pages of text | 66.0 ms | 6.2 ms | 10.6x |
+| create: 50 pages x 300 shapes | 276 ms | 22.5 ms | 12.3x |
+| images: JPG + PNG(alpha) on 20 pages | 104 ms | 1.9 ms | 54.5x |
+| custom font: TTF subset, 20 pages | 166 ms | 7.2 ms | 23.0x |
+| load + save: normal.pdf (78 KB) | 9.0 ms | 0.5 ms | 18.0x |
+| load + edit + save: bixby_guide.pdf (24 MB) | 2475 ms | 78.0 ms | 31.7x |
+| load + save: with_large_page_count.pdf (8.5 MB) | 936 ms | 37.3 ms | 25.1x |
+| copyPages: us_constitution x 3 into a new doc | 37.0 ms | 6.2 ms | 6.0x |
+| PDFObjectCopier: every page of with_large_page_count.pdf | 1008 ms | 95.8 ms | 10.5x |
+| forms: fill every text field (fancy_fields) | 51.9 ms | 1.8 ms | 28.8x |
+| forms: load + save 726-field combed form | 89.0 ms | 6.3 ms | 14.1x |
+| forms: flatten (form_to_flatten) | 16.7 ms | 0.6 ms | 27.8x |
+| library load (incl. wasm compile) | 21.8 ms | 50.0 ms | |
 
 ## Recent changes
 
