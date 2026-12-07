@@ -2,12 +2,12 @@
 
 // Text field appearances for ASCII text in a standard font are laid out
 // natively (src/text_layout.zig); the saved file must match the JavaScript
-// layout (text-layout.js) byte for byte.
+// layout (lib/text/layout.js) byte for byte.
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
-const nativeState = require('../native-state');
+const nativeState = require('../lib/native/state');
 const { PDFDocument, StandardFonts, TextAlignment } = require('..');
 
 const texts = ['', 'Benchmark value', 'a b  c', '  leading and trailing  ', 'tab\there', 'line one\nline two\r\nline three\fx', 'averyveryveryveryveryverylongwordwithoutanyspacesatallinsideit and more words after it to wrap around several lines of the field', 'café', 'x'.repeat(40), 'AV To Wa'];

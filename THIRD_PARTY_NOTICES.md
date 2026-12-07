@@ -4,7 +4,7 @@
 
 Native checkbox appearance geometry and behavior are adapted from the pinned
 Hopding/pdf-lib reference. Other API compatibility work also consults that source:
-the low-level classes in `lowlevel/` (parsers, embedders, page tree and AcroForm
+the low-level classes in `lib/lowlevel/` (parsers, embedders, page tree and AcroForm
 classes, drawing operations, utilities) are bm-pdf's own code written to behave
 like pdf-lib's; no compiled pdf-lib code ships in the package.
 The TypeScript declarations in the published package (`types/pdf-lib`) are

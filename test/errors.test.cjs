@@ -141,7 +141,7 @@ test('exported upstream error classes construct upstream messages', () => {
 
 test('native failures reach callers with readable messages, their code and pdf-lib error classes', async () => {
   const library = require('..');
-  const { humanize } = require('../native-errors.js');
+  const { humanize } = require('../lib/native/errors.js');
   assert.equal(humanize('InvalidXrefStream'), 'Invalid xref stream');
   assert.equal(humanize('MissingDAEntry'), 'Missing DA entry');
 

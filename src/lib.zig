@@ -958,7 +958,7 @@ pub const NativeDocument = struct {
     }
 
     /// The hot drawing calls with their options packed as numbers by
-    /// index.js (`packRectangle`/`packLine`): reading a JS object costs one
+    /// lib/index.js (`packRectangle`/`packLine`): reading a JS object costs one
     /// property lookup per field. `kind` is 0 rectangle, 1 ellipse, 2 line.
     pub fn drawPacked(self: *NativeDocument, id: u32, kind: u32, values: napi.TypedArray(f64), count: u32) !void {
         if (count > values.data.len) return error.InvalidPackedOptions;

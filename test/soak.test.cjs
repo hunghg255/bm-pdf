@@ -13,7 +13,7 @@ const assets = path.join(__dirname, '..', 'reference', 'pdf-lib', 'assets');
 const child = `
 const { soakIteration } = require(${JSON.stringify(path.join(__dirname, '..', 'bench', 'soak-iteration.cjs'))});
 (async () => {
-  const wasm = require(${JSON.stringify(path.join(__dirname, '..', 'binding.js'))}).wasmMemory !== undefined;
+  const wasm = require(${JSON.stringify(path.join(__dirname, '..', 'lib', 'native', 'binding.js'))}).wasmMemory !== undefined;
   const measure = async () => { global.gc(); await new Promise(r => setTimeout(r, 20)); global.gc(); return process.memoryUsage(); };
   for (let i = 0; i < 100; i++) await soakIteration(${JSON.stringify(assets)}, i);
   const before = await measure();

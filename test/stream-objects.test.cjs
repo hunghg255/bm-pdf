@@ -1,7 +1,7 @@
 'use strict';
 
 // Saves the native graph as it is, without first writing pending JS edits.
-const rawSave = document => require('../native-state').rawMethods.save.call(document._native);
+const rawSave = document => require('../lib/native/state').rawMethods.save.call(document._native);
 
 const { test } = require('node:test');
 const assert = require('node:assert/strict');

@@ -139,10 +139,12 @@ npm test                   # Zig unit tests + Node tests on the native addon
 npm run test:wasm          # Node tests on WebAssembly
 npm run test:upstream      # pdf-lib's own test suite
 npm run test:browser       # Playwright, Chromium
+npm run test:apps          # pdf-lib's apps/node integration scripts, rendered and compared
 npm run build:site && npm run test:site   # docs site and playground (site-out/)
 ```
 
-`docs/IMPLEMENTATION_NOTES.md` describes how the engine works and was
+`docs/ARCHITECTURE.md` describes the repository layout and how the layers fit
+together; `docs/IMPLEMENTATION_NOTES.md` describes how the engine works and was
 validated; `docs/API_INVENTORY.md` (`npm run api:inventory`) compares the
 exported API with pdf-lib's.
 

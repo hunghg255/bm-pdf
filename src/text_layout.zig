@@ -1,4 +1,4 @@
-//! text-layout.js for ASCII text in a standard font, step for step (same
+//! lib/text/layout.js for ASCII text in a standard font, step for step (same
 //! arithmetic in the same order, so the same numbers): the layouts of a
 //! text field's widgets computed without leaving native code. Anything
 //! else (other text, fonts or errors) returns null and the caller uses the

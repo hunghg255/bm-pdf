@@ -6,7 +6,7 @@ const { readFileSync } = require('node:fs');
 const path = require('node:path');
 const { PDFDocument, PDFTextField, PDFCheckBox, PDFDropdown, PDFOptionList, PDFRadioGroup } = require('..');
 
-const { versionOf } = require('../native-state');
+const { versionOf } = require('../lib/native/state');
 const assets = path.join(__dirname, '..', 'reference', 'pdf-lib', 'assets', 'pdfs');
 
 test('field edits keep the cached field listing equal to a fresh native listing', async () => {
