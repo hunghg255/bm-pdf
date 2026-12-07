@@ -10,12 +10,13 @@ Create and modify PDF documents in Node.js and browsers, with
 - **pdf-lib's API.** The same classes, functions and options as pdf-lib 1.17.1,
   and its TypeScript declarations. pdf-lib's own test suite (620 tests) runs
   against bm-pdf in CI and passes.
-- **Fast.** In Node.js the native engine is roughly 30–250 times faster than
-  pdf-lib on the [benchmark scenarios](bench/RESULTS.md) (creating, loading,
-  editing, copying pages, filling and flattening forms); the WebAssembly engine
-  8–80 times. Copying every page of a large file with the low-level
-  `PDFObjectCopier` (load, copy, save) is 11–13 times faster native and
-  8–10 times faster in WebAssembly (12 times in Chromium).
+- **Fast.** With the same default save options as pdf-lib (object streams,
+  compressed content) and files of about the same size, the native engine is
+  roughly 7–100 times faster than pdf-lib on the
+  [benchmark scenarios](bench/RESULTS.md) (creating, loading, editing, copying
+  pages, filling and flattening forms), the WebAssembly engine 4–60 times, and
+  4.5–43 times in Chromium. `save({ useObjectStreams: false, compress: false })`
+  is faster still, at the cost of larger files.
 - **Runs everywhere.** Prebuilt native addons for Linux, macOS and Windows on
   x64 and arm64; a WebAssembly build for every other Node.js platform and for
   browsers. In a browser the whole API downloads about 400 KB gzipped
@@ -80,12 +81,12 @@ resolves at once). `BM_PDF_WASM=1` forces the WebAssembly engine,
 Replace `pdf-lib` with `bm-pdf` in your imports; in browser code, `await init()`
 once. Differences to know about:
 
-- **Saved file size.** In browsers, page content you draw is Flate-compressed
-  as in pdf-lib (100 pages of text: 79 KB; pdf-lib: 103 KB). In Node.js it is
-  saved uncompressed by default, which is faster but makes text-heavy files
-  often 5–8 times larger (608 KB); `doc.save({ compress: true })` compresses
-  there too, and `{ compress: false }` turns it off in browsers. Loaded files
-  keep their unmodified objects byte for byte.
+- **Saved files** are written as pdf-lib writes them by default: objects in
+  object streams, drawn page content Flate-compressed with the same zlib
+  settings, so files come out about the same size. `useObjectStreams: false`
+  writes a classic cross-reference table; `compress: false` (a bm-pdf option)
+  leaves drawn content uncompressed, for the fastest saves. Unchanged objects of
+  a loaded file keep their text byte for byte.
 - **Errors** have a readable message and the engine's error name in
   `error.code` (for example `InvalidPdfHeader`). Where pdf-lib throws one of its
   error classes (`EncryptedPDFError`, `MissingDAEntryError`, …), bm-pdf throws

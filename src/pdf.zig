@@ -3997,7 +3997,7 @@ pub const Document = struct {
                     const end = if (segment < page.boundaries.items.len) page.boundaries.items[segment] else page.contents.items.len;
                     const segment_data = page.contents.items[start..end];
                     const segment_stream: parser.Object = if (compress_content and segment_data.len > 0)
-                        .{ .stream = .{ .dictionary = try temporary.dupe(@import("objects.zig").Entry, &.{.{ .key = "Filter", .value = .{ .name = "FlateDecode" } }}), .data = try @import("deflate_small.zig").zlibLarge(temporary, segment_data) } }
+                        .{ .stream = .{ .dictionary = try temporary.dupe(@import("objects.zig").Entry, &.{.{ .key = "Filter", .value = .{ .name = "FlateDecode" } }}), .data = try @import("zlib_deflate.zig").compress(temporary, temporary, segment_data) } }
                     else
                         .{ .stream = .{ .dictionary = &.{}, .data = segment_data } };
                     try contents.append(temporary, try snapshot.add(segment_stream));

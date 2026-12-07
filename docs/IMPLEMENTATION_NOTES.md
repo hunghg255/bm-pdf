@@ -102,10 +102,11 @@ all 14 standard fonts with WinAnsi/Symbol/ZapfDingbats encodings, rectangles/squ
 ellipses/circles, RGB/grayscale/CMYK colors, six
 Unicode metadata fields, creation/modification dates, document language, title-bar
 preference options and byte/base64 output. Loading is lazy: objects are parsed on
-first use, and save copies unmodified objects verbatim. Files without object
-streams are written with classic cross-reference tables; files with object streams
-keep their unmodified streams behind a cross-reference stream. New page drawing
-streams are uncompressed, while images, embedded Forms,
+first use, and save copies unmodified objects' text verbatim. As in pdf-lib,
+`save()` packs objects into object streams behind a cross-reference stream
+(`useObjectStreams: false` writes classic tables, `auto` in the engine keeps a
+loaded file's layout) and Flate-compresses new page drawing streams with zlib
+level 6 (`compress: false` leaves them uncompressed). Images, embedded Forms,
 custom font programs and ToUnicode maps use native Flate compression. Loaded files retain their original stream
 bytes (including compressed streams), unknown dictionaries, form objects and
 attachments. Editing appends isolated drawing streams, materializes inherited page
