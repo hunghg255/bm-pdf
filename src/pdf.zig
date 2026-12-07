@@ -1113,6 +1113,14 @@ pub const Document = struct {
         };
     }
 
+    /// Whether `reference` is a stored stream whose bytes are `bytes`, for
+    /// the JS context to check a lent stream without keeping a copy.
+    pub fn contextStreamMatches(self: *const Document, reference: parser.Ref, bytes: []const u8) bool {
+        const entry = self.contextEntry(reference.id) orelse return false;
+        if (entry.generation != reference.generation or entry.value != .stream) return false;
+        return std.mem.eql(u8, entry.value.stream.data, bytes);
+    }
+
     pub fn readContextObject(self: *const Document, allocator: Allocator, reference: parser.Ref) ![]ContextNode {
         const entry = self.contextEntry(reference.id);
         var nodes: std.ArrayList(ContextNode) = .empty;

@@ -11,6 +11,26 @@ Every scenario runs repeatedly in one process, so caches that a real application
 - **copyPages**: the source document's parsed copy is reused by later `copyPages` calls while the source is unchanged (the scenario copies three times per run).
 - **load/save of large files**: freed large buffers are kept for the next load or save (up to 8 buffers, 256 MiB), so repeated large loads do not pay fresh page faults.
 
+## 2026-12-07: low-level PDFObjectCopier
+
+Scenario: load with_large_page_count.pdf (8.5 MB), copy its first 100 pages with `PDFObjectCopier.for(src.context, dst.context).copy(page.node)`, save the destination; median of 12 runs, native addon.
+
+| | pdf-lib | bm-pdf before | bm-pdf now |
+|---|---|---|---|
+| load | 365 ms | 6.6 ms | 6.6 ms |
+| copy 100 pages | 38 ms | 398 ms | 106–125 ms |
+| save | 221 ms | 41 ms | 41 ms |
+| total | 624 ms | 446 ms | ~170 ms |
+| ArrayBuffers held during the copy | | 24 MB | 19 MB |
+
+What changed:
+
+- Objects lent from the native graph are read through one packed binary buffer per object (instead of a tree of JS values), and stay cached while the native document is unchanged.
+- Edit detection compares a snapshot of the lent object (values and identities) instead of serializing it; bytes are compared only when the snapshot differs. Plain streams that are only read do not keep a second copy of their bytes: an in-place edit is checked against the native copy.
+- A page's inherited attributes are collected in one walk up the page tree.
+
+Peak RSS of 12 back-to-back load/copy/save rounds is about 500 MB without explicit GC (pdf-lib: 234 MB) and 236 MB with `gc()` after each round: the difference is when V8 collects dropped documents whose memory is mostly native. Telling V8 about that memory (`napi_adjust_external_memory`) did not lower the peak, so it is not used. Keep a reference only as long as you need a document, and in tight loops over large files, run with `--expose-gc` and call `gc()` between files if the peak matters.
+
 ## 2026-12-07: own low-level code (no compiled pdf-lib modules)
 
 Same machine type, but busier: pdf-lib itself ran 1.5–2x slower than in the 2026-12-06 runs below, so compare speedups rather than milliseconds. `node bench/compare.cjs 15`:

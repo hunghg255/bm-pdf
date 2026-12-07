@@ -13,7 +13,7 @@ const nativeState = require('./native-state');
 const nativeVersions = nativeState.versions;
 
 // Native calls the context itself makes to read and write the graph.
-const bridgeMethod = /^(graph|readContext|contextObject|claimContext|nextContext|contextHeader)/;
+const bridgeMethod = /^(graph|readContext|contextObject|contextStream|claimContext|nextContext|contextHeader)/;
 // Native calls that only add page content; borrowed objects need no refresh.
 // The page list (getPageIds, getPageCount) cannot change through edits to
 // lent objects (the page tree nodes are managed), so reading it skips the
@@ -42,14 +42,67 @@ function serializeObject(object) {
   return data;
 }
 
-function equalNode(first, second) {
-  const value = first.value;
-  const other = second.value;
-  return first.count === second.count && value.kind === other.kind && value.flag === other.flag && Object.is(value.number, other.number) && value.reference.id === other.reference.id && value.reference.generation === other.reference.generation && value.data.equals(other.data);
-}
-
 function serializeBorrowed(object) {
   return serializeObject(object instanceof PDFRawStream ? PDFRawStream.of(object.dict.clone(), object.contents) : object);
+}
+
+// The containers and values of a lent object, in a fixed walk order: if
+// none was replaced and no stream's bytes changed, the object is as it was
+// read, without serializing it. (A changed walk is confirmed by comparing
+// bytes, so replacing a value with an equal one is not an edit.)
+function snapshotOf(object) {
+  const items = [];
+  const walk = value => {
+    items.push(value);
+    if (value instanceof PDFRawStream) { items.push(value.contents); walk(value.dict); } else if (value instanceof PDFDict) {
+      items.push(value.dict, value.dict.size);
+      for (const [key, entry] of value.dict) { items.push(key); walk(entry); }
+    } else if (value instanceof PDFArray) {
+      items.push(value.array, value.array.length);
+      for (const entry of value.array) walk(entry);
+    }
+  };
+  walk(object);
+  return items;
+}
+
+function matchesSnapshot(object, items) {
+  let position = 0;
+  const walk = value => {
+    if (items[position++] !== value) return false;
+    if (value instanceof PDFRawStream) return items[position++] === value.contents && walk(value.dict);
+    if (value instanceof PDFDict) {
+      if (items[position++] !== value.dict || items[position++] !== value.dict.size) return false;
+      for (const [key, entry] of value.dict) if (items[position++] !== key || !walk(entry)) return false;
+      return true;
+    }
+    if (value instanceof PDFArray) {
+      if (items[position++] !== value.array || items[position++] !== value.array.length) return false;
+      for (const entry of value.array) if (!walk(entry)) return false;
+    }
+    return true;
+  };
+  return walk(object) && position === items.length;
+}
+
+// A lent plain stream's packed nodes are kept without the stream's bytes:
+// the engine still has them (contextStreamMatches), so the context does not
+// hold a second copy of every stream it has lent out.
+function streamLength(packed) {
+  return packed[0] === 0 && packed[1] === 11 ? packed.readUInt32LE(2) : -1;
+}
+function withoutStreamBytes(packed) {
+  const length = streamLength(packed);
+  if (length < 0) return packed;
+  const stripped = Buffer.alloc(packed.length - length);
+  packed.copy(stripped, 0, 0, 6);
+  packed.copy(stripped, 6, 6 + length);
+  return stripped;
+}
+function sameRead(kept, packed, contents) {
+  const length = streamLength(packed);
+  if (length < 0) return kept.equals(packed);
+  return kept.length === packed.length - length && kept.compare(packed, 0, 6, 0, 6) === 0 && kept.compare(packed, 6 + length, packed.length, 6) === 0 && contents instanceof Uint8Array && packed.subarray(6, 6 + length).equals(contents);
 }
 
 function streamBytes(contents) {
@@ -183,7 +236,7 @@ class PDFContext {
     const cached = this.#borrowed.get(value);
     // JS edits reach the graph before it is read again.
     // (An edit the graph rejects stays pending; save reports it.)
-    if (cached?.baseline && !this.#syncing && !cached.baseline.equals(serializeBorrowed(cached.object))) {
+    if (cached?.snapshot && !this.#syncing && this.#edited(cached)) {
       try { this._flushToNative(); } catch { return cached.object; }
     }
     // Every native change advances the document's version: while it has not
@@ -193,8 +246,8 @@ class PDFContext {
     const read = this.#read(encoded);
     if (!read) { this.#borrowed.delete(value); return undefined; }
     const { nodes, managed } = read;
-    if (cached && cached.nodes.length === nodes.length && nodes.every((node, index) => equalNode(node, cached.nodes[index]))) return cached.object;
-    const fresh = this.#build(nodes);
+    if (cached && (cached.stripped ? sameRead(cached.nodes, nodes, cached.object.contents) : cached.nodes.equals(nodes))) return cached.object;
+    const fresh = this.#unpack(nodes);
     let object = fresh;
     if (cached && cached.object.constructor === fresh.constructor && mergeInto(cached.object, fresh)) object = cached.object;
     this.#remember(value, { nodes, object, managed });
@@ -203,17 +256,64 @@ class PDFContext {
   // Reads an object from the native document: plain objects from its stored
   // graph, managed structures (pages, catalog, fonts, images, the page tree)
   // from the graph as it would be saved now.
+  // `nodes` is the engine's packed buffer (packContextNodes in src/lib.zig).
   #read(encoded) {
-    let nodes = this._native.readContextObject(encoded);
+    let nodes = this._native.readContextObjectPacked(encoded);
     let managed = false;
-    if (this.#document && (nodes[0].value.kind === 'Missing' || nodes.some(node => node.value.kind === 'Unsupported'))) {
+    if (this.#document && nodes[0] !== 0) {
       if (this.#graphStale) { this._native.graphInvalidate(); this.#graphStale = false; }
-      nodes = this._native.graphObject(encoded);
+      nodes = this._native.graphObjectPacked(encoded);
       managed = true;
     }
-    if (nodes[0].value.kind === 'Missing') return undefined;
-    if (nodes.some(node => node.value.kind === 'Unsupported')) throw new Error('Reading existing native graph compound objects with managed structure semantics is not implemented yet');
+    if (nodes[0] === 1) return undefined;
+    if (nodes[0] === 2) throw new Error('Reading existing native graph compound objects with managed structure semantics is not implemented yet');
     return { nodes, managed };
+  }
+  // Builds an object from a packed buffer.
+  #unpack(packed) {
+    const view = new DataView(packed.buffer, packed.byteOffset, packed.length);
+    let position = 1;
+    const text = () => {
+      const length = view.getUint32(position, true);
+      const start = position + 4;
+      position = start + length;
+      return packed.toString('latin1', start, position);
+    };
+    const read = () => {
+      const kind = packed[position++];
+      switch (kind) {
+        case 2: return packed[position++] ? PDFBool.True : PDFBool.False;
+        case 3: { const value = view.getFloat64(position, true); position += 8; return PDFNumber.of(value); }
+        case 4: return PDFName.of(text().replace(/#/g, '#23'));
+        case 5: return PDFString.of(text());
+        case 6: return PDFHexString.of(text());
+        case 7: { const id = view.getUint32(position, true); const generation = view.getUint32(position + 4, true); position += 8; return PDFRef.of(id, generation); }
+        case 8: return PDFNull;
+        case 9: {
+          const count = view.getUint32(position, true);
+          position += 4;
+          const array = PDFArray.withContext(this);
+          for (let index = 0; index < count; index++) array.push(read());
+          return array;
+        }
+        case 10: {
+          const count = view.getUint32(position, true);
+          position += 4;
+          const map = new Map();
+          for (let index = 0; index < count; index++) { const key = read(); map.set(key, read()); }
+          return typedDictionary(map, this);
+        }
+        case 11: {
+          const length = view.getUint32(position, true);
+          const start = position + 4;
+          position = start + length;
+          // A copy: the packed bytes stay as the record of what was read.
+          return PDFRawStream.of(read(), new Uint8Array(packed.subarray(start, start + length)));
+        }
+        default: throw new Error('Unsupported native scalar description');
+      }
+    };
+    return read();
   }
   #build(nodes) {
     let position = 0;
@@ -234,13 +334,46 @@ class PDFContext {
     };
     return read();
   }
+  // A lent object is remembered with the nodes it was read from and a
+  // snapshot of its structure; its bytes as read (`baseline`) are only
+  // serialized when a check needs them.
   #remember(reference, entry) {
     const { object } = entry;
-    entry.baseline = object instanceof PDFArray || object instanceof PDFDict || object instanceof PDFRawStream ? serializeBorrowed(object) : undefined;
+    entry.reference = reference;
+    entry.stripped = !entry.managed && object instanceof PDFRawStream && streamLength(entry.nodes) >= 0;
+    if (entry.stripped) entry.nodes = withoutStreamBytes(entry.nodes);
+    entry.snapshot = object instanceof PDFArray || object instanceof PDFDict || object instanceof PDFRawStream ? snapshotOf(object) : undefined;
+    entry.baseline = undefined;
+    entry.entries = undefined;
     entry.version = nativeState.versionOf(this._native);
-    if (entry.managed && object instanceof PDFDict) entry.entries = entryBytes(object);
     this.#borrowed.set(reference, entry);
     this.#hook();
+  }
+  // The object as it was read: rebuilt from its nodes on demand.
+  #original(entry) {
+    if (!entry.baseline) {
+      const original = this.#unpack(entry.stripped ? this.#read(nativeRef(entry.reference)).nodes : entry.nodes);
+      entry.baseline = serializeBorrowed(original);
+      if (entry.managed && original instanceof PDFDict) entry.entries = entryBytes(original);
+    }
+    return entry.baseline;
+  }
+  // A lent stream's bytes are as read: compared by the engine for a plain
+  // stream, against the packed nodes for a managed one.
+  #streamUnchanged(entry) {
+    const { object } = entry;
+    if (!(object instanceof PDFRawStream)) return true;
+    if (entry.stripped) return object.contents instanceof Uint8Array && this._native.contextStreamMatches(nativeRef(entry.reference), object.contents);
+    const length = streamLength(entry.nodes);
+    return length < 0 || (object.contents instanceof Uint8Array && entry.nodes.subarray(6, 6 + length).equals(object.contents));
+  }
+  // Whether a lent object was edited in JS since it was read or written.
+  #edited(entry) {
+    const { object } = entry;
+    if (matchesSnapshot(object, entry.snapshot) && this.#streamUnchanged(entry)) return false;
+    if (!this.#original(entry).equals(serializeBorrowed(object))) return true;
+    entry.snapshot = snapshotOf(object);
+    return false;
   }
   // Once objects are borrowed, edits made to them in JS reach the native
   // document before each native call, and native changes reach them after.
@@ -264,10 +397,9 @@ class PDFContext {
       const edits = [];
       const written = [];
       for (const [reference, entry] of [...this.#borrowed]) {
-        if (!entry.baseline) continue;
-        const data = serializeBorrowed(entry.object);
-        if (entry.baseline.equals(data)) continue;
+        if (!entry.snapshot || !this.#edited(entry)) continue;
         if (entry.managed) { this.#writeManaged(reference, entry); continue; }
+        const data = serializeBorrowed(entry.object);
         edits.push({ reference: nativeRef(reference), data });
         written.push(reference);
       }
@@ -286,6 +418,7 @@ class PDFContext {
     const pageId = this.#document._pageIdForRef?.(reference);
     const isRoot = pageId === undefined && this.#document._rootRef?.() === reference;
     if (!(object instanceof PDFDict) || (pageId === undefined && !isRoot)) throw new Error('Editing existing native graph managed structures or conflicting generations is not implemented yet');
+    this.#original(entry);
     const current = entryBytes(object);
     const keys = new Set([...current.keys(), ...entry.entries.keys()]);
     for (const key of keys) {
@@ -298,6 +431,7 @@ class PDFContext {
     }
     entry.entries = current;
     entry.baseline = serializeBorrowed(object);
+    entry.snapshot = snapshotOf(object);
     this.#graphStale = true;
   }
   _refreshBorrowed() {
@@ -307,8 +441,8 @@ class PDFContext {
         if (entry.managed) continue;
         const read = this.#read(nativeRef(reference));
         if (!read) { this.#borrowed.delete(reference); continue; }
-        if (entry.nodes.length === read.nodes.length && read.nodes.every((node, index) => equalNode(node, entry.nodes[index]))) continue;
-        const fresh = this.#build(read.nodes);
+        if (entry.stripped ? sameRead(entry.nodes, read.nodes, entry.object.contents) : entry.nodes.equals(read.nodes)) continue;
+        const fresh = this.#unpack(read.nodes);
         if (!(entry.object.constructor === fresh.constructor && mergeInto(entry.object, fresh))) entry.object = fresh;
         this.#remember(reference, { nodes: read.nodes, object: entry.object, managed: read.managed });
       }

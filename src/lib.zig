@@ -146,6 +146,65 @@ pub const ContextEdit = struct { reference: @import("parser.zig").Ref, data: ?na
 pub const ContextScalar = struct { kind: pdf.ContextScalarKind, flag: bool, number: f64, reference: @import("parser.zig").Ref, data: napi.Buffer };
 pub const ContextNode = struct { value: ContextScalar, count: usize };
 
+/// Context nodes as one little-endian buffer, so reading an object costs one
+/// JS value instead of several per node. The first byte is 0, or 1 when the
+/// object is missing, or 2 when a node is unsupported (no nodes follow
+/// either). Then per node its kind (ContextScalarKind) and: Boolean, a byte;
+/// Number, an f64; Reference, id and generation as u32; Name, Literal, Hex
+/// and Stream (the stream's bytes, followed by its dictionary), a u32 length
+/// and the bytes; Array and Dictionary, a u32 count.
+fn packContextNodes(allocator: std.mem.Allocator, nodes: []const pdf.ContextNode) ![]u8 {
+    var size: usize = 1;
+    for (nodes) |node| {
+        switch (node.value.kind) {
+            .Missing, .Unsupported => return allocator.dupe(u8, &.{if (node.value.kind == .Missing and nodes.len == 1) 1 else 2}),
+            else => {},
+        }
+        size += 1 + switch (node.value.kind) {
+            .Boolean => 1,
+            .Number => 8,
+            .Reference => 8,
+            .Name, .Literal, .Hex, .Stream => 4 + node.value.data.len,
+            .Array, .Dictionary => 4,
+            else => 0,
+        };
+    }
+    const output = try allocator.alloc(u8, size);
+    output[0] = 0;
+    var position: usize = 1;
+    for (nodes) |node| {
+        const value = node.value;
+        output[position] = @intFromEnum(value.kind);
+        position += 1;
+        switch (value.kind) {
+            .Boolean => {
+                output[position] = @intFromBool(value.flag);
+                position += 1;
+            },
+            .Number => {
+                std.mem.writeInt(u64, output[position..][0..8], @bitCast(value.number), .little);
+                position += 8;
+            },
+            .Reference => {
+                std.mem.writeInt(u32, output[position..][0..4], value.reference.id, .little);
+                std.mem.writeInt(u32, output[position + 4 ..][0..4], value.reference.generation, .little);
+                position += 8;
+            },
+            .Name, .Literal, .Hex, .Stream => {
+                std.mem.writeInt(u32, output[position..][0..4], @intCast(value.data.len), .little);
+                @memcpy(output[position + 4 ..][0..value.data.len], value.data);
+                position += 4 + value.data.len;
+            },
+            .Array, .Dictionary => {
+                std.mem.writeInt(u32, output[position..][0..4], @intCast(node.count), .little);
+                position += 4;
+            },
+            else => {},
+        }
+    }
+    return output;
+}
+
 pub fn formatPdfDocumentStructure(allocator: std.mem.Allocator, kind: @import("document_format.zig").Kind, first: []const u16, second: []const u16) ![]u16 {
     return @import("document_format.zig").format(allocator, kind, first, second);
 }
@@ -586,6 +645,20 @@ pub const NativeDocument = struct {
             converted.* = .{ .value = .{ .kind = value.kind, .flag = value.flag, .number = value.number, .reference = value.reference, .data = .{ .data = @constCast(value.data) } }, .count = node.count };
         }
         return result;
+    }
+
+    pub fn contextStreamMatches(self: *NativeDocument, reference: @import("parser.zig").Ref, bytes: napi.Buffer) bool {
+        return self._document.contextStreamMatches(reference, bytes.data);
+    }
+
+    /// readContextObject's nodes in one buffer (see packContextNodes).
+    pub fn readContextObjectPacked(self: *NativeDocument, allocator: std.mem.Allocator, reference: @import("parser.zig").Ref) !napi.Buffer {
+        return .{ .data = try packContextNodes(allocator, try self._document.readContextObject(allocator, reference)) };
+    }
+
+    /// graphObject's nodes in one buffer (see packContextNodes).
+    pub fn graphObjectPacked(self: *NativeDocument, allocator: std.mem.Allocator, reference: @import("parser.zig").Ref) !napi.Buffer {
+        return .{ .data = try packContextNodes(allocator, try self._document.graphObject(allocator, reference)) };
     }
 
     pub fn graphObject(self: *NativeDocument, allocator: std.mem.Allocator, reference: @import("parser.zig").Ref) ![]ContextNode {

@@ -30,11 +30,14 @@ class PDFObjectCopier {
   // it instead.
   copyPDFPage(originalPage) {
     const page = originalPage.clone();
-    for (const entry of PDFPageLeaf.InheritableEntries) {
-      const key = PDFName.of(entry);
-      const value = page.getInheritableAttribute(key);
-      if (!page.get(key) && value) page.set(key, value);
-    }
+    // One walk up the tree finds every inherited entry (the first value of
+    // each, as getInheritableAttribute would).
+    const keys = PDFPageLeaf.InheritableEntries.map(entry => PDFName.of(entry));
+    const found = new Map();
+    page.ascend(node => {
+      for (const key of keys) if (!found.has(key)) { const value = node.get(key); if (value) found.set(key, value); }
+    });
+    for (const key of keys) if (!page.get(key) && found.has(key)) page.set(key, found.get(key));
     page.delete(PDFName.of('Parent'));
     return this.copyPDFDict(page);
   }
