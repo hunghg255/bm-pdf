@@ -15,7 +15,8 @@ test('native PDF is read by upstream pdf-lib with pages, text streams and Unicod
   page.setRotation(degrees(90));
   document.setTitle('Tiếng Việt 📄');
   document.setAuthor('bm-pdf');
-  const bytes = await document.save();
+  // Classic cross-reference table and plain content, to check them below.
+  const bytes = await document.save({ useObjectStreams: false, compress: false });
   assert.ok(bytes instanceof Uint8Array);
   const source = Buffer.from(bytes).toString('latin1');
   assert.match(source, /^%PDF-1\.7/);

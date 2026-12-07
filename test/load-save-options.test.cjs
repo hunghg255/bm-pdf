@@ -121,7 +121,7 @@ test('capNumbers reads and saves numbers above Number.MAX_SAFE_INTEGER as that v
       const ours = await native.PDFDocument.load(bytes, { capNumbers });
       const theirs = await upstream.PDFDocument.load(bytes, { capNumbers });
       assert.equal(ours.getPage(0).getWidth(), theirs.getPage(0).getWidth());
-      const saved = Buffer.from(await ours.save()).toString('latin1');
+      const saved = Buffer.from(await ours.save({ useObjectStreams: false })).toString('latin1');
       assert.equal(saved.includes('9007199254740991'), capNumbers);
       assert.ok(saved.includes('(99999999999999999999)'), 'strings are not numbers');
       const reloaded = await upstream.PDFDocument.load(Buffer.from(saved, 'latin1'));
@@ -132,7 +132,7 @@ test('capNumbers reads and saves numbers above Number.MAX_SAFE_INTEGER as that v
   }
 });
 
-test('save({ compress: true }) Flate-compresses drawn page content; the decoded content is unchanged', async () => {
+test('save() Flate-compresses drawn page content unless compress: false; the decoded content is unchanged', async () => {
   const build = async () => {
     const document = await native.PDFDocument.load(fixture('normal.pdf'), { updateMetadata: false });
     const font = await document.embedFont(native.StandardFonts.Helvetica);
@@ -152,8 +152,8 @@ test('save({ compress: true }) Flate-compresses drawn page content; the decoded 
       return streams.map(stream => Buffer.from(upstream.decodePDFRawStream(stream).decode()).toString('latin1')).join('');
     });
   };
-  const plain = await (await build()).save();
-  for (const options of [{ compress: true }, { compress: true, useObjectStreams: true }, { compress: true, useObjectStreams: false }]) {
+  const plain = await (await build()).save({ compress: false });
+  for (const options of [{}, { compress: true }, { compress: true, useObjectStreams: true }, { compress: true, useObjectStreams: false }]) {
     const compressed = await (await build()).save(options);
     assert.ok(compressed.length < plain.length / 2, `${JSON.stringify(options)}: ${compressed.length} vs ${plain.length}`);
     assert.deepEqual(await contentsOf(compressed), await contentsOf(plain));
@@ -161,6 +161,6 @@ test('save({ compress: true }) Flate-compresses drawn page content; the decoded 
     assert.ok(/\/Filter \/FlateDecode/.test(text));
   }
   assert.equal((await native.PDFDocument.create()).getPageCount(), 0);
-  const base64 = await (await build()).saveAsBase64({ compress: true });
+  const base64 = await (await build()).saveAsBase64();
   assert.ok(Buffer.from(base64, 'base64').length < plain.length / 2);
 });
