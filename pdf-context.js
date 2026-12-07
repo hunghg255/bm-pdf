@@ -179,6 +179,8 @@ class PDFContext {
   #persisted = new Set();
   #deleted = new Set();
   #borrowed = new Map();
+  // Lent objects to the references they were read from.
+  #lentReferences = new WeakMap();
   #graphStale = true;
   #hooked = false;
   #syncing = false;
@@ -241,40 +243,82 @@ class PDFContext {
     const encoded = nativeRef(reference);
     let checked = false;
     for (let round = 0; ; round++) {
-      if (this.#graphStale) { this._native.graphInvalidate(); this.#graphStale = false; }
-      // The engine copies at once unless the copy reaches objects this
-      // context has lent out or written; those come back to be checked.
-      if (!reportedCopies.has(dest)) reportedCopies.set(dest, new Set());
-      const sessions = reportedCopies.get(dest);
-      if (!sessions.has(session)) {
-        // The copy shares the source's file and keeps this document's graph
-        // view: about four times the source's size.
-        sessions.add(session);
-        nativeState.reportNativeMemory(dest.#document, 4 * (nativeState.inputSizes.get(this.#document) ?? 0));
-        // The copier keeps this context (and its engine) alive.
-        dest._native.setContextCopySource(session, this._native);
-      }
+      this.#startCopy(dest, session);
       const copied = dest._native.copyContextObjectFrom(session, encoded.id, encoded.generation, checked, nativeState.versionOf(this._native) ?? -1);
       if (copied >= 0) return PDFRef.of(copied, 0);
-      const result = dest._native.contextCopyLent();
-      let owned = false;
-      const edited = [];
-      for (let index = 0; index < result.length; index += 2) {
-        if (this.#ownedNumbers.has(result[index])) { owned = true; continue; }
-        const ref = PDFRef.of(result[index], result[index + 1]);
-        const entry = this.#borrowed.get(ref);
-        if (entry?.snapshot && this.#edited(entry)) edited.push(ref);
-      }
-      if (edited.length) this._pushEdits(edited);
-      // Objects created in JS reach the engine as they do before any call.
-      if (owned && !this.#syncing) {
-        this.#syncing = true;
-        try { this.#flushOwned(); } finally { this.#syncing = false; }
-      }
-      // Written edits can reach other objects: ask again. Otherwise every
-      // object the copy reaches is as lookup() would return it.
-      checked = !this.#graphStale || round >= 16;
+      checked = this.#checkCopyLent(dest, round);
     }
+  }
+  // PDFObjectCopier.copyPDFPage of a page this context lent out and that
+  // was not edited since, in one engine call: its entries (inherited ones
+  // added, /Parent left out) and everything they reach are copied by the
+  // engine, numbered as the JS copier numbers them. Undefined for any other
+  // page (the caller copies it in JS).
+  _copyPageNatively(dest, session, page) {
+    const reference = this.#lentReferences.get(page);
+    const entry = reference && this.#borrowed.get(reference);
+    if (!entry || entry.object !== page || entry.managed === undefined) return undefined;
+    nativeState.flushDrawing();
+    if (entry.version === undefined || entry.version !== nativeState.versionOf(this._native) || this.#edited(entry)) return undefined;
+    const encoded = nativeRef(reference);
+    let checked = false;
+    for (let round = 0; ; round++) {
+      this.#startCopy(dest, session);
+      const version = nativeState.versionOf(this._native) ?? -1;
+      let packed;
+      if (binding.wasmMemory) {
+        let length = dest._native.copyContextPageScratch(session, encoded.id, encoded.generation, checked, version);
+        if (length < 0 || lentAddress < 0) {
+          if (length < 0) length = -length - 1;
+          lentAddress = binding.lentScratchAddress();
+        }
+        // A view: the entries are built from it at once.
+        packed = Buffer.from(binding.wasmMemory.buffer, lentAddress, length);
+      } else packed = dest._native.copyContextPage(session, encoded.id, encoded.generation, checked, version);
+      if (packed[0] === 2) return undefined;
+      if (packed[0] === 0) {
+        const copy = dest.#unpack(packed);
+        return PDFPageLeaf.fromMapWithContext(copy.dict, dest, page.autoNormalizeCTM);
+      }
+      checked = this.#checkCopyLent(dest, round);
+    }
+  }
+  // Before each engine copy: a current graph view, and the session set up.
+  #startCopy(dest, session) {
+    if (this.#graphStale) { this._native.graphInvalidate(); this.#graphStale = false; }
+    if (!reportedCopies.has(dest)) reportedCopies.set(dest, new Set());
+    const sessions = reportedCopies.get(dest);
+    if (!sessions.has(session)) {
+      // The copy shares the source's file and keeps this document's graph
+      // view: about four times the source's size.
+      sessions.add(session);
+      nativeState.reportNativeMemory(dest.#document, 4 * (nativeState.inputSizes.get(this.#document) ?? 0));
+      // The copier keeps this context (and its engine) alive.
+      dest._native.setContextCopySource(session, this._native);
+    }
+  }
+  // The engine copies at once unless the copy reaches objects this context
+  // has lent out or written; those come back to be checked (and edits
+  // written). Returns whether the next attempt may copy without asking.
+  #checkCopyLent(dest, round) {
+    const result = dest._native.contextCopyLent();
+    let owned = false;
+    const edited = [];
+    for (let index = 0; index < result.length; index += 2) {
+      if (this.#ownedNumbers.has(result[index])) { owned = true; continue; }
+      const ref = PDFRef.of(result[index], result[index + 1]);
+      const entry = this.#borrowed.get(ref);
+      if (entry?.snapshot && this.#edited(entry)) edited.push(ref);
+    }
+    if (edited.length) this._pushEdits(edited);
+    // Objects created in JS reach the engine as they do before any call.
+    if (owned && !this.#syncing) {
+      this.#syncing = true;
+      try { this.#flushOwned(); } finally { this.#syncing = false; }
+    }
+    // Written edits can reach other objects: ask again. Otherwise every
+    // object the copy reaches is as lookup() would return it.
+    return !this.#graphStale || round >= 16;
   }
   register(object) { const reference = this.nextRef(); this.assign(reference, object); return reference; }
   delete(reference) {
@@ -412,6 +456,7 @@ class PDFContext {
     entry.entries = undefined;
     entry.version = nativeState.versionOf(this._native);
     this.#borrowed.set(reference, entry);
+    this.#lentReferences.set(object, reference);
     this.#hook();
   }
   // The object as it was read: rebuilt from its nodes on demand.

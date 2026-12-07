@@ -20,14 +20,16 @@ Copy 100 pages of with_large_page_count.pdf (8.5 MB, 756 pages) with `copier.cop
 | | pdf-lib | bm-pdf before | bm-pdf native | bm-pdf wasm |
 |---|---|---|---|---|
 | load | 337 ms | 6.6 ms | 6.8 ms | 11.7 ms |
-| copy 100 pages | 35 ms | 398 ms | **11–16 ms** | 20–25 ms |
+| copy 100 pages | 35 ms | 398 ms | **11–16 ms** | 19–22 ms |
 | save | 209 ms | 41 ms | **6 ms** | 9 ms |
 | peak RSS, 12 rounds without explicit GC | 252 MB | 532 MB | 326 MB | 211 MB |
 
-Every page (756), copy only, median of 5 interleaved rounds: pdf-lib 54–62 ms, bm-pdf native 32–35 ms, wasm 55–56 ms (wasm was 81–85 ms before the engine-side changes listed below; it now equals or beats pdf-lib, and copying 100 pages is 1.4–1.8x faster). With load and save (`node bench/compare.cjs`, new scenario): pdf-lib 538 ms, native 60 ms, wasm 105 ms.
+Every page (756), copy only, median of 5 interleaved rounds: pdf-lib 52–62 ms, bm-pdf native 32–35 ms, wasm 45 ms (wasm was 81–85 ms before the changes listed below, then 55 ms before the page and memory-growth changes; copying 100 pages is 1.6–1.8x faster than pdf-lib). With load and save (`node bench/compare.cjs`, new scenario): pdf-lib 538 ms, native 60 ms, wasm 105 ms.
 
 Other changes behind these numbers:
 
+- `copier.copy(page)` for a page read from the source and not edited since is one engine call: the engine copies the page's entries (inherited ones added, /Parent left out) and everything they reach, and returns the copied entries packed; JS builds only the new page dictionary.
+- The WebAssembly build's allocator grows linear memory in steps of at least an eighth of its size (4 MB at least) instead of by each allocation's size. Each grow cost 1–20 ms in V8 (detached views, collections brought forward by external memory pressure); a copy of every page grew memory several times. With the steps, copies after the first rarely grow it, and the median copy of every page went from 55 to 45 ms.
 - Objects JS reads from the engine are packed straight from the parsed object (no intermediate copy); in WASM the packed bytes are written to a reused scratch area in linear memory instead of a new buffer per object.
 - Checking whether an object is managed by JS uses an index built once per copier session instead of a scan per object.
 - Objects the copy reads unchanged from the source file share its names, strings, arrays and dictionaries instead of duplicating them.

@@ -158,3 +158,30 @@ test('native reference copies see JS edits to lent and new source objects', asyn
   assert.deepEqual(reports[0], reports[1]);
   assert.deepEqual(reports[0].slice(1, 4), [true, true, false]);
 });
+
+// copier.copy(page) of an unedited page read from the source is one engine
+// call; an edited page, or edits to what it reaches, are copied as JS sees
+// them.
+test('page copies follow JS edits to the page and what it references', async () => {
+  const bytes = await fixture();
+  const name = native.PDFName.of;
+  const results = [];
+  for (const engine of [true, false]) {
+    const source = await native.PDFDocument.load(bytes, { updateMetadata: false });
+    const destination = await native.PDFDocument.create({ updateMetadata: false });
+    const copier = native.PDFObjectCopier.for(source.context, destination.context);
+    if (!engine) copier.session = 0;
+    const first = source.getPage(0).node;
+    first.set(name('Rotate'), native.PDFNumber.of(180));
+    const second = source.getPage(1).node;
+    const resources = source.context.lookup(second.get(name('Resources')));
+    if (resources) resources.set(name('Edited'), native.PDFBool.True);
+    const copies = [copier.copy(first), copier.copy(second), copier.copy(second)];
+    assert.equal(copies[1] === copies[2], false);
+    for (const copy of copies) destination.context.register(copy);
+    results.push(Buffer.from(await destination.save({ useObjectStreams: false })).toString('latin1'));
+    assert.match(results[results.length - 1], /\/Rotate 180/);
+    assert.match(results[results.length - 1], /\/Edited true/);
+  }
+  assert.equal(results[0], results[1]);
+});

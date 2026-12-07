@@ -7,7 +7,15 @@ const is_wasm = @import("builtin").cpu.arch.isWasm();
 
 /// libc's malloc reuses freed large blocks; Zig's page-level allocators map
 /// fresh memory for each large document buffer, paying page faults per load.
-pub const napi_allocator: std.mem.Allocator = if (is_wasm) std.heap.wasm_allocator else @import("warm_pool.zig").allocator;
+pub const napi_allocator: std.mem.Allocator = if (is_wasm) @import("wasm_heap.zig").allocator else @import("warm_pool.zig").allocator;
+
+/// WebAssembly: std's page allocator (parser scratch stacks, caches) shares
+/// the engine's heap, which grows linear memory in large steps.
+pub const os = if (is_wasm) struct {
+    pub const heap = struct {
+        pub const page_allocator = @import("wasm_heap.zig").allocator;
+    };
+} else struct {};
 
 /// On WebAssembly a failed safety check traps (a JS RuntimeError) instead of
 /// printing through WASI, so safe builds need no WASI imports in browsers.
@@ -701,6 +709,28 @@ pub const NativeDocument = struct {
         if (generation > std.math.maxInt(u16)) return error.InvalidReference;
         const result = try self._document.copyContextObjectFrom(session, .{ .id = number, .generation = @intCast(generation) }, checked, versionToken(donor_version));
         return if (result) |copied| @floatFromInt(copied.id) else -1;
+    }
+
+    /// Document.copyContextPage, packed into a new buffer: a status byte (0:
+    /// copied, then the copied page's entries; 1: lent objects to check, see
+    /// contextCopyLent; 2: not a page the engine copies).
+    pub fn copyContextPage(self: *NativeDocument, allocator: std.mem.Allocator, session: u32, number: u32, generation: u32, checked: bool, donor_version: f64) !napi.Buffer {
+        if (generation > std.math.maxInt(u16)) return error.InvalidReference;
+        var output: std.ArrayList(u8) = .empty;
+        errdefer output.deinit(allocator);
+        _ = try self._document.copyContextPage(allocator, &output, session, .{ .id = number, .generation = @intCast(generation) }, checked, versionToken(donor_version));
+        return .{ .data = try output.toOwnedSlice(allocator) };
+    }
+
+    /// wasm: copyContextPage into the lent-object scratch area (see
+    /// readLentObjectScratch for the result).
+    pub fn copyContextPageScratch(self: *NativeDocument, session: u32, number: u32, generation: u32, checked: bool, donor_version: f64) !f64 {
+        if (!is_wasm) return error.InvalidPackedOptions;
+        if (generation > std.math.maxInt(u16)) return error.InvalidReference;
+        const before = lent_scratch.items.ptr;
+        _ = try self._document.copyContextPage(napi_allocator, &lent_scratch, session, .{ .id = number, .generation = @intCast(generation) }, checked, versionToken(donor_version));
+        const length: f64 = @floatFromInt(lent_scratch.items.len);
+        return if (lent_scratch.items.ptr == before) length else -length - 1;
     }
 
     /// `[number, generation, ...]` of the objects the last copyContextObject
