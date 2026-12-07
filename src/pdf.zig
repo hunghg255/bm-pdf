@@ -249,6 +249,214 @@ const CopySource = struct {
     token: u64,
 };
 
+const ContextCopy = struct {
+    references: parser.objects.RefMap(parser.Ref) = .empty,
+    /// The import batch the session last wrote.
+    batch: ?*ImportBatch = null,
+};
+
+/// See Document.copyContextObject.
+const ContextCopier = struct {
+    donor: *Document,
+    target: *Document,
+    batch: *ImportBatch,
+    references: *parser.objects.RefMap(parser.Ref),
+    shared: ?*parser.Source,
+    /// Copy objects the donor's JS context has lent out without asking.
+    checked: bool = true,
+
+    const inheritable = [_][]const u8{ "Resources", "MediaBox", "CropBox", "Rotate" };
+
+    /// The donor object as its JS context reads it (PDFContext #read): the
+    /// stored object, or for pages and other managed structures the graph
+    /// as it would be saved.
+    fn read(self: *ContextCopier, wanted: parser.Ref) !?parser.Object {
+        const donor = self.donor;
+        if (donor.contextEntry(wanted.id)) |entry| {
+            if (entry.generation == wanted.generation and !donor.managedReference(wanted) and !hasStructure(entry.value, 0)) return entry.value;
+        }
+        const view = try donor.graphView();
+        const entry = (try view.graph.get(wanted.id)) orelse return null;
+        if (entry.generation != wanted.generation) return null;
+        return entry.value;
+    }
+
+    fn hasStructure(value: parser.Object, depth: usize) bool {
+        if (depth >= 128) return true;
+        return switch (value) {
+            .array => |values| for (values) |item| {
+                if (hasStructure(item, depth + 1)) break true;
+            } else false,
+            .dictionary => |values| Document.structureDictionary(value) or for (values) |entry| {
+                if (hasStructure(entry.value, depth + 1)) break true;
+            } else false,
+            .stream => |stream| hasStructure(.{ .dictionary = stream.dictionary }, depth + 1),
+            else => false,
+        };
+    }
+
+    const Pending = struct { target: parser.Ref, value: parser.Object };
+    const Frame = struct { references: []const parser.Ref, next: usize = 0 };
+
+    /// Numbers `root` and every object it reaches, depth first with each
+    /// object before what it references (the JS copier's order), without
+    /// recursing across references; then copies them.
+    fn copyRoot(self: *ContextCopier, root: parser.Ref) !?parser.Ref {
+        if (self.references.get(root)) |mapped| return mapped;
+        var arena = @import("arena.zig").Arena.init(self.target.allocator);
+        defer arena.deinit();
+        const temporary = arena.allocator();
+        var pending: std.ArrayList(Pending) = .empty;
+        var stack: std.ArrayList(Frame) = .empty;
+        var visited: std.ArrayList(parser.Ref) = .empty;
+        const first_number = self.target.context_max_id;
+        try self.visit(temporary, root, &pending, &stack, &visited);
+        while (stack.items.len != 0) {
+            const top = &stack.items[stack.items.len - 1];
+            if (top.next == top.references.len) {
+                _ = stack.pop();
+                continue;
+            }
+            const next = top.references[top.next];
+            top.next += 1;
+            if (!self.references.contains(next)) try self.visit(temporary, next, &pending, &stack, &visited);
+        }
+        if (!self.checked) {
+            const lent = &self.target.context_copy_lent;
+            lent.clearRetainingCapacity();
+            for (visited.items) |source| if (self.donor.lent_ids.contains(source.id)) try lent.appendSlice(self.target.allocator, &.{ source.id, source.generation });
+            if (lent.items.len != 0) {
+                // Nothing is copied: the numbers and map entries are undone.
+                for (visited.items) |source| _ = self.references.remove(source);
+                self.target.context_max_id = first_number;
+                return null;
+            }
+        }
+        const owned = self.batch.arena.allocator();
+        try self.batch.graph.entries.ensureUnusedCapacity(owned, @intCast(pending.items.len));
+        for (pending.items) |item| {
+            const copied = try self.copy(item.value, 0);
+            self.batch.graph.entries.putAssumeCapacity(item.target.id, .{ .generation = item.target.generation, .value = copied });
+            self.batch.graph.max_id = @max(self.batch.graph.max_id, item.target.id);
+        }
+        return self.references.get(root).?;
+    }
+
+    fn visit(self: *ContextCopier, temporary: Allocator, source: parser.Ref, pending: *std.ArrayList(Pending), stack: *std.ArrayList(Frame), visited: *std.ArrayList(parser.Ref)) !void {
+        const target = try self.target.nextContextReference();
+        try self.references.put(self.target.allocator, source, target);
+        try visited.append(temporary, source);
+        const value = (try self.read(source)) orelse return;
+        try pending.append(temporary, .{ .target = target, .value = value });
+        var found: std.ArrayList(parser.Ref) = .empty;
+        try self.collect(temporary, value, &found, 0);
+        if (found.items.len != 0) try stack.append(temporary, .{ .references = found.items });
+    }
+
+    /// The references in `value`, in the order the copy meets them.
+    fn collect(self: *ContextCopier, temporary: Allocator, value: parser.Object, found: *std.ArrayList(parser.Ref), depth: usize) anyerror!void {
+        if (depth >= 128) return error.CopyGraphTooDeep;
+        switch (value) {
+            .reference => |target| try found.append(temporary, target),
+            .array => |values| for (values) |item| try self.collect(temporary, item, found, depth + 1),
+            .dictionary => |values| {
+                const selected = if (isPage(value)) try self.pageEntries(temporary, values) else values;
+                for (selected) |entry| try self.collect(temporary, entry.value, found, depth + 1);
+            },
+            .stream => |stream| for (stream.dictionary) |entry| try self.collect(temporary, entry.value, found, depth + 1),
+            else => {},
+        }
+    }
+
+    fn bytes(self: *ContextCopier, data: []const u8) ![]const u8 {
+        if (self.shared) |source| {
+            const start = @intFromPtr(source.data.ptr);
+            const at = @intFromPtr(data.ptr);
+            if (data.len != 0 and at >= start and at + data.len <= start + source.data.len) return data;
+        }
+        return self.batch.arena.allocator().dupe(u8, data);
+    }
+
+    fn copy(self: *ContextCopier, value: parser.Object, depth: usize) anyerror!parser.Object {
+        if (depth >= 128) return error.CopyGraphTooDeep;
+        const owned = self.batch.arena.allocator();
+        return switch (value) {
+            .reference => |target| .{ .reference = self.references.get(target) orelse return error.MissingPdfObject },
+            .name => |name| .{ .name = try owned.dupe(u8, name) },
+            .string => |data| .{ .string = try self.string(data) },
+            .array => |values| blk: {
+                const output = try owned.alloc(parser.Object, values.len);
+                for (values, output) |item, *target| target.* = try self.copy(item, depth + 1);
+                break :blk .{ .array = output };
+            },
+            .dictionary => |values| .{ .dictionary = try self.entries(if (isPage(value)) try self.pageEntries(owned, values) else values, depth) },
+            .stream => |stream| .{ .stream = .{ .dictionary = try self.entries(stream.dictionary, depth), .data = try self.bytes(stream.data) } },
+            else => value,
+        };
+    }
+
+    /// Strings keep the form the JS context gives them: as written when the
+    /// donor knows it, hexadecimal otherwise.
+    fn string(self: *ContextCopier, data: []const u8) ![]const u8 {
+        const owned = self.batch.arena.allocator();
+        // Formats are keyed by address: every copy gets its own.
+        const duplicate = if (data.len == 0) (try owned.alloc(u8, 1))[0..0] else try owned.dupe(u8, data);
+        const format: parser.objects.StringFormat = if (Document.stringFormat(self.donor, @intFromPtr(data.ptr))) |known|
+            .{ .literal = known.literal, .raw = try owned.dupe(u8, known.raw) }
+        else
+            .{ .literal = false, .raw = try hexText(owned, data) };
+        try self.batch.graph.string_formats.own.put(owned, @intFromPtr(duplicate.ptr), format);
+        return duplicate;
+    }
+
+    fn hexText(allocator: Allocator, data: []const u8) ![]u8 {
+        const digits = "0123456789ABCDEF";
+        const output = try allocator.alloc(u8, data.len * 2);
+        for (data, 0..) |byte, index| {
+            output[index * 2] = digits[byte >> 4];
+            output[index * 2 + 1] = digits[byte & 15];
+        }
+        return output;
+    }
+
+    fn entries(self: *ContextCopier, values: []const parser.objects.Entry, depth: usize) ![]parser.objects.Entry {
+        const owned = self.batch.arena.allocator();
+        const output = try owned.alloc(parser.objects.Entry, values.len);
+        for (values, output) |entry, *target| target.* = .{ .key = try owned.dupe(u8, entry.key), .value = try self.copy(entry.value, depth + 1) };
+        return output;
+    }
+
+    fn isPage(value: parser.Object) bool {
+        const kind = value.get("Type") orelse return false;
+        return kind == .name and std.mem.eql(u8, kind.name, "Page");
+    }
+
+    /// A page's entries as PDFObjectCopier.copyPDFPage copies them: those
+    /// it inherits and lacks appended (the nearest ancestor's), /Parent
+    /// left out.
+    fn pageEntries(self: *ContextCopier, allocator: Allocator, values: []const parser.objects.Entry) ![]const parser.objects.Entry {
+        var selected: std.ArrayList(parser.objects.Entry) = .empty;
+        for (values) |entry| if (!std.mem.eql(u8, entry.key, "Parent")) try selected.append(allocator, entry);
+        const own: parser.Object = .{ .dictionary = @constCast(values) };
+        for (inheritable) |key| {
+            if (own.get(key) != null) continue;
+            var node = own;
+            var steps: usize = 0;
+            const found: ?parser.Object = while (steps < 64) : (steps += 1) {
+                const parent = node.get("Parent") orelse break null;
+                node = switch (parent) {
+                    .reference => |target| (try self.read(target)) orelse break null,
+                    else => parent,
+                };
+                if (node != .dictionary) break null;
+                if (node.get(key)) |value| break value;
+            } else null;
+            if (found) |value| try selected.append(allocator, .{ .key = key, .value = value });
+        }
+        return selected.items;
+    }
+};
+
 const SnapshotCache = struct {
     arena: @import("arena.zig").Arena,
     graph: parser.Snapshot,
@@ -279,6 +487,14 @@ pub const Document = struct {
     /// Sources of other documents whose stream data copied pages share.
     shared_sources: std.ArrayList(*parser.Source) = .empty,
     graph_view: ?*GraphView = null,
+    /// Reference maps of the low-level PDFObjectCopier sessions copying
+    /// into this document, by session (see copyContextObject).
+    context_copies: std.AutoHashMapUnmanaged(u32, ContextCopy) = .empty,
+    /// Object numbers the JS context has read or written: it may hold edits
+    /// to them the engine has not seen (see copyContextObject).
+    lent_ids: std.AutoHashMapUnmanaged(u32, void) = .empty,
+    /// The lent objects the last unchecked copyContextObject reached.
+    context_copy_lent: std.ArrayList(u32) = .empty,
     // While a graph view is built, objects synthesized for it (page tree,
     // content streams, unreserved fonts) are numbered from here, away from
     // the numbers the JS context allocates.
@@ -329,6 +545,11 @@ pub const Document = struct {
         self.dropSnapshotCache();
         self.dropCopySource();
         self.dropGraphView();
+        var copies = self.context_copies.valueIterator();
+        while (copies.next()) |copy| copy.references.deinit(self.allocator);
+        self.context_copies.deinit(self.allocator);
+        self.lent_ids.deinit(self.allocator);
+        self.context_copy_lent.deinit(self.allocator);
         if (self.source) |source| source.deinit(self.allocator);
         for (self.shared_sources.items) |source| source.deinit(self.allocator);
         self.shared_sources.deinit(self.allocator);
@@ -1365,6 +1586,61 @@ pub const Document = struct {
         const scalar = try self.contextScalar(allocator, value);
         errdefer allocator.free(scalar.data);
         try nodes.append(allocator, .{ .value = scalar });
+    }
+
+    /// The low-level PDFObjectCopier's copy of `reference` from `donor`'s
+    /// context into this one, with everything it references: the objects
+    /// as the donor's JS context reads them, numbered here in the order the
+    /// JS copier would number them (each object before what it references,
+    /// depth first), pages without /Parent and with their inherited entries.
+    /// `session` keeps the copier's reference map between calls, so an
+    /// object is copied once per copier.
+    ///
+    /// Objects the donor's JS context has lent out may carry edits it has not
+    /// written yet: unless `checked`, a copy reaching any of them copies
+    /// nothing and returns `[1, number, generation, ...]` for those objects,
+    /// to be checked (and written) first: then it returns null, with those
+    /// objects in `context_copy_lent`. Copies are numbered with generation 0.
+    pub fn copyContextObject(self: *Document, session: u32, donor: *Document, reference: parser.Ref, checked: bool) !?parser.Ref {
+        if (self == donor) return error.CopyIntoSameDocument;
+        const slot = try self.context_copies.getOrPut(self.allocator, session);
+        if (!slot.found_existing) slot.value_ptr.* = .{};
+        const state = slot.value_ptr;
+        if (state.references.get(reference)) |mapped| return mapped;
+        // Consecutive calls of a session add to one batch while nothing
+        // else was imported after it.
+        const last = if (self.imports.items.len == 0) null else self.imports.items[self.imports.items.len - 1];
+        const batch = if (state.batch != null and last == state.batch) reuse: {
+            self.dropSnapshotCache();
+            break :reuse state.batch.?;
+        } else fresh: {
+            const created = try self.newImportBatch();
+            self.imports.append(self.allocator, created) catch |failure| {
+                created.arena.deinit();
+                self.allocator.destroy(created);
+                return failure;
+            };
+            state.batch = created;
+            break :fresh created;
+        };
+        self.dropGraphView();
+        // Stream data of the donor's own file is shared, not copied: this
+        // document keeps that file alive.
+        var shared: ?*parser.Source = null;
+        if (donor.source) |source| if (sameAllocator(donor.allocator, self.allocator)) {
+            if (std.mem.indexOfScalar(*parser.Source, self.shared_sources.items, source) == null) {
+                try self.shared_sources.append(self.allocator, source);
+                source.retain();
+            }
+            shared = source;
+        };
+        var copier = ContextCopier{ .donor = donor, .target = self, .batch = batch, .references = &state.references, .shared = shared, .checked = checked };
+        defer batch.graph.max_id = @max(batch.graph.max_id, self.context_max_id);
+        return copier.copyRoot(reference);
+    }
+
+    pub fn markLent(self: *Document, id: u32) !void {
+        try self.lent_ids.put(self.allocator, id, {});
     }
 
     pub fn syncContextObjects(self: *Document, edits: []const object_bridge.Edit) !void {

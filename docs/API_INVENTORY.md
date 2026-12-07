@@ -21,7 +21,7 @@ unique implementation. Symbols and built-in base-class members are excluded.
 - Member instance-state-uninspected: 263.
 - Member missing: 84.
 - Member shape-present-unverified: 1767.
-- Upstream test files: 65; native Node test files: 56.
+- Upstream test files: 65; native Node test files: 57.
 
 ## Export Matrix
 

@@ -13,23 +13,27 @@ Every scenario runs repeatedly in one process, so caches that a real application
 
 ## 2026-12-07: low-level PDFObjectCopier
 
-Scenario: load with_large_page_count.pdf (8.5 MB), copy its first 100 pages with `PDFObjectCopier.for(src.context, dst.context).copy(page.node)`, save the destination; median of 12 runs, native addon.
+Between two documents, `PDFObjectCopier` now copies each reference (with everything it references) in the engine: the same objects the JS context would return, numbered in the same order (the saved output is byte for byte the JS copier's on every pdf-lib test PDF), without building every source object in JS. Pending JS edits to objects the copy reaches are written first, as `lookup()` would see them; an object is checked only when the copy reaches it. Copied stream data shares the source file's bytes.
 
-| | pdf-lib | bm-pdf before | bm-pdf now |
-|---|---|---|---|
-| load | 365 ms | 6.6 ms | 6.6 ms |
-| copy 100 pages | 38 ms | 398 ms | 106–125 ms |
-| save | 221 ms | 41 ms | 41 ms |
-| total | 624 ms | 446 ms | ~170 ms |
-| ArrayBuffers held during the copy | | 24 MB | 19 MB |
+Copy 100 pages of with_large_page_count.pdf (8.5 MB, 756 pages) with `copier.copy(page.node)`, median of 12 runs:
 
-What changed:
+| | pdf-lib | bm-pdf before | bm-pdf native | bm-pdf wasm |
+|---|---|---|---|---|
+| load | 337 ms | 6.6 ms | 6.8 ms | 11.7 ms |
+| copy 100 pages | 35 ms | 398 ms | **16 ms** | 28 ms |
+| save | 209 ms | 41 ms | **6 ms** | 9 ms |
+| peak RSS, 12 rounds without explicit GC | 252 MB | 532 MB | 326 MB | 211 MB |
 
-- Objects lent from the native graph are read through one packed binary buffer per object (instead of a tree of JS values), and stay cached while the native document is unchanged.
-- Edit detection compares a snapshot of the lent object (values and identities) instead of serializing it; bytes are compared only when the snapshot differs. Plain streams that are only read do not keep a second copy of their bytes: an in-place edit is checked against the native copy.
-- A page's inherited attributes are collected in one walk up the page tree.
+Every page (756), copy only, median of 5: pdf-lib 52–57 ms, bm-pdf native 44–48 ms, wasm 81–85 ms. With load and save (`node bench/compare.cjs`, new scenario): pdf-lib 538 ms, native 60 ms, wasm 105 ms.
 
-Peak RSS of 12 back-to-back load/copy/save rounds is about 500 MB without explicit GC (pdf-lib: 234 MB) and 236 MB with `gc()` after each round: the difference is when V8 collects dropped documents whose memory is mostly native. Telling V8 about that memory (`napi_adjust_external_memory`) did not lower the peak, so it is not used. Keep a reference only as long as you need a document, and in tight loops over large files, run with `--expose-gc` and call `gc()` between files if the peak matters.
+Other changes behind these numbers:
+
+- `getPage(i)` no longer lists every page on each call (it was quadratic in a loop over pages).
+- `copyPDFPage` walks up the page tree only for inherited entries the page lacks (pages read from the engine carry all four).
+- Lent objects are read from the engine in one call, as one packed buffer, and integers are formatted without calling into the engine.
+- The engine tells V8 roughly how much native memory a document holds (twice the input when loaded, four times the source per copier session), so dropped documents are collected sooner: a loop of 12 full copies peaked at 772 MB before that and about 300–580 MB after (pdf-lib: 279 MB; 260 MB with `gc()` after each round).
+
+One difference from the JS copier remains: a source stream with an indirect /Length edited in place in JS before the copy is copied with a direct /Length, without also copying the (now unused) length object.
 
 ## 2026-12-07: own low-level code (no compiled pdf-lib modules)
 

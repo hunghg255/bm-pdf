@@ -224,6 +224,15 @@ pub fn deflatePdfBytes(allocator: std.mem.Allocator, contents: napi.Buffer) !nap
     return .{ .data = try @import("filters.zig").compress(allocator, allocator, contents.data) };
 }
 
+/// Tells the JS engine that native memory held for JS objects grew (or
+/// shrank, for a negative change), so its collector runs as often as that
+/// memory warrants. Returns the engine's new total, or -1 on failure.
+pub fn adjustExternalMemory(env: napi.Env, change: f64) f64 {
+    var adjusted: i64 = 0;
+    const status = napi.c.napi_adjust_external_memory(env.raw, @intFromFloat(change), &adjusted);
+    return if (@intFromEnum(status) == 0) @floatFromInt(adjusted) else -1;
+}
+
 /// zlib 1.2.8's level-6 output for `contents`, for the low-level PDFContext.
 pub fn deflateZlibCompatible(allocator: std.mem.Allocator, contents: napi.Buffer) !napi.Buffer {
     return .{ .data = try @import("zlib_deflate.zig").compress(allocator, allocator, contents.data) };
@@ -620,7 +629,8 @@ pub const NativeDocument = struct {
         return self._document.nextContextReference();
     }
 
-    pub fn claimContextReference(self: *NativeDocument, reference: @import("parser.zig").Ref) void {
+    pub fn claimContextReference(self: *NativeDocument, reference: @import("parser.zig").Ref) !void {
+        try self._document.markLent(reference.id);
         self._document.claimContextReference(reference);
     }
 
@@ -633,11 +643,13 @@ pub const NativeDocument = struct {
     }
 
     pub fn readContextScalar(self: *NativeDocument, allocator: std.mem.Allocator, reference: @import("parser.zig").Ref) !ContextScalar {
+        try self._document.markLent(reference.id);
         const value = try self._document.readContextScalar(allocator, reference);
         return .{ .kind = value.kind, .flag = value.flag, .number = value.number, .reference = value.reference, .data = .{ .data = @constCast(value.data) } };
     }
 
     pub fn readContextObject(self: *NativeDocument, allocator: std.mem.Allocator, reference: @import("parser.zig").Ref) ![]ContextNode {
+        try self._document.markLent(reference.id);
         const nodes = try self._document.readContextObject(allocator, reference);
         const result = try allocator.alloc(ContextNode, nodes.len);
         for (nodes, result) |node, *converted| {
@@ -651,17 +663,52 @@ pub const NativeDocument = struct {
         return self._document.contextStreamMatches(reference, bytes.data);
     }
 
+    /// The low-level PDFObjectCopier's native copy (see
+    /// Document.copyContextObject): the copy's object number (its
+    /// generation is 0), or -1 when nothing was copied because the copy
+    /// reaches objects the JS context must check for edits first; those are
+    /// then listed by contextCopyLent. `checked` copies anyway.
+    pub fn copyContextObject(self: *NativeDocument, session: u32, donor: *NativeDocument, reference: @import("parser.zig").Ref, checked: bool) !f64 {
+        const result = try self._document.copyContextObject(session, &donor._document, reference, checked);
+        return if (result) |copied| @floatFromInt(copied.id) else -1;
+    }
+
+    /// `[number, generation, ...]` of the objects the last copyContextObject
+    /// that copied nothing reached.
+    pub fn contextCopyLent(self: *NativeDocument, allocator: std.mem.Allocator) ![]u32 {
+        return allocator.dupe(u32, self._document.context_copy_lent.items);
+    }
+
     /// readContextObject's nodes in one buffer (see packContextNodes).
     pub fn readContextObjectPacked(self: *NativeDocument, allocator: std.mem.Allocator, reference: @import("parser.zig").Ref) !napi.Buffer {
+        try self._document.markLent(reference.id);
         return .{ .data = try packContextNodes(allocator, try self._document.readContextObject(allocator, reference)) };
+    }
+
+    /// An object as a document's JS context lends it, in one call: the stored
+    /// object, else (pages, the catalog and other managed structures) the
+    /// object in the graph as it would be saved now, after dropping a stale
+    /// graph view (`stale`). packContextNodes' buffer, whose status byte is 3
+    /// for a graph object read without error.
+    pub fn readLentObjectPacked(self: *NativeDocument, allocator: std.mem.Allocator, reference: @import("parser.zig").Ref, stale: bool) !napi.Buffer {
+        try self._document.markLent(reference.id);
+        const stored = try packContextNodes(allocator, try self._document.readContextObject(allocator, reference));
+        if (stored[0] == 0) return .{ .data = stored };
+        allocator.free(stored);
+        if (stale) self._document.dropGraphView();
+        const graph = try packContextNodes(allocator, try self._document.graphObject(allocator, reference));
+        if (graph[0] == 0) graph[0] = 3;
+        return .{ .data = graph };
     }
 
     /// graphObject's nodes in one buffer (see packContextNodes).
     pub fn graphObjectPacked(self: *NativeDocument, allocator: std.mem.Allocator, reference: @import("parser.zig").Ref) !napi.Buffer {
+        try self._document.markLent(reference.id);
         return .{ .data = try packContextNodes(allocator, try self._document.graphObject(allocator, reference)) };
     }
 
     pub fn graphObject(self: *NativeDocument, allocator: std.mem.Allocator, reference: @import("parser.zig").Ref) ![]ContextNode {
+        try self._document.markLent(reference.id);
         const nodes = try self._document.graphObject(allocator, reference);
         const result = try allocator.alloc(ContextNode, nodes.len);
         for (nodes, result) |node, *converted| {

@@ -25,7 +25,7 @@ const standardFontIds = new WeakMap();
 // it and advances the document's version, which invalidates JS-side caches
 // (form field listings). Unknown methods count as mutating, so a missing
 // entry costs speed, never correctness.
-const readOnlyNativeMethods = new Set(['getPageIds', 'getPageCount', 'getSize', 'getBox', 'getRotation', 'getMetadata', 'hasViewerPreferences', 'getViewerPreference', 'contextObjectLimit', 'contextHeaderVersion', 'contextObjectState', 'contextObjectIsStream', 'readContextScalar', 'readContextObject', 'findAnnotationPage', 'customFontWidth', 'customFontHeight', 'customFontSizeAtHeight', 'validateTextOptions', 'formFields', 'formFieldsJson', 'formNeedsAppearance', 'formHasXFA', 'buttonCaptions', 'textWidgetInfos', 'isEncrypted', 'graphObject', 'graphObjectPacked', 'readContextObjectPacked', 'contextStreamMatches', 'graphReferences', 'graphRoot', 'graphTrailer', 'hasPendingEmbeds']);
+const readOnlyNativeMethods = new Set(['getPageIds', 'getPageCount', 'getSize', 'getBox', 'getRotation', 'getMetadata', 'hasViewerPreferences', 'getViewerPreference', 'contextObjectLimit', 'contextHeaderVersion', 'contextObjectState', 'contextObjectIsStream', 'readContextScalar', 'readContextObject', 'findAnnotationPage', 'customFontWidth', 'customFontHeight', 'customFontSizeAtHeight', 'validateTextOptions', 'formFields', 'formFieldsJson', 'formNeedsAppearance', 'formHasXFA', 'buttonCaptions', 'textWidgetInfos', 'isEncrypted', 'graphObject', 'graphObjectPacked', 'readContextObjectPacked', 'contextStreamMatches', 'readLentObjectPacked', 'contextCopyLent', 'graphReferences', 'graphRoot', 'graphTrailer', 'hasPendingEmbeds']);
 const nativeVersions = nativeState.versions;
 // The wrapped methods live on one prototype between each NativeDocument
 // and its class prototype (built once), so tracking a document is cheap.
@@ -608,6 +608,7 @@ class PDFDocument {
   #scripts = [];
   defaultWordBreaks = [' '];
   #pages = new Map();
+  #pageIds;
   // Loaded pages not wrapped yet: [id, reference id, generation, ...].
   #pending;
   #root;
@@ -677,6 +678,9 @@ class PDFDocument {
     // Pages are wrapped when first asked for.
     document.#pending = document._native.pageIdsAndReferences();
     if (options.updateMetadata === undefined || options.updateMetadata) document.#updateInfo();
+    // The engine keeps the input and an index of it.
+    nativeState.reportNativeMemory(document, 2 * input.length);
+    nativeState.inputSizes.set(document, input.length);
     await settleNativeMemory(input.length);
     return document;
   }
@@ -748,7 +752,17 @@ class PDFDocument {
     } };
   }
   getPageIndices() { return Array.from({ length: this.getPageCount() }, (_, index) => index); }
-  getPages() { return this._native.getPageIds().map(id => this.#pageFor(id)); }
+  getPages() { return Array.from(this.#pageIdList(), id => this.#pageFor(id)); }
+  // The page ids in order, read again only after the document changed, so
+  // getPage(i) in a loop does not list every page each time.
+  #pageIdList() {
+    const version = nativeState.versionOf(this._native);
+    const cached = this.#pageIds;
+    if (cached && version !== undefined && cached.version === version) return cached.ids;
+    const ids = this._native.getPageIds();
+    this.#pageIds = { version, ids };
+    return ids;
+  }
   findPageForAnnotationRef(reference) {
     const representable = reference instanceof operators.PDFRef && Number.isInteger(reference.objectNumber) && reference.objectNumber >= 0 && reference.objectNumber <= 0xffffffff && Number.isInteger(reference.generationNumber) && reference.generationNumber >= 0 && reference.generationNumber <= 0xffff;
     const id = this._native.findAnnotationPage(representable ? { id: reference.objectNumber, generation: reference.generationNumber } : null);
@@ -756,7 +770,7 @@ class PDFDocument {
   }
   getPage(index) {
     this.#checkIndex(index, false);
-    return this.getPages()[index];
+    return this.#pageFor(this.#pageIdList()[index]);
   }
   #checkIndex(index, insertion) {
     if (!Number.isInteger(index) || index < 0 || index >= this.getPageCount() + Number(insertion)) {

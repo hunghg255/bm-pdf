@@ -92,7 +92,8 @@ class PDFNumber extends PDFObject {
     if (typeof value !== 'number' || !Number.isFinite(value)) throw new TypeError('Expected a finite PDF number');
     this.#value = value;
     // pdf-lib writes numbers from 1e21 up through a lossy rescale; match it.
-    this.#text = Math.abs(value) >= 1e21 ? hugeNumberText(value) : binding.formatPdfNumber(value);
+    // (Integers below that read as JavaScript writes them.)
+    this.#text = Math.abs(value) >= 1e21 ? hugeNumberText(value) : Number.isInteger(value) ? String(value) : binding.formatPdfNumber(value);
     // pdf-lib's fields, so deep equality distinguishes values as it does there.
     this.numberValue = value;
     this.stringValue = this.#text;

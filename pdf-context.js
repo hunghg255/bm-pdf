@@ -11,6 +11,8 @@ const { PDFHeader } = require('./document-structures');
 const { PDFPageLeaf, PDFPageTree, PDFCatalog } = require('./lowlevel/structures');
 const nativeState = require('./native-state');
 const nativeVersions = nativeState.versions;
+// Copier sessions whose memory was reported, by destination context.
+const reportedCopies = new WeakMap();
 
 // Native calls the context itself makes to read and write the graph.
 const bridgeMethod = /^(graph|readContext|contextObject|contextStream|claimContext|nextContext|contextHeader)/;
@@ -18,7 +20,7 @@ const bridgeMethod = /^(graph|readContext|contextObject|contextStream|claimConte
 // The page list (getPageIds, getPageCount) cannot change through edits to
 // lent objects (the page tree nodes are managed), so reading it skips the
 // sync too: getPage(i) in a loop stays linear.
-const contentOnly = /^(draw|push|validate|customFont|embedCustomFont|updateCustomFont|embedStandardFont|embedImage|resetPosition|graph|readContext|contextObject|claimContext|nextContext|contextHeader|getPageIds$|getPageCount$)/;
+const contentOnly = /^(copyContext|contextCopy|readLent|draw|push|validate|customFont|embedCustomFont|updateCustomFont|embedStandardFont|embedImage|resetPosition|graph|readContext|contextObject|claimContext|nextContext|contextHeader|getPageIds$|getPageCount$)/;
 
 class UnexpectedObjectTypeError extends Error {
   constructor(expected, actual) {
@@ -89,7 +91,7 @@ function matchesSnapshot(object, items) {
 // the engine still has them (contextStreamMatches), so the context does not
 // hold a second copy of every stream it has lent out.
 function streamLength(packed) {
-  return packed[0] === 0 && packed[1] === 11 ? packed.readUInt32LE(2) : -1;
+  return (packed[0] === 0 || packed[0] === 3) && packed[1] === 11 ? packed.readUInt32LE(2) : -1;
 }
 function withoutStreamBytes(packed) {
   const length = streamLength(packed);
@@ -212,6 +214,52 @@ class PDFContext {
     this.#borrowed.delete(reference);
     this.#deleted.delete(reference);
   }
+  // Whether PDFObjectCopier can copy references from this context into
+  // `dest` natively: both belong to (different) documents.
+  _copiesNativelyTo(dest) {
+    return Boolean(this.#document) && dest instanceof PDFContext && Boolean(dest.#document) && dest._native !== this._native && typeof dest._native.copyContextObject === 'function';
+  }
+  // Copies `reference`, and everything it references, into `dest` natively
+  // (see _copiesNativelyTo). The engine copies what lookup() would return:
+  // pending JS edits to the objects the copy reaches are written first
+  // (only those, as lookup() checks only the objects it reads).
+  _copyNatively(dest, session, reference) {
+    const encoded = nativeRef(reference);
+    let checked = false;
+    for (let round = 0; ; round++) {
+      if (this.#graphStale) { this._native.graphInvalidate(); this.#graphStale = false; }
+      // The engine copies at once unless the copy reaches objects this
+      // context has lent out or written; those come back to be checked.
+      if (!reportedCopies.has(dest)) reportedCopies.set(dest, new Set());
+      const sessions = reportedCopies.get(dest);
+      if (!sessions.has(session)) {
+        // The copy shares the source's file and keeps this document's graph
+        // view: about four times the source's size.
+        sessions.add(session);
+        nativeState.reportNativeMemory(dest.#document, 4 * (nativeState.inputSizes.get(this.#document) ?? 0));
+      }
+      const copied = dest._native.copyContextObject(session, this._native, encoded, checked);
+      if (copied >= 0) return PDFRef.of(copied, 0);
+      const result = dest._native.contextCopyLent();
+      let owned = false;
+      const edited = [];
+      for (let index = 0; index < result.length; index += 2) {
+        if (this.#ownedNumbers.has(result[index])) { owned = true; continue; }
+        const ref = PDFRef.of(result[index], result[index + 1]);
+        const entry = this.#borrowed.get(ref);
+        if (entry?.snapshot && this.#edited(entry)) edited.push(ref);
+      }
+      if (edited.length) this._pushEdits(edited);
+      // Objects created in JS reach the engine as they do before any call.
+      if (owned && !this.#syncing) {
+        this.#syncing = true;
+        try { this.#flushOwned(); } finally { this.#syncing = false; }
+      }
+      // Written edits can reach other objects: ask again. Otherwise every
+      // object the copy reaches is as lookup() would return it.
+      checked = !this.#graphStale || round >= 16;
+    }
+  }
   register(object) { const reference = this.nextRef(); this.assign(reference, object); return reference; }
   delete(reference) {
     const encoded = nativeRef(reference);
@@ -257,14 +305,15 @@ class PDFContext {
   // graph, managed structures (pages, catalog, fonts, images, the page tree)
   // from the graph as it would be saved now.
   // `nodes` is the engine's packed buffer (packContextNodes in src/lib.zig).
+  // (Status 3: read from the graph; other nonzero statuses come from the
+  // graph too, which is then current.)
   #read(encoded) {
-    let nodes = this._native.readContextObjectPacked(encoded);
-    let managed = false;
-    if (this.#document && nodes[0] !== 0) {
-      if (this.#graphStale) { this._native.graphInvalidate(); this.#graphStale = false; }
-      nodes = this._native.graphObjectPacked(encoded);
-      managed = true;
-    }
+    let nodes;
+    if (this.#document) {
+      nodes = this._native.readLentObjectPacked(encoded, this.#graphStale);
+      if (nodes[0] !== 0) this.#graphStale = false;
+    } else nodes = this._native.readContextObjectPacked(encoded);
+    const managed = nodes[0] === 3;
     if (nodes[0] === 1) return undefined;
     if (nodes[0] === 2) throw new Error('Reading existing native graph compound objects with managed structure semantics is not implemented yet');
     return { nodes, managed };
@@ -390,14 +439,16 @@ class PDFContext {
   }
   // Borrowed objects edited in JS are written through to the native graph
   // (they stay borrowed, so later native changes still reach them).
-  _pushEdits() {
+  // (`only`: just these references, already found edited.)
+  _pushEdits(only) {
     if (this.#syncing) return;
     this.#syncing = true;
     try {
       const edits = [];
       const written = [];
-      for (const [reference, entry] of [...this.#borrowed]) {
-        if (!entry.snapshot || !this.#edited(entry)) continue;
+      const selected = only ? only.map(reference => [reference, this.#borrowed.get(reference)]) : [...this.#borrowed];
+      for (const [reference, entry] of selected) {
+        if (!entry.snapshot || (!only && !this.#edited(entry))) continue;
         if (entry.managed) { this.#writeManaged(reference, entry); continue; }
         const data = serializeBorrowed(entry.object);
         edits.push({ reference: nativeRef(reference), data });

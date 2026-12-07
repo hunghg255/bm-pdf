@@ -7,6 +7,8 @@ const { PDFArray, PDFDict } = require('../collection-objects.js');
 const { PDFStream } = require('../stream-objects.js');
 const { PDFPageLeaf } = require('./structures.js');
 
+let sessions = 0;
+
 class PDFObjectCopier {
   static for(src, dest) { return new PDFObjectCopier(src, dest); }
 
@@ -15,6 +17,10 @@ class PDFObjectCopier {
     this.dest = dest;
     this.traversedObjects = new Map(); // source object or ref -> copy
     this.copy = this.copy.bind(this);
+    // Between two documents, references are copied by the engine: the same
+    // objects, numbered in the same order, without building each source
+    // object in JS.
+    this.session = src && typeof src._copiesNativelyTo === 'function' && src._copiesNativelyTo(dest) ? ++sessions : 0;
   }
 
   copy(object) {
@@ -30,14 +36,18 @@ class PDFObjectCopier {
   // it instead.
   copyPDFPage(originalPage) {
     const page = originalPage.clone();
-    // One walk up the tree finds every inherited entry (the first value of
-    // each, as getInheritableAttribute would).
+    // One walk up the tree finds every inherited entry the page lacks (the
+    // first value of each, as getInheritableAttribute would); none when it
+    // has them all.
     const keys = PDFPageLeaf.InheritableEntries.map(entry => PDFName.of(entry));
-    const found = new Map();
-    page.ascend(node => {
-      for (const key of keys) if (!found.has(key)) { const value = node.get(key); if (value) found.set(key, value); }
-    });
-    for (const key of keys) if (!page.get(key) && found.has(key)) page.set(key, found.get(key));
+    const missing = keys.filter(key => !page.get(key));
+    if (missing.length) {
+      const found = new Map();
+      page.ascend(node => {
+        for (const key of missing) if (!found.has(key)) { const value = node.get(key); if (value) found.set(key, value); }
+      });
+      for (const key of missing) if (found.has(key)) page.set(key, found.get(key));
+    }
     page.delete(PDFName.of('Parent'));
     return this.copyPDFDict(page);
   }
@@ -67,6 +77,9 @@ class PDFObjectCopier {
   }
 
   copyPDFIndirectObject(ref) {
+    if (!this.traversedObjects.has(ref) && this.session) {
+      this.traversedObjects.set(ref, this.src._copyNatively(this.dest, this.session, ref));
+    }
     if (!this.traversedObjects.has(ref)) {
       const newRef = this.dest.nextRef();
       this.traversedObjects.set(ref, newRef);

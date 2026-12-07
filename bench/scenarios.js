@@ -62,6 +62,13 @@
       for (let i = 0; i < 3; i++) for (const page of await doc.copyPages(source, source.getPageIndices())) doc.addPage(page);
       return doc.save();
     },
+    async 'PDFObjectCopier: every page of with_large_page_count.pdf'(L, assets) {
+      const source = await L.PDFDocument.load(assets.largePageCount);
+      const doc = await L.PDFDocument.create();
+      const copier = L.PDFObjectCopier.for(source.context, doc.context);
+      for (let index = 0, count = source.getPageCount(); index < count; index++) doc.context.register(copier.copy(source.getPage(index).node));
+      return doc.save();
+    },
     async 'forms: fill every text field (fancy_fields)'(L, assets) {
       const doc = await L.PDFDocument.load(assets.fancyFields);
       const form = doc.getForm();

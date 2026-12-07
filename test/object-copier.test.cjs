@@ -82,3 +82,79 @@ test('direct PDFObjectCopier copies of a page leaf match upstream', async () => 
   }
   assert.deepEqual(reports[1], reports[0]);
 });
+
+// The engine copies references between two documents; the JS copier
+// (session 0) is the reference behaviour.
+async function copyAll(bytes, native_, pages) {
+  const source = await native.PDFDocument.load(bytes, { updateMetadata: false });
+  const destination = await native.PDFDocument.create({ updateMetadata: false });
+  const copier = native.PDFObjectCopier.for(source.context, destination.context);
+  assert.equal(Boolean(copier.session), true);
+  if (!native_) copier.session = 0;
+  const refs = [];
+  for (let index = 0; index < Math.min(pages, source.getPageCount()); index++) refs.push(String(destination.context.register(copier.copy(source.getPage(index).node))));
+  return { refs, bytes: Buffer.from(await destination.save({ useObjectStreams: false })), destination };
+}
+
+test('native reference copies are numbered and saved exactly as the JS copier does', async () => {
+  const { readFileSync } = require('node:fs');
+  for (const name of ['us_constitution.pdf', 'with_annots.pdf', 'fancy_fields.pdf', 'with_cropbox.pdf', 'with_large_page_count.pdf']) {
+    const bytes = readFileSync(`${__dirname}/../reference/pdf-lib/assets/pdfs/${name}`);
+    const fast = await copyAll(bytes, true, 12);
+    const slow = await copyAll(bytes, false, 12);
+    assert.deepEqual(fast.refs, slow.refs, name);
+    assert.ok(fast.bytes.equals(slow.bytes), name);
+  }
+});
+
+test('native reference copies follow long chains, cycles and missing objects, and read back', async () => {
+  const document = await upstream.PDFDocument.create({ updateMetadata: false });
+  const page = document.addPage();
+  const { context } = document;
+  // A 1000-long linked list (the JS copier recurses per link) whose last item points back to the first, and
+  // a reference to an object that does not exist.
+  const refs = Array.from({ length: 1000 }, () => context.nextRef());
+  refs.forEach((ref, index) => context.assign(ref, context.obj({ Index: index, Next: refs[(index + 1) % refs.length], Text: upstream.PDFString.of(`item ${index}`) })));
+  page.node.set(upstream.PDFName.of('Chain'), refs[0]);
+  page.node.set(upstream.PDFName.of('Missing'), upstream.PDFRef.of(90000));
+  const bytes = await document.save({ useObjectStreams: false });
+  const reports = [];
+  for (const nativePath of [true, false]) {
+    const { refs: pages, bytes: saved, destination } = await copyAll(bytes, nativePath, 1);
+    const copied = destination.context.lookup(pages[0] && native.PDFRef.of(Number(pages[0].split(' ')[0])));
+    let item = copied.lookup(native.PDFName.of('Chain'));
+    const seen = [];
+    for (let step = 0; step < 3; step++) { seen.push(item.lookup(native.PDFName.of('Index')).asNumber(), item.lookup(native.PDFName.of('Text')).decodeText()); item = item.lookup(native.PDFName.of('Next')); }
+    reports.push([pages, seen, String(copied.get(native.PDFName.of('Missing'))), destination.context.lookup(copied.get(native.PDFName.of('Missing'))), saved.length]);
+  }
+  assert.deepEqual(reports[0], reports[1]);
+});
+
+test('native reference copies see JS edits to lent and new source objects', async () => {
+  const { readFileSync } = require('node:fs');
+  const bytes = readFileSync(`${__dirname}/../reference/pdf-lib/assets/pdfs/with_annots.pdf`);
+  const reports = [];
+  for (const nativePath of [true, false]) {
+    const source = await native.PDFDocument.load(bytes, { updateMetadata: false });
+    const destination = await native.PDFDocument.create({ updateMetadata: false });
+    const copier = native.PDFObjectCopier.for(source.context, destination.context);
+    if (!nativePath) copier.session = 0;
+    const page = source.getPage(0).node;
+    const name = native.PDFName.of;
+    // An indirect object lent out and edited in JS, and one created in JS.
+    const annots = page.lookup(name('Annots'), native.PDFArray);
+    const annotation = source.context.lookup(annots.get(0), native.PDFDict);
+    annotation.set(name('Edited'), native.PDFString.of('yes'));
+    const created = source.context.register(source.context.obj({ Created: [1, 2.5, 'Three'] }));
+    annotation.set(name('Created'), created);
+    const first = copier.copy(page);
+    // Edited again after the first copy: copies already made keep what they had.
+    annotation.set(name('Later'), native.PDFNumber.of(7));
+    const second = copier.copy(annots.get(0));
+    destination.context.register(first);
+    const saved = Buffer.from(await destination.save({ useObjectStreams: false })).toString('latin1');
+    reports.push([String(second), /\/Edited \(yes\)/.test(saved), /\/Three/.test(saved), /\/Later/.test(saved), saved.length]);
+  }
+  assert.deepEqual(reports[0], reports[1]);
+  assert.deepEqual(reports[0].slice(1, 4), [true, true, false]);
+});
