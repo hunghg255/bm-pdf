@@ -169,6 +169,6 @@ jobs:
           version="$(node -p "require('./package.json').version")"
           test "${GITHUB_REF_NAME}" = "v${version}" || { echo "Tag ${GITHUB_REF_NAME} does not match version ${version}"; exit 1; }
       - name: Publish
-        run: npm publish package-out/bm-pdf-*.tgz --access public
+        run: npm publish ./package-out/bm-pdf-*.tgz --access public
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
