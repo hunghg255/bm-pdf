@@ -11,6 +11,57 @@ Every scenario runs repeatedly in one process, so caches that a real application
 - **copyPages**: the source document's parsed copy is reused by later `copyPages` calls while the source is unchanged (the scenario copies three times per run).
 - **load/save of large files**: freed large buffers are kept for the next load or save (up to 8 buffers, 256 MiB), so repeated large loads do not pay fresh page faults.
 
+## 2026-12-07: own low-level code (no compiled pdf-lib modules)
+
+Same machine type, but busier: pdf-lib itself ran 1.5–2x slower than in the 2026-12-06 runs below, so compare speedups rather than milliseconds. `node bench/compare.cjs 15`:
+
+| Scenario | pdf-lib | bm-pdf native | bm-pdf wasm | native speedup | wasm speedup | size pdf-lib / bm-pdf |
+|---|---|---|---|---|---|---|
+| create: 100 pages of text | 156 ms | 2.3 ms | 12.1 ms | 68.0x | 12.9x | 41 KB / 335 KB |
+| create: 50 pages x 300 shapes | 600 ms | 13.0 ms | 28.5 ms | 46.0x | 21.1x | 460 KB / 2317 KB |
+| images: JPG + PNG(alpha) on 20 pages | 173 ms | 0.6 ms | 4.9 ms | 283.0x | 35.3x | 585 KB / 623 KB |
+| custom font: TTF subset, 20 pages | 369 ms | 3.9 ms | 21.8 ms | 95.2x | 17.0x | 15 KB / 113 KB |
+| load + save: normal.pdf (78 KB) | 10.0 ms | 0.2 ms | 3.7 ms | 48.2x | 2.7x | 66 KB / 76 KB |
+| load + edit + save: bixby_guide.pdf (24 MB) | 2092 ms | 30.5 ms | 93.2 ms | 68.7x | 22.5x | 21913 KB / 22485 KB |
+| load + save: with_large_page_count.pdf (8.5 MB) | 1107 ms | 18.5 ms | 39.6 ms | 59.7x | 28.0x | 7259 KB / 8557 KB |
+| copyPages: us_constitution x 3 into a new doc | 53.6 ms | 1.3 ms | 5.3 ms | 41.6x | 10.0x | 1082 KB / 1128 KB |
+| forms: fill every text field (fancy_fields) | 35.3 ms | 1.6 ms | 3.4 ms | 22.3x | 10.4x | 89 KB / 122 KB |
+| forms: load + save 726-field combed form | 78.9 ms | 1.0 ms | 3.1 ms | 76.2x | 25.3x | 207 KB / 568 KB |
+| forms: flatten (form_to_flatten) | 12.4 ms | 0.5 ms | 1.0 ms | 23.2x | 11.9x | 31 KB / 37 KB |
+| module load | 101 ms | 20.0 ms | 43.9 ms |  |  |  |
+| peak RSS | 507 MB | 545 MB | 612 MB |  |  |  |
+
+`node bench/run-browser.cjs` (Chromium 158). The browser build is now one module, 106 KB gzipped JavaScript + 291 KB WebAssembly (pdf-lib: 202 KB):
+
+| Scenario | pdf-lib | bm-pdf (wasm) | speedup |
+|---|---|---|---|
+| create: 100 pages of text | 128 ms | 12.7 ms | 10.1x |
+| create: 50 pages x 300 shapes | 522 ms | 72.4 ms | 7.2x |
+| images: JPG + PNG(alpha) on 20 pages | 155 ms | 6.7 ms | 23.1x |
+| custom font: TTF subset, 20 pages | 292 ms | 17.3 ms | 16.8x |
+| load + save: normal.pdf (78 KB) | 12.9 ms | 1.2 ms | 10.7x |
+| load + edit + save: bixby_guide.pdf (24 MB) | 3233 ms | 189 ms | 17.1x |
+| load + save: with_large_page_count.pdf (8.5 MB) | 1383 ms | 69.2 ms | 20.0x |
+| copyPages: us_constitution x 3 into a new doc | 53.7 ms | 9.6 ms | 5.6x |
+| forms: fill every text field (fancy_fields) | 65.2 ms | 4.3 ms | 15.2x |
+| forms: load + save 726-field combed form | 134 ms | 8.9 ms | 15.1x |
+| forms: flatten (form_to_flatten) | 23.0 ms | 1.4 ms | 16.4x |
+| library load (incl. wasm compile) | 43.9 ms | 85.7 ms | |
+
+The low-level API, now bm-pdf's own code (`lowlevel/`), against pdf-lib's same classes (median of 10, one process per engine):
+
+| Scenario | pdf-lib | bm-pdf native | bm-pdf wasm |
+|---|---|---|---|
+| PDFParser: parse normal.pdf (78 KB) | 6.5 ms | 5.4 ms | 12.1 ms |
+| PDFParser: parse with_large_page_count (8.5 MB) | 592 ms | 432 ms | 652 ms |
+| context.flateStream: deflate 1.4 MB content | 28.6 ms | 11.5 ms | 14.4 ms |
+| PngEmbedder.for + embed | 168 ms | 99.4 ms | 105 ms |
+| JpegEmbedder.for + embed | 0.02 ms | 0.02 ms | 0.10 ms |
+| svgPathToOperators (1000 commands) | not exported | 3.9 ms | 15.8 ms |
+| PDFObjectCopier: copy 100 pages | 758 ms | 892 ms | 1702 ms |
+
+Fixed while measuring: a lookup of an object the context had already lent out read it back from the engine every time, and each `getPage(i)` re-serialized every lent object, so copying 100 loaded pages with `PDFObjectCopier` took 11.7 s (pdf-lib: 0.76 s); it now takes about 0.9 s. `PDFParser`'s fallback search for `endstream` went from 820 ms to about 430 ms on the 8.5 MB file. Memory: after 40 rounds of that copy scenario RSS stays at about 624 MB from round 10 on (the engine's retained buffers, not a leak); `node --expose-gc bench/soak.cjs 500` levels off at about 158 MB RSS, 10 MB heap.
+
 ## Node.js
 
 Four runs of `node bench/compare.cjs 15` back to back on the latest build. In three of them every scenario was above 30x (lowest: flatten 32.6x, fancy_fields 32.7x, fancy_fields 35.0x). In the fourth, every bm-pdf time was 1.5–1.8x its time in the other runs while pdf-lib's were not, and shapes (24.0x), copyPages (24.4x), fancy_fields (28.4x) and flatten (25.2x) fell below 30x. The first and fourth runs are shown in full.
