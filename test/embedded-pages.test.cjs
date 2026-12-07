@@ -222,3 +222,36 @@ test('embedded page render fixtures include crop, transforms, nesting, opacity a
     assert.equal((await upstream.PDFDocument.load(await loaded.save())).getPageCount(), 2);
   }
 });
+
+test('pages reaching long reference chains embed and copy (chains are not nesting)', async () => {
+  const upstream = require('pdf-lib');
+  const bm = require('..');
+  const { PDFDocument, PDFName } = upstream;
+  const source = await PDFDocument.create();
+  const page = source.addPage([200, 200]);
+  page.drawRectangle({ x: 10, y: 10, width: 50, height: 50 });
+  // A 400-long /Next chain, like annotation or bead lists, hanging off the page.
+  let next;
+  for (let index = 0; index < 400; index++) {
+    const dictionary = source.context.obj({ Index: index });
+    if (next) dictionary.set(PDFName.of('Next'), next);
+    next = source.context.register(dictionary);
+  }
+  page.node.set(PDFName.of('Chain'), next);
+  const bytes = await source.save();
+  const chainLength = (document, start) => {
+    let count = 0;
+    for (let item = document.context.lookup(start); item; item = item.get(PDFName.of('Next')) && document.context.lookup(item.get(PDFName.of('Next')))) count++;
+    return count;
+  };
+
+  const donor = await bm.PDFDocument.load(bytes);
+  const target = await bm.PDFDocument.create();
+  const embedded = await target.embedPage(donor.getPage(0));
+  target.addPage([200, 200]).drawPage(embedded);
+  const [copied] = await target.copyPages(donor, [0]);
+  target.addPage(copied);
+  const saved = await PDFDocument.load(await target.save());
+  assert.equal(saved.getPageCount(), 2);
+  assert.equal(chainLength(saved, saved.getPage(1).node.get(PDFName.of('Chain'))), 400);
+});

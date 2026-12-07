@@ -368,6 +368,14 @@ function packLine(options) {
   return packDashes(15, options.dashArray);
 }
 
+// pdf-lib fills shapes black only when the options name neither color: a
+// key present with the value undefined means no fill.
+function defaultFill(options) {
+  if (options === null || typeof options !== 'object' || 'color' in options || 'borderColor' in options) return options;
+  return { ...options, color: black };
+}
+const black = Object.freeze(rgb(0, 0, 0));
+
 function nativeShape(options, page) {
   return {
     ...options, x: options.x ?? page.getX(), y: options.y ?? page.getY(),
@@ -531,6 +539,7 @@ class PDFPage {
   }
   // Options pdf-lib does not know are ignored, as pdf-lib does.
   drawRectangle(options = {}) {
+    options = defaultFill(options);
     const count = nativeState.packedDrawing === false ? -1 : packShape(options, this, options.width, options.height);
     if (count >= 0) drawPacked(this.doc._native, this.#id, 0, count);
     else {
@@ -549,6 +558,7 @@ class PDFPage {
     }
   }
   drawEllipse(options = {}) {
+    options = defaultFill(options);
     const xScale = options.xScale === undefined ? 100 : options.xScale;
     const yScale = options.yScale === undefined ? 100 : options.yScale;
     const count = nativeState.packedDrawing === false ? -1 : packShape(options, this, xScale, yScale);

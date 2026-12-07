@@ -14,6 +14,13 @@ pub const Copier = struct {
     /// Stream data read from `source` is shared instead of copied (the
     /// destination keeps the source alive).
     share_source_data: bool = false,
+    /// Objects met past `chain_limit` references deep, copied after the
+    /// value that met them (long /Next or /Parent chains would otherwise
+    /// exhaust the depth limit, which is for nested containers).
+    deferred: std.ArrayList(Deferred) = .empty,
+
+    const chain_limit = 64;
+    const Deferred = struct { source: parser.Ref, target: parser.Ref };
 
     pub const Layer = struct { graph: *const parser.Snapshot, removed: *const parser.IdMap(void) };
 
@@ -34,7 +41,27 @@ pub const Copier = struct {
         return if (self.sharesSource()) bytes else uninitializedDupe(self.destination.allocator, bytes);
     }
 
+    /// `value` copied into the destination with every object it reaches.
     pub fn copy(self: *Copier, value: Object, depth: usize) anyerror!Object {
+        const allocator = self.destination.allocator;
+        defer self.deferred.clearAndFree(allocator);
+        const copied = try self.copyValue(value, depth);
+        while (self.deferred.pop()) |next| try self.copyObject(next.source, next.target, 0);
+        return copied;
+    }
+
+    fn copyObject(self: *Copier, reference: parser.Ref, target: parser.Ref, depth: usize) !void {
+        const resolved = try self.resolve(reference);
+        const outer = self.formats;
+        self.formats = resolved.formats;
+        defer self.formats = outer;
+        const copied = try self.copyValue(resolved.value, depth + 1);
+        if (try self.textCopy(reference, resolved.value, resolved.formats)) |text| {
+            try self.destination.replaceCopied(target, copied, text);
+        } else try self.destination.replace(target, copied);
+    }
+
+    fn copyValue(self: *Copier, value: Object, depth: usize) anyerror!Object {
         if (depth >= 128) return error.CopyGraphTooDeep;
         const allocator = self.destination.allocator;
         return switch (value) {
@@ -42,14 +69,9 @@ pub const Copier = struct {
                 if (self.references.get(reference)) |mapped| break :blk .{ .reference = mapped };
                 const target = try self.destination.add(.null);
                 try self.references.put(allocator, reference, target.reference);
-                const resolved = try self.resolve(reference);
-                const outer = self.formats;
-                self.formats = resolved.formats;
-                defer self.formats = outer;
-                const copied = try self.copy(resolved.value, depth + 1);
-                if (try self.textCopy(reference, resolved.value, resolved.formats)) |text| {
-                    try self.destination.replaceCopied(target.reference, copied, text);
-                } else try self.destination.replace(target.reference, copied);
+                if (depth >= chain_limit) {
+                    try self.deferred.append(allocator, .{ .source = reference, .target = target.reference });
+                } else try self.copyObject(reference, target.reference, depth);
                 break :blk target;
             },
             .name => |name| .{ .name = try self.own(name) },
@@ -63,7 +85,7 @@ pub const Copier = struct {
             .array => |values| blk: {
                 if (self.sharesSource() and plain(values, depth)) break :blk value;
                 const output = try uninitialized(allocator, Object, values.len);
-                for (values, output) |item, *target| target.* = try self.copy(item, depth + 1);
+                for (values, output) |item, *target| target.* = try self.copyValue(item, depth + 1);
                 break :blk .{ .array = output };
             },
             .dictionary => |values| blk: {
@@ -114,7 +136,7 @@ pub const Copier = struct {
         const output = try uninitialized(allocator, parser.objects.Entry, values.len);
         for (values, output) |entry, *target| target.* = .{
             .key = try self.own(entry.key),
-            .value = try self.copy(entry.value, depth),
+            .value = try self.copyValue(entry.value, depth),
         };
         return output;
     }

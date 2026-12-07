@@ -101,6 +101,7 @@ test('SVG default stroke, explicitly absent colors and zero scale follow upstrea
   assert.match(painted, /S\nQ/);
   assert.doesNotMatch(painted, /0 w/);
   const invisible = stream(await renderPath(native, path, { color: undefined }));
-  assert.match(invisible, /n\nQ/);
+  // pdf-lib only closes the path: it stays current for a clip that follows.
+  assert.match(invisible, /h\nh\nQ/);
   assert.match(stream(await renderPath(native, path, { scale: 0 })), /1 0 0 -1 0 0 cm/);
 });

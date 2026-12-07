@@ -3041,12 +3041,11 @@ pub const Document = struct {
         const actual_scale: f64 = if (scale == 0) 1 else scale;
         try writer.print("{f} 0 0 {f} 0 0 cm\n", .{ N(actual_scale), N(-actual_scale) });
         if (options.color) |color| try graphics.writeColor(color, writer, false);
-        const stroke = options.border_color != null or (options.color != null and options.border_width > 0);
-        if (stroke) try graphics.writeColor(options.border_color orelse Color{}, writer, true);
+        if (options.border_color) |color| try graphics.writeColor(color, writer, true);
         if (options.border_width != 0) try writer.print("{f} w\n", .{N(options.border_width)});
         try graphics.dash(writer, options.border_dash_array, options.border_dash_phase, options.border_line_cap);
         try svg.write(writer, path);
-        try writer.print("{s}\nQ\n", .{if (options.color != null and stroke) "B" else if (options.color != null) "f" else if (stroke) "S" else "n"});
+        try writer.writeAll(shapePaint(options.color != null, options.border_color != null, options.border_width));
         try drawing.commit(self, state);
     }
 
@@ -3075,10 +3074,12 @@ pub const Document = struct {
         const e = self.emitter(page);
         const state = graphics.State{ .fill = options.opacity, .stroke = options.border_opacity, .blend = options.blend_mode };
         try emitBegin(e, page, state);
-        const fill = options.color orelse if (options.border_color == null) Color{} else null;
+        // As pdf-lib: the caller supplies the default fill (black when the
+        // options name neither color); a stroke color only when given.
+        const fill = options.color;
         if (fill) |color| try graphics.emitColor(color, e, false);
-        const stroke = options.border_color != null or (fill != null and options.border_width > 0);
-        if (stroke) try graphics.emitColor(options.border_color orelse Color{}, e, true);
+        if (options.border_color) |color| try graphics.emitColor(color, e, true);
+        const paint = shapePaint(fill != null, options.border_color != null, options.border_width);
         try e.print("{} w\n", .{options.border_width});
         try graphics.emitDash(e, options.border_dash_array, options.border_dash_phase, options.border_line_cap);
         try graphics.emitMatrix(e, options.x, options.y, options.rotate, options.x_skew, options.y_skew);
@@ -3097,7 +3098,7 @@ pub const Document = struct {
                 // Each magnitude formatted once; a negation is the same
                 // digits with the sign flipped, as `{d}` writes it.
                 try e.signed("{-0} 0 m\n{-0} {-3} {-2} {-1} 0 {-1} c\n{2} {-1} {0} {-3} {0} 0 c\n{0} {3} {2} {1} 0 {1} c\n{-2} {1} {-0} {3} {-0} 0 c\nh\n", &.{ h, v, cx, cy });
-                try e.raw(if (fill != null and stroke) "B\nQ\n" else if (stroke) "S\nQ\n" else if (fill != null) "f\nQ\n" else "n\nQ\n");
+                try e.raw(paint);
                 return self.endEmit(page, state);
             };
             try e.print("{} 0 m\n{} {} {} {} 0 {} c\n{} {} {} {} {} 0 c\n{} {} {} {} 0 {} c\n{} {} {} {} {} 0 c\nh\n", .{
@@ -3109,8 +3110,15 @@ pub const Document = struct {
         } else {
             try e.print("0 0 m\n0 {} l\n{} {} l\n{} 0 l\nh\n", .{ options.height, options.width, options.height, options.width });
         }
-        try e.raw(if (fill != null and stroke) "B\nQ\n" else if (stroke) "S\nQ\n" else if (fill != null) "f\nQ\n" else "n\nQ\n");
+        try e.raw(paint);
         try self.endEmit(page, state);
+    }
+
+    /// The operator ending a shape, and its state's restore, as pdf-lib
+    /// picks it: fill and stroke, fill, stroke, or only close the path
+    /// (which stays current, for a clip that follows).
+    fn shapePaint(fill: bool, border_color: bool, border_width: f64) []const u8 {
+        return if (fill and border_width != 0) "B\nQ\n" else if (fill) "f\nQ\n" else if (border_color) "S\nQ\n" else "h\nQ\n";
     }
 
     pub fn drawLine(self: *Document, id: u32, options: LineOptions) !void {

@@ -104,3 +104,28 @@ test('invalid drawing is atomic for both content and graphics states', async () 
     assert.deepEqual(await document.save(), before);
   }
 });
+
+test('shape paint operators and default fill follow pdf-lib for every color combination', async () => {
+  const upstream = require('pdf-lib');
+  const bm = require('..');
+  const painted = async (library, method, options) => {
+    const document = await library.PDFDocument.create();
+    document.addPage([100, 100])[method](options);
+    const saved = await upstream.PDFDocument.load(await document.save());
+    const contents = saved.getPage(0).node.Contents();
+    const streams = contents instanceof upstream.PDFArray ? contents.asArray().map(item => saved.context.lookup(item)) : [contents];
+    const text = streams.map(item => Buffer.from(upstream.decodePDFRawStream(item).decode()).toString()).join('\n');
+    // The paint operator, and whether fill/stroke colors were set.
+    return [text.match(/\n(B|f|S|h)\nQ\n?$/m)?.[1], /\brg\n/.test(text), /\bRG\n/.test(text)];
+  };
+  const red = bm.rgb(1, 0, 0);
+  const cases = [{}, { color: undefined }, { borderColor: undefined }, { color: red }, { borderColor: red },
+    { color: red, borderWidth: 2 }, { color: red, borderColor: red }, { color: red, borderColor: red, borderWidth: 3 },
+    { borderColor: red, borderWidth: 0 }, { color: undefined, borderColor: undefined, borderWidth: 4 }];
+  for (const method of ['drawRectangle', 'drawSquare', 'drawEllipse', 'drawCircle']) {
+    for (const options of cases) {
+      const theirs = await painted(upstream, method, { ...options, ...(options.color ? { color: upstream.rgb(1, 0, 0) } : {}), ...(options.borderColor ? { borderColor: upstream.rgb(1, 0, 0) } : {}) });
+      assert.deepEqual(await painted(bm, method, { ...options }), theirs, `${method} ${JSON.stringify(Object.keys(options))} ${JSON.stringify(options)}`);
+    }
+  }
+});

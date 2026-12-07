@@ -12,6 +12,56 @@ const key = reference => `${reference.id}:${reference.generation}`;
 const TextAlignment = Object.freeze({ Left: 0, Center: 1, Right: 2, 0: 'Left', 1: 'Center', 2: 'Right' });
 const ImageAlignment = Object.freeze({ Left: 0, Center: 1, Right: 2, 0: 'Left', 1: 'Center', 2: 'Right' });
 
+// pdf-lib's appearance providers: the operators a provider returns become
+// form XObjects sized to each widget (PDFField.createAppearanceStream), set
+// as the widget's normal/rollover/down appearances.
+function normalizeAppearance(appearance) {
+  return appearance !== null && typeof appearance === 'object' && 'normal' in appearance ? appearance : { normal: appearance };
+}
+function assertProvider(provider) {
+  if (provider !== undefined && typeof provider !== 'function') throw new TypeError('`provider` must be of type `Function`, but was actually of type `' + (provider === null ? 'null' : typeof provider) + '`');
+}
+function appearanceStream(field, widget, operators, font) {
+  const { context } = field.doc;
+  const { width, height } = widget.getRectangle();
+  const Resources = font && { Font: { [font.name]: font.ref } };
+  return context.register(context.formXObject(operators, { Resources, BBox: context.obj([0, 0, width, height]), Matrix: context.obj([1, 0, 0, 1, 0, 0]) }));
+}
+function setWidgetAppearances(widget, { normal, rollover, down }) {
+  widget.setNormalAppearance(normal);
+  if (rollover) widget.setRolloverAppearance(rollover); else widget.removeRolloverAppearance();
+  if (down) widget.setDownAppearance(down); else widget.removeDownAppearance();
+}
+function applyFontProvider(field, font, provider) {
+  for (const widget of field.acroField.getWidgets()) {
+    const { normal, rollover, down } = normalizeAppearance(provider(field, widget, font));
+    setWidgetAppearances(widget, {
+      normal: appearanceStream(field, widget, normal, font),
+      rollover: rollover && appearanceStream(field, widget, rollover, font),
+      down: down && appearanceStream(field, widget, down, font),
+    });
+  }
+}
+function applyOnOffProvider(field, provider, defaultOn) {
+  const { PDFName } = require('./operators');
+  const onOff = (widget, appearance, onValue) => {
+    const dictionary = field.doc.context.obj({});
+    dictionary.set(onValue, appearanceStream(field, widget, appearance.on));
+    dictionary.set(PDFName.of('Off'), appearanceStream(field, widget, appearance.off));
+    return dictionary;
+  };
+  for (const widget of field.acroField.getWidgets()) {
+    const onValue = widget.getOnValue() ?? (defaultOn ? PDFName.of(defaultOn) : undefined);
+    if (!onValue) continue;
+    const { normal, rollover, down } = normalizeAppearance(provider(field, widget));
+    setWidgetAppearances(widget, {
+      normal: onOff(widget, normal, onValue),
+      rollover: rollover && onOff(widget, rollover, onValue),
+      down: down && onOff(widget, down, onValue),
+    });
+  }
+}
+
 class PDFField {
   constructor(form, info) { this.doc = form.doc; this._form = form; this.ref = PDFRef.of(info.reference.id, info.reference.generation); references.set(this, info.reference); }
   /** pdf-lib's low-level constructor. Fields belong to their form, so this returns the document's field with `ref`. */
@@ -97,8 +147,13 @@ class PDFTextField extends PDFField {
   defaultUpdateAppearances(font) { this.updateAppearances(font); }
   updateAppearances(font, provider) {
     this.doc._validateFormFont(font);
-    if (provider !== undefined) throw new Error('Custom text appearance providers are not implemented yet');
+    assertProvider(provider);
     const reference = references.get(this);
+    if (provider !== undefined) {
+      applyFontProvider(this, font, provider);
+      this._form._dirty.delete(key(reference));
+      return;
+    }
     if (this._updateStandardAppearances(font, reference)) {
       this._form._dirty.delete(key(reference));
       return;
@@ -188,8 +243,9 @@ class PDFCheckBox extends PDFField {
   addToPage(page, options = {}) { this.doc._addCheckBoxWidget(references.get(this), page, options); }
   defaultUpdateAppearances() { this.updateAppearances(); }
   updateAppearances(provider) {
-    if (provider !== undefined) throw new Error('Custom checkbox appearance providers are not implemented yet');
-    this.doc._native.updateCheckBoxAppearances(references.get(this));
+    assertProvider(provider);
+    if (provider !== undefined) applyOnOffProvider(this, provider, 'Yes');
+    else this.doc._native.updateCheckBoxAppearances(references.get(this));
     this._form._dirty.delete(key(references.get(this)));
   }
 }
@@ -249,8 +305,13 @@ class PDFChoice extends PDFField {
   defaultUpdateAppearances(font) { this.updateAppearances(font); }
   updateAppearances(font, provider) {
     this.doc._validateFormFont(font);
-    if (provider !== undefined) throw new Error('Custom choice appearance providers are not implemented yet');
+    assertProvider(provider);
     const reference = references.get(this);
+    if (provider !== undefined) {
+      applyFontProvider(this, font, provider);
+      this._form._dirty.delete(key(reference));
+      return;
+    }
     const layouts = this._layouts(font, this.doc._native.textWidgetInfos(reference));
     this.doc._native.updateTextAppearances(reference, layouts);
     this._form._dirty.delete(key(reference));
@@ -286,8 +347,9 @@ class PDFRadioGroup extends PDFField {
   needsAppearancesUpdate() { return this._info().needsAppearance; }
   defaultUpdateAppearances() { this.updateAppearances(); }
   updateAppearances(provider) {
-    if (provider !== undefined) throw new Error('Custom radio appearance providers are not implemented yet');
-    this.doc._native.updateRadioAppearances(references.get(this));
+    assertProvider(provider);
+    if (provider !== undefined) applyOnOffProvider(this, provider);
+    else this.doc._native.updateRadioAppearances(references.get(this));
   }
 }
 class PDFButton extends PDFField {
@@ -326,13 +388,17 @@ class PDFButton extends PDFField {
   defaultUpdateAppearances(font) { this.updateAppearances(font); }
   updateAppearances(font, provider) {
     this.doc._validateFormFont(font);
-    if (provider !== undefined) throw new Error('Custom button appearance providers are not implemented yet');
+    assertProvider(provider);
+    if (provider !== undefined) return applyFontProvider(this, font, provider);
     const reference = references.get(this);
     const layouts = this._layouts(font, this.doc._native.textWidgetInfos(reference), this.doc._native.buttonCaptions(reference));
     this.doc._native.updatePushButtonAppearances(reference, layouts);
   }
 }
-class PDFSignature extends PDFField {}
+class PDFSignature extends PDFField {
+  // pdf-lib never generates signature appearances.
+  needsAppearancesUpdate() { return false; }
+}
 
 const classes = { Text: PDFTextField, CheckBox: PDFCheckBox, Dropdown: PDFDropdown, OptionList: PDFOptionList, RadioGroup: PDFRadioGroup, Button: PDFButton, Signature: PDFSignature };
 
@@ -461,7 +527,7 @@ class PDFForm {
         else if (['Text', 'Dropdown', 'OptionList', 'Button'].includes(info.kind)) {
           if (this._dirty.has(key(info.reference)) || info.needsAppearance) field(info).defaultUpdateAppearances(fieldFont());
         }
-        else if (this._dirty.has(key(info.reference)) || info.needsAppearance) throw new Error('Automatic form appearance generation is not implemented yet; save with updateFieldAppearances: false to retain existing appearances');
+        // Signatures: pdf-lib never updates their appearances.
       }
     } finally {
       this._frozen = undefined;
