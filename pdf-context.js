@@ -9,12 +9,16 @@ const { PDFArray, PDFDict } = require('./collection-objects');
 const { PDFRawStream, PDFContentStream } = require('./stream-objects');
 const { PDFHeader } = require('./document-structures');
 const { PDFPageLeaf, PDFPageTree, PDFCatalog } = require('./lowlevel/structures');
-const { versions: nativeVersions } = require('./native-state');
+const nativeState = require('./native-state');
+const nativeVersions = nativeState.versions;
 
 // Native calls the context itself makes to read and write the graph.
 const bridgeMethod = /^(graph|readContext|contextObject|claimContext|nextContext|contextHeader)/;
 // Native calls that only add page content; borrowed objects need no refresh.
-const contentOnly = /^(draw|push|validate|customFont|embedCustomFont|updateCustomFont|embedStandardFont|embedImage|resetPosition|graph|readContext|contextObject|claimContext|nextContext|contextHeader)/;
+// The page list (getPageIds, getPageCount) cannot change through edits to
+// lent objects (the page tree nodes are managed), so reading it skips the
+// sync too: getPage(i) in a loop stays linear.
+const contentOnly = /^(draw|push|validate|customFont|embedCustomFont|updateCustomFont|embedStandardFont|embedImage|resetPosition|graph|readContext|contextObject|claimContext|nextContext|contextHeader|getPageIds$|getPageCount$)/;
 
 class UnexpectedObjectTypeError extends Error {
   constructor(expected, actual) {
@@ -182,6 +186,10 @@ class PDFContext {
     if (cached?.baseline && !this.#syncing && !cached.baseline.equals(serializeBorrowed(cached.object))) {
       try { this._flushToNative(); } catch { return cached.object; }
     }
+    // Every native change advances the document's version: while it has not
+    // moved (and the graph view is current), the lent object still matches.
+    if (cached) nativeState.flushDrawing();
+    if (cached && !this.#graphStale && cached.version !== undefined && cached.version === nativeState.versionOf(this._native)) return cached.object;
     const read = this.#read(encoded);
     if (!read) { this.#borrowed.delete(value); return undefined; }
     const { nodes, managed } = read;
@@ -229,6 +237,7 @@ class PDFContext {
   #remember(reference, entry) {
     const { object } = entry;
     entry.baseline = object instanceof PDFArray || object instanceof PDFDict || object instanceof PDFRawStream ? serializeBorrowed(object) : undefined;
+    entry.version = nativeState.versionOf(this._native);
     if (entry.managed && object instanceof PDFDict) entry.entries = entryBytes(object);
     this.#borrowed.set(reference, entry);
     this.#hook();

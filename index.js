@@ -59,6 +59,9 @@ for (const name of Object.getOwnPropertyNames(NativeDocument.prototype)) {
   });
 }
 nativeState.rawMethods = rawNativeMethods;
+// Lets PDFContext write queued drawing to its page before reusing a lent
+// object without a native call.
+nativeState.flushDrawing = () => { if (queued) flushQueue(); };
 function trackNative(native) {
   // `hooks` is set by the document's PDFContext once it lends out objects
   // read from the native graph (see pdf-context.js).

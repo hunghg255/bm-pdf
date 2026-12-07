@@ -283,16 +283,42 @@ class PDFObjectParser extends BaseParser {
     return PDFRawStream.of(dict, this.bytes.slice(start, end));
   }
 
+  // Scans for the "endstream" matching this stream, counting nested
+  // "stream" keywords. Works on the bytes directly, but keeps every effect of
+  // trying each keyword at each byte the way matchKeyword does, including the
+  // line and column counts of bytes read by attempts that failed.
   findEndOfStreamFallback(startPosition) {
+    const stream = this.bytes;
+    const { bytes, length } = stream;
+    let { idx, line, column } = stream;
+    // Reads keyword at idx: returns true (and moves past it) on a match;
+    // otherwise counts the bytes it read and stays at idx.
+    const attempt = keyword => {
+      let position = idx;
+      for (let index = 0; index < keyword.length; index++) {
+        if (position >= length) return false;
+        const byte = bytes[position++];
+        if (byte === LF) { line += 1; column = 0; } else column += 1;
+        if (byte !== keyword[index]) return false;
+      }
+      idx = position;
+      return true;
+    };
     let depth = 1;
-    let end = this.bytes.offset();
-    while (!this.bytes.done()) {
-      end = this.bytes.offset();
-      if (this.matchKeyword(keywords.stream)) depth += 1;
-      else if (streamEnds.some(keyword => this.matchKeyword(keyword))) depth -= 1;
-      else this.bytes.next();
+    let end = idx;
+    while (idx < length) {
+      end = idx;
+      if (attempt(keywords.stream)) depth += 1;
+      else if (attempt(streamEnds[0]) || attempt(streamEnds[1]) || attempt(streamEnds[2]) || attempt(streamEnds[3])) depth -= 1;
+      else {
+        const byte = bytes[idx++];
+        if (byte === LF) { line += 1; column = 0; } else column += 1;
+      }
       if (depth === 0) break;
     }
+    stream.idx = idx;
+    stream.line = line;
+    stream.column = column;
     if (depth !== 0) throw new errors.PDFStreamParsingError(startPosition);
     return end;
   }
