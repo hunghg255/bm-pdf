@@ -134,3 +134,43 @@ test('one generation of an object number is live at a time', async () => {
   const parsed = await reparse(document);
   assert.equal(parsed.context.lookup(upstream.PDFRef.of(first.objectNumber, 1)).lookup(upstream.PDFName.of('Generation')).asNumber(), 1);
 });
+
+test('inheritable entries set on the page tree reach pages as in pdf-lib', async () => {
+  const keys = ['Rotate', 'MediaBox', 'CropBox'];
+  const effective = (parsed) => parsed.getPages().map(page => keys.map(key => {
+    const value = page.node.getInheritableAttribute(upstream.PDFName.of(key));
+    const resolved = value instanceof upstream.PDFRef ? parsed.context.lookup(value) : value;
+    return `${key}=${resolved ? resolved.toString().replace(/\s+/g, ' ') : '-'}`;
+  }).join(' '));
+  async function scenario(lib, load) {
+    let document = await lib.PDFDocument.create({ updateMetadata: false });
+    document.addPage([100, 200]);
+    document.addPage([300, 400]).setRotation(lib.degrees(180));
+    document.addPage([50, 50]).setCropBox(0, 0, 10, 10);
+    if (load) document = await lib.PDFDocument.load(await document.save(), { updateMetadata: false });
+    const tree = document.catalog.Pages();
+    tree.set(lib.PDFName.of('Rotate'), lib.PDFNumber.of(90));
+    tree.set(lib.PDFName.of('MediaBox'), document.context.obj([0, 0, 500, 600]));
+    tree.set(lib.PDFName.of('CropBox'), document.context.obj([0, 0, 20, 30]));
+    const live = [document.getPages().map(page => page.getRotation().angle)];
+    document.addPage([10, 10]);
+    live.push(document.getPage(3).getRotation().angle);
+    document.getPage(1).node.delete(lib.PDFName.of('Rotate'));
+    live.push(document.getPages().map(page => page.getRotation().angle));
+    const parsed = await reparse(document);
+    const reloaded = await lib.PDFDocument.load(await document.save(), { updateMetadata: false });
+    const target = await lib.PDFDocument.create({ updateMetadata: false });
+    for (const page of await target.copyPages(reloaded, [0, 1])) target.addPage(page);
+    const copies = await reparse(target);
+    return { live, saved: effective(parsed), reloaded: reloaded.getPages().map(page => page.getRotation().angle), copies: effective(copies) };
+  }
+  for (const load of [false, true]) {
+    assert.deepEqual(await scenario(native, load), await scenario(upstream, load), `load: ${load}`);
+  }
+  const document = await native.PDFDocument.create({ updateMetadata: false });
+  const page = document.addPage();
+  document.catalog.Pages().set(native.PDFName.of('Rotate'), native.PDFNumber.of(270));
+  assert.equal(page.getRotation().angle, 270);
+  document.catalog.Pages().delete(native.PDFName.of('Rotate'));
+  assert.equal(page.getRotation().angle, 0);
+});

@@ -1299,7 +1299,8 @@ baseline does not close the complete source/API/type/test-case inventory gate.
   catalog and the page tree (entries, `Kids` order and new leaves, `Contents`
   replacement), and for fonts, images and embedded pages (frozen as edited).
   Generated objects are materialized to stored numbers when edited. A loaded
-  document keeps its page tree's number. Remaining differences: one generation
-  per object number; inheritable page tree root entries do not reach pages.
+  document keeps its page tree's number. Pages without their own `/Rotate` inherit
+  the page tree's, as in pdf-lib. Remaining difference: one generation per
+  object number.
 - `npm run test:apps` runs pdf-lib's 18 `apps/node` integration scripts under
   both libraries and compares page counts, sizes and rendered pages (CI too).

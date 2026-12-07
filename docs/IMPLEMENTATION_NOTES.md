@@ -234,7 +234,8 @@ stored and written from then on (a custom font is frozen per revision, so a late
 subset update regenerates it). Generated objects (numbers from 2^30 on) are
 materialized to stored numbers when edited or referenced from a new object; such
 numbers are never written. One generation of an object number is live at a time.
-Inheritable entries set on the page tree root are kept but not applied to pages.
+A page without its own `/Rotate` reads the page tree's, as pdf-lib's pages do,
+and is written without one.
 Standalone `largestObjectNumber` is read-only; refs use the native u32 object/u16
 generation range. `UnexpectedObjectTypeError` is exported.
 `MethodNotImplementedError` and `PDFArrayIsNotRectangleError` are exported. Native

@@ -100,8 +100,7 @@ once. Differences to know about:
   edited from then on. Differences: objects the engine generates (content it
   drew, the page tree of a new document) read with numbers from 2^30 on and are
   renumbered when edited or saved; one generation of an object number is live
-  at a time; inheritable entries set on the page tree root do not reach pages;
-  the catalog and the page tree cannot be deleted. `context.trailerInfo` is
+  at a time; the catalog and the page tree cannot be deleted. `context.trailerInfo` is
   read-only on loaded documents.
 
 The [documentation](https://hunghg255.github.io/bm-pdf/docs.html#migrating) lists

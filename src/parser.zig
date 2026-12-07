@@ -2229,6 +2229,15 @@ pub const DictionaryBuilder = struct {
         if (!found) try self.entries.append(allocator, .{ .key = key, .value = value });
     }
 
+    pub fn remove(self: *DictionaryBuilder, key: []const u8) void {
+        var index: usize = 0;
+        while (index < self.entries.items.len) {
+            if (objects.keyEql(self.entries.items[index].key, key)) {
+                _ = self.entries.orderedRemove(index);
+            } else index += 1;
+        }
+    }
+
     pub fn get(self: *const DictionaryBuilder, key: []const u8) ?Object {
         for (self.entries.items) |entry| if (objects.keyEql(entry.key, key)) return entry.value;
         return null;

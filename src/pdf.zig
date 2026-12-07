@@ -128,6 +128,9 @@ const Page = struct {
     id: u32,
     size: Size,
     rotation: i32 = 0,
+    /// Whether the page has its own /Rotate; without one it reads the page
+    /// tree's (as /Rotate is inheritable).
+    own_rotation: bool = false,
     contents: std.ArrayList(u8) = .empty,
     original: ?parser.Object = null,
     form_annots: ?parser.Object = null,
@@ -1101,6 +1104,7 @@ pub const Document = struct {
             const angle = value.number() catch break :rotate;
             if (!std.math.isFinite(angle) or angle < std.math.minInt(i32) or angle > std.math.maxInt(i32) or @mod(angle, 90) != 0) break :rotate;
             page.rotation = @intFromFloat(angle);
+            page.own_rotation = true;
         }
         // Resource-name prefixes need the page's resources: computed on first
         // access through findPage, so loading does not parse them.
@@ -1210,7 +1214,7 @@ pub const Document = struct {
         errdefer destroyPage(self.allocator, page);
         try self.registry.ensureUnusedCapacity(self.allocator, 1);
         try self.pages.ensureUnusedCapacity(self.allocator, 1);
-        page.* = .{ .id = id, .size = .{ .width = width, .height = height } };
+        page.* = .{ .id = id, .size = .{ .width = width, .height = height }, .rotation = self.treeRotation() };
         self.registry.appendAssumeCapacity(page);
         self.pages.insertAssumeCapacity(index, page);
         self.next_id += 1;
@@ -1370,6 +1374,8 @@ pub const Document = struct {
                 .id = self.next_id + @as(u32, @intCast(offset)),
                 .size = original.size,
                 .rotation = original.rotation,
+                // As pdf-lib's copier: an inherited rotation is copied as the page's own.
+                .own_rotation = original.own_rotation or original.rotation != 0,
                 .origin = original.origin,
                 .original = dictionary,
                 .reference = target.reference,
@@ -1787,7 +1793,8 @@ pub const Document = struct {
                 .integer => |number| std.math.cast(i32, number) orelse return error.InvalidPageRotation,
                 .real => |number| if (std.math.isFinite(number) and @abs(number) < 1e9) @intFromFloat(number) else return error.InvalidPageRotation,
                 else => return error.InvalidPageRotation,
-            } else 0;
+            } else self.treeRotation();
+            page.own_rotation = value != null;
             return;
         }
         const original = page.original orelse parser.Object{ .dictionary = &.{} };
@@ -1841,6 +1848,25 @@ pub const Document = struct {
         const current: parser.Object = .{ .dictionary = self.tree_entries };
         const updated = if (value) |object| try parser.put(owned, current, try owned.dupe(u8, key), object) else try parser.omit(owned, current, &.{key});
         self.tree_entries = updated.dictionary;
+        if (std.mem.eql(u8, key, "Rotate")) {
+            const rotation = self.treeRotation();
+            for (self.registry.items) |page| if (!page.own_rotation) {
+                page.rotation = rotation;
+            };
+        }
+    }
+
+    /// The page tree root's /Rotate, which pages without their own inherit;
+    /// 0 when it has none or one that is not a multiple of 90.
+    fn treeRotation(self: *const Document) i32 {
+        const raw = (parser.Object{ .dictionary = self.tree_entries }).get("Rotate") orelse return 0;
+        const angle: f64 = switch (self.contextValue(raw)) {
+            .integer => |number| @floatFromInt(number),
+            .real => |number| number,
+            else => return 0,
+        };
+        if (!std.math.isFinite(angle) or @abs(angle) > 1e9 or @mod(angle, 90) != 0) return 0;
+        return @intFromFloat(angle);
     }
 
     /// The document's pages become those `kids` lists, in order: pages of
@@ -1918,9 +1944,11 @@ pub const Document = struct {
         for (box_keys, 0..) |key, index| if (node.get(key)) |value| {
             page.boxes[index] = boxFromObject(try self.numbersOf(owned, value)) catch null;
         };
+        page.rotation = self.treeRotation();
         if (node.get("Rotate")) |value| switch (self.contextValue(value)) {
             .integer => |number| if (@mod(number, 90) == 0) {
                 page.rotation = std.math.cast(i32, number) orelse 0;
+                page.own_rotation = true;
             },
             else => {},
         };
@@ -3271,7 +3299,9 @@ pub const Document = struct {
 
     pub fn setRotation(self: *Document, id: u32, angle: i32) !void {
         if (@mod(angle, 90) != 0) return error.InvalidRotation;
-        (try self.findPage(id)).rotation = angle;
+        const page = try self.findPage(id);
+        page.rotation = angle;
+        page.own_rotation = true;
     }
 
     pub fn getRotation(self: *Document, id: u32) !i32 {
@@ -3886,7 +3916,11 @@ pub const Document = struct {
                     try page_entries.set(temporary, key, .{ .array = try temporary.dupe(parser.Object, &values) });
                 }
             }
-            try page_entries.set(temporary, "Rotate", .{ .integer = page.rotation });
+            // A page without its own /Rotate inherits the page tree's, as
+            // in pdf-lib, which writes none for it.
+            if (page.own_rotation or page.rotation != self.treeRotation()) {
+                try page_entries.set(temporary, "Rotate", .{ .integer = page.rotation });
+            } else page_entries.remove("Rotate");
             var resources_value = if (page_entries.get("Resources")) |raw| try snapshot.dereference(raw) else empty;
             if (resources_value == .null) resources_value = empty;
             var resources = try parser.DictionaryBuilder.init(temporary, resources_value, 4);
