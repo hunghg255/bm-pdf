@@ -2110,7 +2110,7 @@ pub const Snapshot = struct {
                 .{ .key = "N", .value = .{ .integer = @intCast(chunk.items.len) } },
                 .{ .key = "First", .value = .{ .integer = @intCast(first) } },
             });
-            const stream = Object{ .stream = .{ .dictionary = dictionary, .data = try filters.compress(temporary, temporary, offsets.written()) } };
+            const stream = Object{ .stream = .{ .dictionary = dictionary, .data = try @import("zlib_deflate.zig").compress(temporary, temporary, offsets.written()) } };
             try rows.append(temporary, .{ .id = stream_id, .kind = 1, .second = output.written().len, .third = 0 });
             try writer.print("{d} 0 obj\n", .{stream_id});
             try stream.writeWithStringFormats(writer, &self.string_formats);
