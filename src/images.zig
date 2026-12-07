@@ -187,11 +187,35 @@ test "the PNG cache returns copies of a remembered result for identical input on
     };
 }
 
+/// A decoded PNG as 8-bit RGB and alpha planes (alpha is 255 where the image
+/// has no transparency); `color` is the PNG color type.
+pub const PngPixels = struct { width: u32, height: u32, color: u8, rgb: []u8, alpha: []u8 };
+
 fn decodePng(allocator: Allocator, input: []const u8) !*Image {
-    if (!std.mem.startsWith(u8, input, "\x89PNG\r\n\x1a\n")) return error.InvalidPng;
     var arena = @import("arena.zig").Arena.init(allocator);
     defer arena.deinit();
     const temporary = arena.allocator();
+    const pixels = try pngPixels(temporary, input);
+    const image = try create(allocator);
+    errdefer image.deinit(allocator);
+    image.width = pixels.width;
+    image.height = pixels.height;
+    // Decoded pixels are recompressed at the fastest level: deflate of the
+    // full-size planes dominates embedding time, and level 6 costs about
+    // twice as long for image data roughly 8% smaller.
+    image.data = try filters.compressFast(image.arena.allocator(), temporary, pixels.rgb);
+    for (pixels.alpha) |value| {
+        if (value != 255) {
+            image.alpha = try filters.compressFast(image.arena.allocator(), temporary, pixels.alpha);
+            break;
+        }
+    }
+    return image;
+}
+
+/// Decodes `input` with every allocation (planes included) in `temporary`.
+pub fn pngPixels(temporary: Allocator, input: []const u8) !PngPixels {
+    if (!std.mem.startsWith(u8, input, "\x89PNG\r\n\x1a\n")) return error.InvalidPng;
     var position: usize = 8;
     var width: u32 = 0;
     var height: u32 = 0;
@@ -341,19 +365,5 @@ fn decodePng(allocator: Allocator, input: []const u8) !*Image {
         }
     }
     if (position != decoded.len) return error.InvalidPngData;
-    const image = try create(allocator);
-    errdefer image.deinit(allocator);
-    image.width = width;
-    image.height = height;
-    // Decoded pixels are recompressed at the fastest level: deflate of the
-    // full-size planes dominates embedding time, and level 6 costs about
-    // twice as long for image data roughly 8% smaller.
-    image.data = try filters.compressFast(image.arena.allocator(), temporary, rgb);
-    for (alpha) |value| {
-        if (value != 255) {
-            image.alpha = try filters.compressFast(image.arena.allocator(), temporary, alpha);
-            break;
-        }
-    }
-    return image;
+    return .{ .width = width, .height = height, .color = color, .rgb = rgb, .alpha = alpha };
 }

@@ -19,9 +19,9 @@ unique implementation. Symbols and built-in base-class members are excluded.
 - Exports: 311; shape-present-unverified: 311.
 - Members: 2114; declared public members: 1361.
 - Member instance-state-uninspected: 263.
-- Member missing: 82.
-- Member shape-present-unverified: 1769.
-- Upstream test files: 65; native Node test files: 54.
+- Member missing: 84.
+- Member shape-present-unverified: 1767.
+- Upstream test files: 65; native Node test files: 55.
 
 ## Export Matrix
 

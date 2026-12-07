@@ -165,6 +165,19 @@ pub fn deflatePdfBytes(allocator: std.mem.Allocator, contents: napi.Buffer) !nap
     return .{ .data = try @import("filters.zig").compress(allocator, allocator, contents.data) };
 }
 
+/// zlib 1.2.8's level-6 output for `contents`, for the low-level PDFContext.
+pub fn deflateZlibCompatible(allocator: std.mem.Allocator, contents: napi.Buffer) !napi.Buffer {
+    return .{ .data = try @import("zlib_deflate.zig").compress(allocator, allocator, contents.data) };
+}
+
+pub const DecodedPng = struct { width: u32, height: u32, color: u8, rgb: napi.Buffer, alpha: napi.Buffer };
+
+/// A PNG's 8-bit RGB and alpha planes, for the low-level PngEmbedder.
+pub fn decodePngImage(allocator: std.mem.Allocator, input: napi.Buffer) !DecodedPng {
+    const pixels = try @import("images.zig").pngPixels(allocator, input.data);
+    return .{ .width = pixels.width, .height = pixels.height, .color = pixels.color, .rgb = .{ .data = pixels.rgb }, .alpha = .{ .data = pixels.alpha } };
+}
+
 pub const HexReaderBlock = struct { data: napi.Buffer, first_digit: i32, eof: bool };
 
 pub fn decodeAsciiHexBlock(allocator: std.mem.Allocator, bytes: napi.Buffer, first_digit: i32) !HexReaderBlock {

@@ -21,7 +21,7 @@ class PDFField {
     return field;
   }
   /** pdf-lib's PDFAcroField over this field's dictionary in the native graph. */
-  get acroField() { return require('./compat.js').createPDFAcroField(this.doc.context.lookup(this.ref), this.ref); }
+  get acroField() { return require('./lowlevel/acroform.js').createPDFAcroField(this.doc.context.lookup(this.ref), this.ref); }
   _info() {
     const reference = references.get(this);
     const info = this._form._infoMap().get(key(reference));

@@ -16,8 +16,8 @@ Create and modify PDF documents in Node.js and browsers, with
   2.5–35 times.
 - **Runs everywhere.** Prebuilt native addons for Linux, macOS and Windows on
   x64 and arm64; a WebAssembly build for every other Node.js platform and for
-  browsers. In a browser the document API downloads about 364 KB gzipped
-  (86 KB JavaScript, 278 KB WebAssembly; pdf-lib is 201 KB). Nothing is
+  browsers. In a browser the whole API downloads about 394 KB gzipped
+  (109 KB JavaScript, 285 KB WebAssembly; pdf-lib is 201 KB). Nothing is
   compiled at install time.
 
 ## Install
@@ -60,11 +60,9 @@ const doc = await PDFDocument.create();
 ```
 
 pdf-lib's low-level classes (`PDFParser`, the embedders, `PDFPageLeaf`, the
-`PDFAcro*` classes, decode streams, utilities) are a separate chunk in the
-browser build: call `await loadLowLevel()` once before using them (or
-`init(wasmUrl, { lowLevel: true })`). The document API, `context.obj`,
-`register`, `lookup` and `page.node` (a plain `PDFDict` until then) do not
-need it.
+`PDFAcro*` classes, decode streams, utilities) are bm-pdf's own code and part
+of the same module, usable as soon as `init()` resolves. `loadLowLevel()`,
+which earlier versions needed, still exists and only waits for `init()`.
 
 If your bundler moves assets, pass the URL of `bm-pdf/bm-pdf.wasm` it gives you:
 `await init(new URL('bm-pdf/bm-pdf.wasm', import.meta.url))`. `init()` also

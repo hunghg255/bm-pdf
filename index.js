@@ -1024,23 +1024,23 @@ function setStrokingColor(color) {
 // Node.js the engine is ready when this module loads, so init() resolves at
 // once: code calling it runs unchanged in both.
 async function init() { return module.exports; }
-// The browser build loads pdf-lib's low-level modules (parsers, embedders,
-// page tree classes, ...) on demand; in Node.js they load on first use, so
-// this only resolves.
+// Kept for code written against earlier versions, whose browser build loaded
+// the low-level API separately: it is now always available, so this only
+// resolves.
 async function loadLowLevel() { return module.exports; }
 
-module.exports = { init, loadLowLevel, ...operators, ...collections, ...streamObjects, ...documentStructures, ...writerStreams, ...writers, ...errors, ...enums, ...cacheObjects, ...contextObjects, ...streamDecoders, ...forms, ...(({ DocumentCatalog, ViewerPreferences, ...rest }) => rest)(viewerPreferences), ...textUtils, layoutSinglelineText, layoutMultilineText, layoutCombedText, CombedTextLayoutError, PDFDocument, PDFPage, PDFFont, PDFImage, PDFEmbeddedPage, StandardFonts, StandardFontValues: Object.values(StandardFonts), RotationTypes, AFRelationship, PageSizes, rgb, grayscale, cmyk, ColorTypes, BlendMode, LineCapStyle, colorToComponents, componentsToColor, setFillingColor, setStrokingColor, degrees, radians };
+module.exports = { init, loadLowLevel, ...operators, ...collections, ...streamObjects, ...documentStructures, ...writerStreams, ...writers, ...errors, ...enums, ...cacheObjects, ...contextObjects, ...streamDecoders, ...forms, ...viewerPreferences, ...textUtils, layoutSinglelineText, layoutMultilineText, layoutCombedText, CombedTextLayoutError, PDFDocument, PDFPage, PDFFont, PDFImage, PDFEmbeddedPage, StandardFonts, StandardFontValues: Object.values(StandardFonts), RotationTypes, AFRelationship, PageSizes, rgb, grayscale, cmyk, ColorTypes, BlendMode, LineCapStyle, colorToComponents, componentsToColor, setFillingColor, setStrokingColor, degrees, radians };
 
-// pdf-lib's low-level modules bm-pdf has no engine-backed version of (parsers,
-// decode streams, embedders, page tree nodes, utilities), compiled from
-// pdf-lib by scripts/build-compat.cjs and loaded on first use.
-for (const name of require('./compat-names.js')) {
+// pdf-lib's low-level API (parsers, decode streams, embedders, page tree
+// nodes, AcroForm fields, drawing operations, utilities), implemented in
+// lowlevel/ and loaded on first use.
+for (const name of require('./lowlevel/names.js')) {
   if (name in module.exports) continue;
   Object.defineProperty(module.exports, name, {
     enumerable: true,
     configurable: true,
     get() {
-      const value = require('./compat.js')[name];
+      const value = require('./lowlevel/index.js')[name];
       Object.defineProperty(module.exports, name, { value, enumerable: true, writable: true, configurable: true });
       return value;
     },

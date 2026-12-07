@@ -115,7 +115,7 @@ for (const engine of engines) {
     }
   });
 
-  test(`low-level modules load on demand in ${engine}`, async () => {
+  test(`low-level API works right after init in ${engine}`, async () => {
     const playwright = require('playwright');
     const server = await serve();
     const browser = await playwright[engine].launch();
@@ -126,17 +126,10 @@ for (const engine of engines) {
       const requested = [];
       page.on('request', request => requested.push(new URL(request.url()).pathname));
       await page.goto(`http://127.0.0.1:${server.address().port}/`);
-      const lowLevelRequests = () => requested.filter(file => /\/chunks\/low-level\./.test(file));
-      await page.evaluate(async () => { const lib = await import('/dist/bm-pdf.browser.min.mjs'); await lib.default(); const doc = await lib.PDFDocument.create(); doc.addPage().drawText('core only'); await doc.save(); });
-      assert.deepEqual(lowLevelRequests(), [], 'the document API does not fetch the low-level chunk');
       const result = await page.evaluate(async () => (await import('/test/browser/scenario.mjs')).lowLevelScenario());
       assert.deepEqual(errors, []);
-      assert.match(result.before.parser, /PDFParser is part of the low-level pdf-lib API.*loadLowLevel\(\)/);
-      assert.equal(result.before.embedder, 'LowLevelApiNotLoadedError');
-      assert.equal(result.before.acroField, 'LowLevelApiNotLoadedError');
-      assert.equal(result.before.nodeIsDict, true);
-      assert.deepEqual(result.after, { sameNamespace: true, parser: 'function', pageLeaf: true, acroField: true, viaInit: true });
-      assert.equal(lowLevelRequests().length, 1);
+      assert.deepEqual(result, { ...result, nodeIsLeaf: true, parser: 'function', loadLowLevel: true, viaInit: true, pageLeaf: true, acroField: true });
+      assert.ok(requested.every(file => !file.includes('/chunks/')), 'the browser build is one module');
       const parsed = await upstream.PDFDocument.load(Buffer.from(result.saved, 'base64'));
       const annots = parsed.getPage(0).node.Annots();
       assert.equal(annots.size(), 2); // the link and the text field's widget

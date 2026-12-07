@@ -16,8 +16,8 @@
     "members": 2114,
     "memberStatuses": {
       "instance-state-uninspected": 263,
-      "missing": 82,
-      "shape-present-unverified": 1769
+      "missing": 84,
+      "shape-present-unverified": 1767
     },
     "declaredPublicMembers": 1361
   },
@@ -2342,7 +2342,7 @@
           "scope": "instance",
           "visibility": "private",
           "expectedKind": "absent",
-          "actualKind": "absent",
+          "actualKind": "function",
           "status": "instance-state-uninspected",
           "declaration": {
             "file": "node_modules/pdf-lib/cjs/core/embedders/CustomFontEmbedder.d.ts",
@@ -2786,7 +2786,7 @@
           "scope": "instance",
           "visibility": "private",
           "expectedKind": "absent",
-          "actualKind": "absent",
+          "actualKind": "function",
           "status": "instance-state-uninspected",
           "declaration": {
             "file": "node_modules/pdf-lib/cjs/core/embedders/CustomFontEmbedder.d.ts",
@@ -22524,7 +22524,7 @@
           "scope": "instance",
           "visibility": "public",
           "expectedKind": "absent",
-          "actualKind": "absent",
+          "actualKind": "function",
           "status": "instance-state-uninspected",
           "declaration": {
             "file": "node_modules/pdf-lib/cjs/core/PDFObjectCopier.d.ts",
@@ -22542,7 +22542,7 @@
           "scope": "instance",
           "visibility": "private",
           "expectedKind": "absent",
-          "actualKind": "absent",
+          "actualKind": "function",
           "status": "instance-state-uninspected",
           "declaration": {
             "file": "node_modules/pdf-lib/cjs/core/PDFObjectCopier.d.ts",
@@ -22560,7 +22560,7 @@
           "scope": "instance",
           "visibility": "private",
           "expectedKind": "absent",
-          "actualKind": "absent",
+          "actualKind": "function",
           "status": "instance-state-uninspected",
           "declaration": {
             "file": "node_modules/pdf-lib/cjs/core/PDFObjectCopier.d.ts",
@@ -22578,7 +22578,7 @@
           "scope": "instance",
           "visibility": "private",
           "expectedKind": "absent",
-          "actualKind": "absent",
+          "actualKind": "function",
           "status": "instance-state-uninspected",
           "declaration": {
             "file": "node_modules/pdf-lib/cjs/core/PDFObjectCopier.d.ts",
@@ -22596,7 +22596,7 @@
           "scope": "instance",
           "visibility": "private",
           "expectedKind": "absent",
-          "actualKind": "absent",
+          "actualKind": "function",
           "status": "instance-state-uninspected",
           "declaration": {
             "file": "node_modules/pdf-lib/cjs/core/PDFObjectCopier.d.ts",
@@ -22614,7 +22614,7 @@
           "scope": "instance",
           "visibility": "private",
           "expectedKind": "absent",
-          "actualKind": "absent",
+          "actualKind": "function",
           "status": "instance-state-uninspected",
           "declaration": {
             "file": "node_modules/pdf-lib/cjs/core/PDFObjectCopier.d.ts",
@@ -34832,8 +34832,8 @@
           "scope": "instance",
           "visibility": "private",
           "expectedKind": "function",
-          "actualKind": "function",
-          "status": "shape-present-unverified",
+          "actualKind": "absent",
+          "status": "missing",
           "declaration": {
             "file": "node_modules/pdf-lib/cjs/core/embedders/StandardFontEmbedder.d.ts",
             "inheritedFrom": null,
@@ -34940,8 +34940,8 @@
           "scope": "instance",
           "visibility": "private",
           "expectedKind": "function",
-          "actualKind": "function",
-          "status": "shape-present-unverified",
+          "actualKind": "absent",
+          "status": "missing",
           "declaration": {
             "file": "node_modules/pdf-lib/cjs/core/embedders/StandardFontEmbedder.d.ts",
             "inheritedFrom": null,
@@ -38197,23 +38197,21 @@
       "test/viewer-preferences.test.cjs",
       "test/writer-streams.test.cjs",
       "test/writers.test.cjs",
-      "test/xref-stream.test.cjs"
+      "test/xref-stream.test.cjs",
+      "test/zlib-deflate.test.cjs"
     ]
   },
   "extraNativeExports": [
     "Ascii85Stream",
     "AsciiHexStream",
     "DecodeStream",
-    "Embeddable",
     "FlateStream",
     "LZWStream",
     "PNG",
-    "PageBoundingBox",
     "PngType",
     "RunLengthStream",
     "SimpleRNG",
     "Stream",
-    "TransformationMatrix",
     "createCmap",
     "init",
     "loadLowLevel",

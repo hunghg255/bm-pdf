@@ -176,12 +176,13 @@ bidirectional coherence with native high-level mutations or retained child views
 `PDFStream` and `PDFRawStream` expose dictionary/content access, source-style
 serialization/Length updates, shallow dictionary cloning and byte-view helpers.
 `context.stream` accepts byte views or UTF16 strings truncated to low bytes;
-`context.flateStream` uses native Zig compression and sets `FlateDecode`.
+`context.flateStream` compresses with `src/zlib_deflate.zig`, a Zig rendition of
+zlib 1.2.8's level-6 deflate whose output is byte-identical to zlib's (and so to
+pdf-lib's pako), and sets `FlateDecode`.
 Loaded raw streams now support typed lookup, binary payload/dictionary mutation,
 assign/delete/revival and copying before source save. Lookup does not eagerly
 replace an indirect Length; serialization updates it to the actual content size.
-Native compressed bytes decode correctly, but exact pako bitstream equivalence
-has not been established. `PDFFlateStream`/`PDFContentStream` now provide native
+`PDFFlateStream`/`PDFContentStream` now provide native
 compression, operator-byte serialization, diagnostic strings and source-style
 cloning/cache behavior. `Cache`, `context.contentStream`, `context.formXObject`
 and cached push/pop graphics-state stream refs are available. As upstream does,

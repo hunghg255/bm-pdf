@@ -3,7 +3,10 @@
 ## pdf-lib API And Checkbox Appearance Adaptation
 
 Native checkbox appearance geometry and behavior are adapted from the pinned
-Hopding/pdf-lib reference. Other API compatibility work also consults that source.
+Hopding/pdf-lib reference. Other API compatibility work also consults that source:
+the low-level classes in `lowlevel/` (parsers, embedders, page tree and AcroForm
+classes, drawing operations, utilities) are bm-pdf's own code written to behave
+like pdf-lib's; no compiled pdf-lib code ships in the package.
 The TypeScript declarations in the published package (`types/pdf-lib`) are
 pdf-lib 1.17.1's own, copied by `scripts/build-types.cjs` with a bm-pdf save
 option added, and `types/vendor/standard-fonts` holds the declarations of
@@ -32,6 +35,29 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
+
+## zlib Deflate Algorithm
+
+`src/zlib_deflate.zig` reimplements zlib 1.2.8's deflate algorithm (level 6) so
+that low-level streams compress to the same bytes as zlib. It is an altered,
+independent rendition, not the original zlib source. zlib is
+Copyright (C) 1995-2013 Jean-loup Gailly and Mark Adler, under the zlib license:
+
+  This software is provided 'as-is', without any express or implied
+  warranty.  In no event will the authors be held liable for any damages
+  arising from the use of this software.
+
+  Permission is granted to anyone to use this software for any purpose,
+  including commercial applications, and to alter it and redistribute it
+  freely, subject to the following restrictions:
+
+  1. The origin of this software must not be misrepresented; you must not
+     claim that you wrote the original software. If you use this software
+     in a product, an acknowledgment in the product documentation would be
+     appreciated but is not required.
+  2. Altered source versions must be plainly marked as such, and must not be
+     misrepresented as being the original software.
+  3. This notice may not be removed or altered from any source distribution.
 
 ## Standard-Font Metrics And Encodings
 

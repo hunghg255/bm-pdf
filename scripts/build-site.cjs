@@ -180,12 +180,6 @@ async function main() {
 
   fs.copyFileSync(path.join(dist, 'bm-pdf.browser.min.mjs'), path.join(out, 'lib', 'bm-pdf.mjs'));
   fs.copyFileSync(path.join(dist, 'bm-pdf.wasm'), path.join(out, 'lib', 'bm-pdf.wasm'));
-  // The module imports its chunks (shared code, and the low-level API that
-  // loadLowLevel() fetches) from ./chunks/.
-  fs.mkdirSync(path.join(out, 'lib', 'chunks'));
-  for (const chunk of fs.readdirSync(path.join(dist, 'chunks')).filter(file => file.includes('.min-') && !file.endsWith('.map'))) {
-    fs.copyFileSync(path.join(dist, 'chunks', chunk), path.join(out, 'lib', 'chunks', chunk));
-  }
   for (const legal of fs.readdirSync(dist).filter(file => file.startsWith('bm-pdf.browser.min.mjs') && file.endsWith('.LEGAL.txt'))) {
     fs.copyFileSync(path.join(dist, legal), path.join(out, 'lib', 'bm-pdf.mjs.LEGAL.txt'));
   }

@@ -23,7 +23,6 @@
     "build:debug": "zig build",
     "api:inventory": "node scripts/api-inventory.cjs",
     "api:check": "node scripts/api-inventory.cjs --check",
-    "build:compat": "node scripts/build-compat.cjs",
     "test:upstream": "node test/upstream/runner.cjs",
     "test": "zig build test && zig build -Doptimize=ReleaseSafe && node --test test/*.test.cjs",
     "build:wasm": "zig build -Dtarget=wasm32-wasi -Doptimize=ReleaseSmall -Dstrip=true -p zig-out-wasm && node scripts/copy-wasm.cjs",
@@ -81,6 +80,7 @@
   },
   "files": [
     "*.js",
+    "lowlevel/*.js",
     "!scripts",
     "prebuilds/*/bm-pdf.node",
     "dist/bm-pdf.wasm",
@@ -88,7 +88,6 @@
     "dist/bm-pdf.browser.min.mjs",
     "dist/bm-pdf.browser.min.mjs.map",
     "dist/*.LEGAL.txt",
-    "dist/chunks/",
     "browser/*.mjs",
     "browser/*.cjs",
     "!browser/entry.generated.mjs",

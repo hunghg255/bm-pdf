@@ -1,7 +1,7 @@
 'use strict';
 
 // pdf-lib's low-level streams are zlib (pako) output byte for byte.
-const deflate = bytes => require('./compat.js').__deflate(bytes);
+const deflate = bytes => require('./binding').deflateZlibCompatible(bytes);
 
 const { PDFObject, PDFName, PDFNumber, MethodNotImplementedError } = require('./operators');
 const { Cache } = require('./cache');

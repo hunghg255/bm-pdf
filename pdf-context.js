@@ -1,13 +1,14 @@
 'use strict';
 
 // pdf-lib's low-level streams are zlib (pako) output byte for byte.
-const deflate = bytes => require('./compat.js').__deflate(bytes);
+const deflate = bytes => require('./binding').deflateZlibCompatible(bytes);
 
 const { NativeDocument } = require('./binding');
 const { PDFObject, PDFRef, PDFName, PDFNumber, PDFBool, PDFNull, PDFString, PDFHexString, PDFOperator } = require('./operators');
 const { PDFArray, PDFDict } = require('./collection-objects');
 const { PDFRawStream, PDFContentStream } = require('./stream-objects');
 const { PDFHeader } = require('./document-structures');
+const { PDFPageLeaf, PDFPageTree, PDFCatalog } = require('./lowlevel/structures');
 const { versions: nativeVersions } = require('./native-state');
 
 // Native calls the context itself makes to read and write the graph.
@@ -23,11 +24,7 @@ class UnexpectedObjectTypeError extends Error {
   }
 }
 
-class SimpleRNG {
-  constructor(seed) { this.seed = seed; }
-  static withSeed(seed) { return new SimpleRNG(seed); }
-  nextInt() { const value = Math.sin(this.seed++) * 10000; return value - Math.floor(value); }
-}
+const { SimpleRNG } = require('./lowlevel/utils.js');
 
 function nativeRef(reference) {
   if (!(reference instanceof PDFRef) || !Number.isInteger(reference.objectNumber) || reference.objectNumber < 0 || reference.objectNumber > 0xffffffff || !Number.isInteger(reference.generationNumber) || reference.generationNumber < 0 || reference.generationNumber > 0xffff) throw new TypeError('Expected a native-range PDFRef');
@@ -59,14 +56,9 @@ function streamBytes(contents) {
 // Dictionaries read from a document keep pdf-lib's typed classes.
 function typedDictionary(map, context) {
   const type = map.get(PDFName.of('Type'));
-  if (type === PDFName.of('Page') || type === PDFName.of('Pages') || type === PDFName.of('Catalog')) {
-    const compat = require('./compat.js');
-    // Browser build before loadLowLevel(): plain dictionaries.
-    if (compat.__available === false) return PDFDict.fromMapWithContext(map, context);
-    if (type === PDFName.of('Page')) return compat.PDFPageLeaf.fromMapWithContext(map, context, false);
-    if (type === PDFName.of('Pages')) return compat.PDFPageTree.fromMapWithContext(map, context);
-    return compat.PDFCatalog.fromMapWithContext(map, context);
-  }
+  if (type === PDFName.of('Page')) return PDFPageLeaf.fromMapWithContext(map, context, false);
+  if (type === PDFName.of('Pages')) return PDFPageTree.fromMapWithContext(map, context);
+  if (type === PDFName.of('Catalog')) return PDFCatalog.fromMapWithContext(map, context);
   return PDFDict.fromMapWithContext(map, context);
 }
 

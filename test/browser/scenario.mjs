@@ -75,37 +75,31 @@ export async function scenario({ fontBase64, pngBase64, jpgBase64 }) {
   return { first: toBase64(first), second: toBase64(second), third: toBase64(third), observations };
 }
 
-// Low-level API loading: before loadLowLevel() the document API and the
-// object API that is part of the core (context.obj, register, page.node as a
-// plain dictionary) work, and low-level exports throw a clear error; after
-// it, pdf-lib's classes are there.
+// The low-level API is part of the browser module: pdf-lib's classes work
+// right after init(), and loadLowLevel() (kept for older code) resolves to
+// the same namespace.
 export async function lowLevelScenario() {
   const lib = await import('/dist/bm-pdf.browser.min.mjs');
-  await lib.default();
-  const { PDFDocument, PDFName, PDFString, PDFDict } = lib;
-  const before = {};
-  try { new lib.PDFParser(); before.parser = 'no error'; } catch (error) { before.parser = error.message; }
-  try { lib.PngEmbedder.for(new Uint8Array(1)); before.embedder = 'no error'; } catch (error) { before.embedder = error.name; }
+  const api = await lib.default();
+  const { PDFDocument, PDFName, PDFString } = lib;
   const doc = await PDFDocument.create();
   const page = doc.addPage([300, 300]);
-  before.nodeIsDict = page.node instanceof PDFDict;
+  const nodeIsLeaf = page.node instanceof lib.PDFPageLeaf;
   const link = doc.context.register(doc.context.obj({ Type: 'Annot', Subtype: 'Link', Rect: [10, 10, 100, 30], A: { Type: 'Action', S: 'URI', URI: PDFString.of('https://example.com/') } }));
   page.node.set(PDFName.of('Annots'), doc.context.obj([link]));
   doc.context.register(doc.context.flateStream('BT /F1 12 Tf ET'));
   const field = doc.getForm().createTextField('lazy.name');
   field.addToPage(page, { x: 10, y: 50, width: 100, height: 20 });
-  try { field.acroField; before.acroField = 'no error'; } catch (error) { before.acroField = error.name; }
   const saved = await doc.save();
-
-  const api = await lib.loadLowLevel();
-  const after = {
-    sameNamespace: api.PDFDocument === PDFDocument,
+  const result = {
+    nodeIsLeaf,
     parser: typeof lib.PDFParser,
+    loadLowLevel: (await lib.loadLowLevel()) === api,
+    viaInit: (await lib.default(undefined, { lowLevel: true })) === api,
     pageLeaf: (await PDFDocument.load(saved)).getPage(0).node instanceof lib.PDFPageLeaf,
     acroField: (await PDFDocument.load(saved)).getForm().getTextField('lazy.name').acroField instanceof lib.PDFAcroText,
-    viaInit: (await lib.default(undefined, { lowLevel: true })) === api,
   };
   let s = '';
   for (let i = 0; i < saved.length; i += 0x8000) s += String.fromCharCode(...saved.subarray(i, i + 0x8000));
-  return { before, after, saved: btoa(s) };
+  return { ...result, saved: btoa(s) };
 }
