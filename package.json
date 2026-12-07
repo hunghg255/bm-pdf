@@ -18,7 +18,7 @@
     "napi",
     "wasm"
   ],
-  "main": "index.js",
+  "main": "lib/index.js",
   "scripts": {
     "build": "zig build -Doptimize=ReleaseSafe",
     "build:debug": "zig build",
@@ -64,7 +64,7 @@
     ".": {
       "types": "./types/index.d.ts",
       "browser": "./dist/bm-pdf.browser.mjs",
-      "default": "./index.js"
+      "default": "./lib/index.js"
     },
     "./browser": {
       "types": "./types/browser.d.mts",
@@ -78,12 +78,10 @@
     "./package.json": "./package.json"
   },
   "browser": {
-    "./index.js": "./dist/bm-pdf.browser.mjs"
+    "./lib/index.js": "./dist/bm-pdf.browser.mjs"
   },
   "files": [
-    "*.js",
-    "lowlevel/*.js",
-    "!scripts",
+    "lib/",
     "prebuilds/*/bm-pdf.node",
     "dist/bm-pdf.wasm",
     "dist/bm-pdf.browser.mjs",

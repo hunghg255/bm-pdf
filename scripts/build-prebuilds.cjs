@@ -1,6 +1,6 @@
 'use strict';
 // Cross-compiles the native addon for every published platform into
-// prebuilds/<platform>-<arch>/bm-pdf.node (the names binding.js looks up).
+// prebuilds/<platform>-<arch>/bm-pdf.node (the names lib/native/binding.js looks up).
 // Zig cross-compiles all of them from one machine. Linux targets link
 // glibc 2.17 so the addon loads on old distributions; x86_64 targets use
 // the baseline CPU, so no newer instruction set is required.

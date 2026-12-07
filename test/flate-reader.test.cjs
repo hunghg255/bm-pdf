@@ -3,7 +3,7 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const { deflateSync, constants } = require('node:zlib');
-const native = require('../stream-readers');
+const native = require('../lib/core/decode/readers');
 const upstream = { Stream: require('pdf-lib/cjs/core/streams/Stream').default, FlateStream: require('pdf-lib/cjs/core/streams/FlateStream').default };
 
 function state(reader) { return [reader.pos, reader.bufferLength, reader.buffer.length, reader.eof, reader.stream.pos, reader.codeBuf, reader.codeSize]; }
@@ -75,7 +75,7 @@ test('native Flate block and bit state matches deterministic compressed-byte mut
 });
 
 test('native Flate match bounds and code-length guards fail before modifying caller buffers', () => {
-  const binding = require('../binding');
+  const binding = require('../lib/native/binding');
   const buffer = Buffer.from('AB......');
   assert.throws(() => binding.copyFlateMatch(buffer, 7, 1, 2), /InvalidFlateMatchBounds/);
   assert.equal(buffer.toString(), 'AB......');

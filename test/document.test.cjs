@@ -81,7 +81,7 @@ test('base64 output and default page behavior', async () => {
 });
 
 test('options pdf-lib does not have are ignored, on the packed and the object drawing paths', async () => {
-  const nativeState = require('../native-state.js');
+  const nativeState = require('../lib/native/state.js');
   const draw = async () => {
     const document = await PDFDocument.create({ updateMetadata: false });
     const page = document.addPage();

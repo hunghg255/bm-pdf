@@ -4,7 +4,7 @@ const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const { mkdirSync, writeFileSync } = require('node:fs');
 const upstream = Object.fromEntries(['Stream', 'DecodeStream', 'AsciiHexStream', 'Ascii85Stream', 'RunLengthStream'].map(name => [name, require(`pdf-lib/cjs/core/streams/${name}`).default]));
-const native = require('../stream-readers');
+const native = require('../lib/core/decode/readers');
 
 function report(value) {
   return ArrayBuffer.isView(value) ? [value.constructor.name, Array.from(value)] : value;

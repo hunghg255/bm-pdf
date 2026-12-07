@@ -4,7 +4,7 @@
 // their options allow it; the output must match the object path exactly.
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
-const nativeState = require('../native-state');
+const nativeState = require('../lib/native/state');
 const { PDFDocument, StandardFonts, rgb, grayscale, cmyk, degrees, radians, BlendMode, LineCapStyle } = require('..');
 
 const cases = [

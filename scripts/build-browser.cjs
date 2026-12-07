@@ -57,10 +57,10 @@ export default function init(input) {
         if (typeof instance.exports._initialize === 'function') instance.exports._initialize();
       },
     });
-    // index.js writes packed drawing options straight into linear memory.
+    // lib/index.js writes packed drawing options straight into linear memory.
     Object.defineProperty(napiModule.exports, 'wasmMemory', { value: memory });
     globalThis.__bmPdfBinding = napiModule.exports;
-    const api = require('../index.js');
+    const api = require('../lib/index.js');
 ${names.map(name => `    ${name} = api.${name};`).join('\n')}
     return api;
   })().catch(error => { ready = undefined; throw error; });
@@ -80,13 +80,14 @@ export { init };
 const browserBinding = {
   name: 'bm-pdf-browser-binding',
   setup(build) {
-    // package.json's "browser" field maps index.js to this bundle for
+    // package.json's "browser" field maps lib/index.js to this bundle for
     // consumers; the build itself must bundle the real sources.
     const own = importer => importer.startsWith(root) && !importer.includes('node_modules');
     const target = args => path.join(path.dirname(args.importer), args.path);
-    build.onResolve({ filter: /^\.\.?\/index\.js$/ }, args => (own(args.importer) && target(args) === path.join(root, 'index.js') ? { path: path.join(root, 'index.js') } : undefined));
+    const entry = path.join(root, 'lib', 'index.js');
+    build.onResolve({ filter: /^\.\.?\/(.*\/)?index\.js$/ }, args => (own(args.importer) && target(args) === entry ? { path: entry } : undefined));
     // The engine binding is the one init() instantiates.
-    build.onResolve({ filter: /^\.\.?\/binding(\.js)?$/ }, args => (own(args.importer) && target(args).replace(/\.js$/, '') === path.join(root, 'binding') ? { path: path.join(root, 'browser', 'binding.cjs') } : undefined));
+    build.onResolve({ filter: /^\.\.?\/(.*\/)?binding(\.js)?$/ }, args => (own(args.importer) && target(args).replace(/\.js$/, '') === path.join(root, 'lib', 'native', 'binding') ? { path: path.join(root, 'browser', 'binding.cjs') } : undefined));
   },
 };
 mkdirSync(dist, { recursive: true });

@@ -4,7 +4,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const pako = require(require.resolve('pako', { paths: [require.resolve('pdf-lib')] }));
-const binding = require('../binding');
+const binding = require('../lib/native/binding');
 
 function random(seed) {
   let x = seed >>> 0 || 1;
@@ -33,8 +33,8 @@ test('zlib-compatible deflate matches pako byte for byte', () => {
 });
 
 test('the lazily exported low-level names are exactly what lowlevel/ provides', () => {
-  const names = require('../lowlevel/names.js');
-  const own = require('../lowlevel/index.js');
+  const names = require('../lib/lowlevel/names.js');
+  const own = require('../lib/lowlevel/index.js');
   const api = require('..');
   for (const name of names) assert.ok(name in own || name in api, name);
   const internal = ['BorderStyle', 'flagMethods', 'ByteStream', 'BaseParser', 'deriveFontFlags', 'JavaScriptEmbedder'];

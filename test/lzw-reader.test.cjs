@@ -3,7 +3,7 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const { mkdirSync, writeFileSync } = require('node:fs');
-const native = require('../stream-readers');
+const native = require('../lib/core/decode/readers');
 const upstream = {
   Stream: require('pdf-lib/cjs/core/streams/Stream').default,
   LZWStream: require('pdf-lib/cjs/core/streams/LZWStream').default,
@@ -108,7 +108,7 @@ test('native LZW dictionaries and block cursors match deterministic malformed so
 });
 
 test('native LZW adapter guards reject invalid code, state and buffer bounds before mutation', () => {
-  const binding = require('../binding');
+  const binding = require('../lib/native/binding');
   const reader = new native.LZWStream(new native.Stream(new Uint8Array(0)), undefined, 1);
   const state = reader.lzwState;
   const buffers = { values: Buffer.from(state.dictionaryValues.buffer), lengths: Buffer.from(state.dictionaryLengths.buffer), previous: Buffer.from(state.dictionaryPrevCodes.buffer), sequence: Buffer.from(state.currentSequence.buffer) };
