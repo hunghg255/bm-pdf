@@ -157,3 +157,7 @@ to GitHub Pages from `main` (`.github/workflows/pages.yml`).
 bm-pdf implements the API of [pdf-lib](https://github.com/Hopding/pdf-lib) by
 Andrew Dillon (MIT) and ships its TypeScript declarations; see
 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+
+## License
+
+MIT. Third-party code and data are listed in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
