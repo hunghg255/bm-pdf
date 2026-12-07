@@ -339,14 +339,15 @@ const ContextCopier = struct {
         return self.references.get(root).?;
     }
 
-    pub const PageCopy = union(enum) { copied: []parser.objects.Entry, lent, unsupported };
+    pub const PageCopy = union(enum) { copied: []const parser.Ref, lent, unsupported };
 
-    /// A page's entries as copyPDFPage copies them (copyRoot's numbering,
-    /// with the page itself left unnumbered, as the JS copier returns its
-    /// copy without registering it). The caller has checked the page itself
+    /// Copies what a page's entries reach as copyPDFPage copies them
+    /// (copyRoot's numbering, with the page itself left unnumbered, as the
+    /// JS copier returns its copy without registering it); returns the
+    /// references in those entries, in `found`, each now with a copy. The caller has checked the page itself
     /// against its JS context; the ancestors it inherits from are checked
     /// like the objects it reaches.
-    fn copyPage(self: *ContextCopier, root: parser.Ref) !PageCopy {
+    fn copyPage(self: *ContextCopier, root: parser.Ref, found_allocator: Allocator, found: *std.ArrayList(parser.Ref)) !PageCopy {
         var arena = @import("arena.zig").Arena.init(self.target.allocator);
         defer arena.deinit();
         const temporary = arena.allocator();
@@ -361,14 +362,13 @@ const ContextCopier = struct {
         var stack: std.ArrayList(Frame) = .empty;
         var visited: std.ArrayList(parser.Ref) = .empty;
         const first_number = self.target.context_max_id;
-        var found: std.ArrayList(parser.Ref) = .empty;
-        for (entries_selected) |entry| try self.collect(temporary, entry.value, &found, 1);
+        found.clearRetainingCapacity();
+        for (entries_selected) |entry| try self.collect(found_allocator, entry.value, found, 1);
         if (found.items.len != 0) try stack.append(temporary, .{ .references = found.items });
         for (ancestors.items) |ancestor| try visited.append(temporary, ancestor);
         const skip = visited.items.len;
         if (!try self.finish(temporary, &pending, &stack, &visited, first_number, .{ .root = root, .unnumbered = skip })) return .lent;
-        self.from_source = false;
-        return .{ .copied = try self.entries(entries_selected, 0) };
+        return .{ .copied = found.items };
     }
 
     const Exempt = struct { root: parser.Ref, unnumbered: usize };
@@ -1766,13 +1766,16 @@ pub const Document = struct {
 
     pub const PageCopyStatus = enum(u8) { copied = 0, lent = 1, unsupported = 2 };
 
-    /// PDFObjectCopier.copyPDFPage of the page `reference` of the session's
-    /// donor (setContextCopySource), whose JS object the caller found
-    /// unedited: copies what its entries reach as copyContextObject does,
-    /// and packs the copied page's entries into `output` after a status
-    /// byte (packLentObject's format; the page itself gets no number).
-    /// `lent`: nothing was copied (see context_copy_lent); `unsupported`:
-    /// not a page the engine reads.
+    /// For PDFObjectCopier.copyPDFPage of the page `reference` of the
+    /// session's donor (setContextCopySource), whose JS object the caller
+    /// found unedited: copies what its entries reach (inherited ones added,
+    /// /Parent left out) as copyContextObject does, so that the JS copier
+    /// then builds the page itself without asking for each reference.
+    /// `output`: a status byte and three zero bytes; when copied, a u32
+    /// count and that many (number, generation, copy's number) u32 triples,
+    /// little-endian, for the references in the page's entries. `lent`:
+    /// nothing was copied (see context_copy_lent); `unsupported`: not a page
+    /// the engine reads.
     pub fn copyContextPage(self: *Document, allocator: Allocator, output: *std.ArrayList(u8), session: u32, reference: parser.Ref, checked: bool, donor_token: u64) !PageCopyStatus {
         output.clearRetainingCapacity();
         const state = self.context_copies.getPtr(session) orelse return error.UnknownCopySession;
@@ -1782,17 +1785,31 @@ pub const Document = struct {
         defer donor.managed_token = 0;
         var copier = try self.contextCopier(state, donor, checked);
         defer copier.batch.graph.max_id = @max(copier.batch.graph.max_id, self.context_max_id);
-        const status: PageCopyStatus = switch (try copier.copyPage(reference)) {
-            .copied => |entries| {
-                try output.append(allocator, 0);
-                try self.packValue(allocator, output, .{ .dictionary = entries }, 0);
+        var found: std.ArrayList(parser.Ref) = .empty;
+        defer found.deinit(self.allocator);
+        const status: PageCopyStatus = switch (try copier.copyPage(reference, self.allocator, &found)) {
+            .copied => |references| {
+                try output.ensureTotalCapacity(allocator, 8 + references.len * 12);
+                output.appendSliceAssumeCapacity(&.{ 0, 0, 0, 0 });
+                appendU32(output, @intCast(references.len));
+                for (references) |source| {
+                    appendU32(output, source.id);
+                    appendU32(output, source.generation);
+                    appendU32(output, state.references.get(source).?.id);
+                }
                 return .copied;
             },
             .lent => .lent,
             .unsupported => .unsupported,
         };
-        try output.append(allocator, @intFromEnum(status));
+        try output.appendSlice(allocator, &.{ @intFromEnum(status), 0, 0, 0 });
         return status;
+    }
+
+    fn appendU32(output: *std.ArrayList(u8), number: u32) void {
+        var bytes: [4]u8 = undefined;
+        std.mem.writeInt(u32, &bytes, number, .little);
+        output.appendSliceAssumeCapacity(&bytes);
     }
 
     /// An object as the document's JS context lends it, packed as

@@ -68,11 +68,12 @@ function serializeBorrowed(object) {
 // bytes, so replacing a value with an equal one is not an edit.)
 function snapshotOf(object) {
   const items = [];
+  const pushEntry = (entry, key) => { items.push(key); walk(entry); };
   const walk = value => {
     items.push(value);
     if (value instanceof PDFRawStream) { items.push(value.contents); walk(value.dict); } else if (value instanceof PDFDict) {
       items.push(value.dict, value.dict.size);
-      for (const [key, entry] of value.dict) { items.push(key); walk(entry); }
+      value.dict.forEach(pushEntry);
     } else if (value instanceof PDFArray) {
       items.push(value.array, value.array.length);
       for (const entry of value.array) walk(entry);
@@ -84,13 +85,19 @@ function snapshotOf(object) {
 
 function matchesSnapshot(object, items) {
   let position = 0;
+  let same = true;
+  const checkEntry = (entry, key) => { if (same && (items[position++] !== key || !walk(entry))) same = false; };
   const walk = value => {
     if (items[position++] !== value) return false;
     if (value instanceof PDFRawStream) return items[position++] === value.contents && walk(value.dict);
     if (value instanceof PDFDict) {
       if (items[position++] !== value.dict || items[position++] !== value.dict.size) return false;
-      for (const [key, entry] of value.dict) if (items[position++] !== key || !walk(entry)) return false;
-      return true;
+      const outer = same;
+      same = true;
+      value.dict.forEach(checkEntry);
+      const result = same;
+      same = outer;
+      return result;
     }
     if (value instanceof PDFArray) {
       if (items[position++] !== value.array || items[position++] !== value.array.length) return false;
@@ -127,11 +134,16 @@ function streamBytes(contents) {
 }
 
 // Dictionaries read from a document keep pdf-lib's typed classes.
+const typeName = PDFName.of('Type');
+const pageName = PDFName.of('Page');
+const pagesName = PDFName.of('Pages');
+const catalogName = PDFName.of('Catalog');
 function typedDictionary(map, context) {
-  const type = map.get(PDFName.of('Type'));
-  if (type === PDFName.of('Page')) return PDFPageLeaf.fromMapWithContext(map, context, false);
-  if (type === PDFName.of('Pages')) return PDFPageTree.fromMapWithContext(map, context);
-  if (type === PDFName.of('Catalog')) return PDFCatalog.fromMapWithContext(map, context);
+  const type = map.get(typeName);
+  if (type === undefined) return new PDFDict(map, context);
+  if (type === pageName) return PDFPageLeaf.fromMapWithContext(map, context, false);
+  if (type === pagesName) return PDFPageTree.fromMapWithContext(map, context);
+  if (type === catalogName) return PDFCatalog.fromMapWithContext(map, context);
   return PDFDict.fromMapWithContext(map, context);
 }
 
@@ -249,15 +261,17 @@ class PDFContext {
       checked = this.#checkCopyLent(dest, round);
     }
   }
-  // PDFObjectCopier.copyPDFPage of a page this context lent out and that
-  // was not edited since, in one engine call: its entries (inherited ones
-  // added, /Parent left out) and everything they reach are copied by the
-  // engine, numbered as the JS copier numbers them. Undefined for any other
-  // page (the caller copies it in JS).
+  // For PDFObjectCopier.copyPDFPage of a page this context lent out and that
+  // was not edited since: the engine copies everything the page's entries
+  // reach (inherited ones added, /Parent left out), numbered as the JS
+  // copier numbers them, in one call, and returns
+  // [number, generation, copy's number, ...] for the references in those
+  // entries. Undefined for any other page (the copier then asks for each
+  // reference).
   _copyPageNatively(dest, session, page) {
     const reference = this.#lentReferences.get(page);
     const entry = reference && this.#borrowed.get(reference);
-    if (!entry || entry.object !== page || entry.managed === undefined) return undefined;
+    if (!entry || entry.object !== page) return undefined;
     nativeState.flushDrawing();
     if (entry.version === undefined || entry.version !== nativeState.versionOf(this._native) || this.#edited(entry)) return undefined;
     const encoded = nativeRef(reference);
@@ -272,13 +286,19 @@ class PDFContext {
           if (length < 0) length = -length - 1;
           lentAddress = binding.lentScratchAddress();
         }
-        // A view: the entries are built from it at once.
-        packed = Buffer.from(binding.wasmMemory.buffer, lentAddress, length);
-      } else packed = dest._native.copyContextPage(session, encoded.id, encoded.generation, checked, version);
-      if (packed[0] === 2) return undefined;
-      if (packed[0] === 0) {
-        const copy = dest.#unpack(packed);
-        return PDFPageLeaf.fromMapWithContext(copy.dict, dest, page.autoNormalizeCTM);
+        // A view, read at once.
+        packed = new DataView(binding.wasmMemory.buffer, lentAddress, length);
+      } else {
+        const buffer = dest._native.copyContextPage(session, encoded.id, encoded.generation, checked, version);
+        packed = new DataView(buffer.buffer, buffer.byteOffset, buffer.length);
+      }
+      const status = packed.getUint8(0);
+      if (status === 2) return undefined;
+      if (status === 0) {
+        const count = packed.getUint32(4, true);
+        const references = new Array(count * 3);
+        for (let index = 0; index < references.length; index++) references[index] = packed.getUint32(8 + index * 4, true);
+        return references;
       }
       checked = this.#checkCopyLent(dest, round);
     }

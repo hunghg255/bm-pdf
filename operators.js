@@ -100,9 +100,12 @@ class PDFNumber extends PDFObject {
     super();
     if (typeof value !== 'number' || !Number.isFinite(value)) throw new TypeError('Expected a finite PDF number');
     this.#value = value;
-    // pdf-lib writes numbers from 1e21 up through a lossy rescale; match it.
-    // (Integers below that read as JavaScript writes them.)
-    this.#text = Math.abs(value) >= 1e21 ? hugeNumberText(value) : Number.isInteger(value) ? String(value) : binding.formatPdfNumber(value);
+    // From 1e-6 up, below 1e21, JavaScript writes no exponent and pdf-lib
+    // writes numbers as JavaScript does. From 1e21 up pdf-lib rescales
+    // lossily; match it. Below 1e-6 the engine writes the exact decimal
+    // (pdf-lib's rewrite is lossy there, and broken for subnormals).
+    const magnitude = Math.abs(value);
+    this.#text = magnitude >= 1e21 ? hugeNumberText(value) : Number.isInteger(value) || magnitude >= 1e-6 ? String(value) : binding.formatPdfNumber(value);
     // pdf-lib's fields, so deep equality distinguishes values as it does there.
     this.numberValue = value;
     this.stringValue = this.#text;
@@ -127,9 +130,11 @@ class PDFName extends PDFObject {
   }
   static of(value) {
     if (typeof value !== 'string') throw new TypeError('Expected a PDF name string');
-    const decoded = value.replace(/#([0-9A-F]{2})/g, (_, hex) => String.fromCharCode(parseInt(hex, 16)));
-    if (!names.has(decoded)) names.set(decoded, new PDFName(privateConstructor, decoded));
-    return names.get(decoded);
+    // Most names have no #xx escapes: looked up as they are.
+    const decoded = value.includes('#') ? value.replace(/#([0-9A-F]{2})/g, (_, hex) => String.fromCharCode(parseInt(hex, 16))) : value;
+    let name = names.get(decoded);
+    if (name === undefined) { name = new PDFName(privateConstructor, decoded); names.set(decoded, name); }
+    return name;
   }
   asBytes() {
     const decoded = this.#text.slice(1).replace(/#([0-9a-fA-F]{1,2})/g, (_, hex) => String.fromCharCode(parseInt(hex, 16)));

@@ -8,6 +8,9 @@ const { PDFStream } = require('../stream-objects.js');
 const { PDFPageLeaf } = require('./structures.js');
 
 let sessions = 0;
+const parentKey = PDFName.of('Parent');
+let inheritable;
+const inheritableKeys = () => (inheritable ??= PDFPageLeaf.InheritableEntries.map(entry => PDFName.of(entry)));
 
 class PDFObjectCopier {
   static for(src, dest) { return new PDFObjectCopier(src, dest); }
@@ -35,38 +38,23 @@ class PDFObjectCopier {
   // A page is copied without its parent: inherited entries are copied onto
   // it instead.
   copyPDFPage(originalPage) {
-    // A page read from the source and not edited since: copied in one
-    // engine call.
+    // A page read from the source and not edited since: the engine copies
+    // everything its entries reach in one call, and the references below
+    // find their copies without asking for each.
     if (this.session) {
-      const copied = this.src._copyPageNatively(this.dest, this.session, originalPage);
-      if (copied) {
-        // Direct values keep the JS copier's rule (one copy per source
-        // object): own entries from the page, inherited ones from the
-        // ancestor that has them.
-        const inherited = new Map();
-        copied.dict.forEach((value, key) => {
-          const original = originalPage.dict.get(key);
-          if (original !== undefined) copied.dict.set(key, this.#adopt(original, value));
-          else if (value instanceof PDFDict || value instanceof PDFArray) inherited.set(key, value);
-        });
-        if (inherited.size) {
-          originalPage.ascend(node => {
-            if (node === originalPage) return;
-            inherited.forEach((value, key) => {
-              const original = node.get(key);
-              if (original) { copied.dict.set(key, this.#adopt(original, value)); inherited.delete(key); }
-            });
-          });
+      const references = this.src._copyPageNatively(this.dest, this.session, originalPage);
+      if (references) {
+        for (let index = 0; index < references.length; index += 3) {
+          const source = PDFRef.of(references[index], references[index + 1]);
+          if (!this.traversedObjects.has(source)) this.traversedObjects.set(source, PDFRef.of(references[index + 2], 0));
         }
-        return copied;
       }
     }
     const page = originalPage.clone();
     // One walk up the tree finds every inherited entry the page lacks (the
     // first value of each, as getInheritableAttribute would); none when it
     // has them all.
-    const keys = PDFPageLeaf.InheritableEntries.map(entry => PDFName.of(entry));
-    const missing = keys.filter(key => !page.get(key));
+    const missing = inheritableKeys().filter(key => !page.get(key));
     if (missing.length) {
       const found = new Map();
       page.ascend(node => {
@@ -74,23 +62,8 @@ class PDFObjectCopier {
       });
       for (const key of missing) if (found.has(key)) page.set(key, found.get(key));
     }
-    page.delete(PDFName.of('Parent'));
+    page.delete(parentKey);
     return this.copyPDFDict(page);
-  }
-
-  // `copy`, the engine's copy of the direct value `original`, recorded as
-  // its copy (with what it contains), or the copy made of it before.
-  #adopt(original, copy) {
-    if (!(original instanceof PDFDict || original instanceof PDFArray) || original instanceof PDFStream) return copy;
-    const known = this.traversedObjects.get(original);
-    if (known) return known;
-    this.traversedObjects.set(original, copy);
-    if (original instanceof PDFArray) {
-      if (copy instanceof PDFArray && copy.array.length === original.array.length) for (let index = 0; index < copy.array.length; index++) copy.array[index] = this.#adopt(original.array[index], copy.array[index]);
-    } else if (copy instanceof PDFDict) {
-      original.dict.forEach((value, key) => { const entry = copy.dict.get(key); if (entry !== undefined) copy.dict.set(key, this.#adopt(value, entry)); });
-    }
-    return copy;
   }
 
   copyPDFDict(original) {

@@ -193,3 +193,19 @@ test('failed loaded-scalar replacement batches leave native bodies and deletions
   assert.equal(parsed.context.lookup(input.references[0]).asNumber(), 88);
   assert.equal(parsed.context.lookup(input.references[4]), undefined);
 });
+
+// PDFNumber writes numbers as pdf-lib does from 1e-6 up (most without the
+// engine); below that, as exact decimals (pdf-lib's text is lossy there).
+test('PDFNumber text matches pdf-lib from 1e-6 up and round-trips below', () => {
+  const upstreamLib = require('pdf-lib');
+  const values = [0, -0, 1, -1, 0.5, 595.22, 0.1 + 0.2, 1e-6, 1.5e-6, 9.99e-7, 5e-7, 1e-12, 123456789.123, 1e20, 9.99e20, 1e21, 1.5e21, -2.5e22, Number.MIN_VALUE, Number.MAX_SAFE_INTEGER, 2 ** 60];
+  let seed = 7;
+  const random = () => { seed = (seed * 1103515245 + 12345) % 2147483648; return seed / 2147483648; };
+  for (let index = 0; index < 2000; index++) values.push((random() - 0.5) * 10 ** Math.floor(random() * 32 - 10));
+  const ours = require('..');
+  for (const value of values) {
+    const text = ours.PDFNumber.of(value).toString();
+    if (value === 0 || Math.abs(value) >= 1e-6) assert.equal(text, upstreamLib.PDFNumber.of(value).toString(), String(value));
+    else assert.equal(Number(text), value, String(value));
+  }
+});
