@@ -365,7 +365,10 @@ source and not edited since): the objects the source's JS context would
 return, numbered in the JS copier's order, so the saved output is byte for
 byte the JS copier's. Objects JS has read (lent) are checked for pending edits
 only when a copy reaches them; edits found are written first and the copy is
-retried. Copied stream data shares the source file's bytes.
+retried. Copied stream data shares the source file's bytes. The parser notes
+for each object it reads from the file whether it holds references, strings or
+page-tree dictionaries (`objects.Summary`); the copier skips the walks those
+notes answer, and shares objects without references or strings.
 
 The WebAssembly build uses its own allocator (`src/wasm_heap.zig`, the design
 of Zig's BrkAllocator) that grows linear memory by at least an eighth of its

@@ -3,13 +3,30 @@
 Run on 2026-12-07 (full rerun after the latest PDFObjectCopier changes), Node v22.23.5, 4 vCPU Linux container (shared and noisy: the same scenario varies by up to ±30% between runs); median of 15 runs after one warm-up.
 pdf-lib 1.17.1 with default save options (object streams + compressed content). bm-pdf with defaults: a loaded file keeps its unmodified objects byte for byte (and its object streams, behind an uncompressed cross-reference stream); new page content is written uncompressed.
 
-Reproduce: `npm run build && npm run build:wasm && npm run build:browser`, then `node bench/compare.cjs 15`, `node bench/run-browser.cjs` and `node bench/lowlevel.cjs 10` (assets from `reference/pdf-lib/assets`, or set `BENCH_ASSETS`). The engine alone, without JS: `zig build bench -Doptimize=ReleaseSafe`, then `zig-out/bin/bench-load-save <file.pdf>`, `--text`, `--shapes`, `--png <file.png>`, `--copy <file.pdf>` or `--flatten <file.pdf>`.
+Reproduce: `npm run build && npm run build:wasm && npm run build:browser`, then `node bench/compare.cjs 15`, `node bench/run-browser.cjs` and `node bench/lowlevel.cjs 10` (assets from `reference/pdf-lib/assets`, or set `BENCH_ASSETS`). The engine alone, without JS: `zig build bench -Doptimize=ReleaseSafe`, then `zig-out/bin/bench-load-save <file.pdf>`, `--text`, `--shapes`, `--png <file.png>`, `--copy <file.pdf>`, `--flatten <file.pdf>`, `--parse <file.pdf>` (parse every object) or `--context-copy <file.pdf>` (the engine part of copying every page with `PDFObjectCopier`).
 
 Every scenario runs repeatedly in one process, so caches that a real application would also hit are warm after the first run:
 
 - **custom font** and **images**: embedding the same font file or PNG again reuses the work done the first time (fonts by content hash, shared fontkit shaping/subset caches; the last few PNGs by full content comparison, decoded and compressed planes). The first embedding of a font or PNG costs what it always did (fontkit and deflate): about 25 ms for the TTF and 20 ms for the PNG here.
 - **copyPages**: the source document's parsed copy is reused by later `copyPages` calls while the source is unchanged (the scenario copies three times per run).
 - **load/save of large files**: freed large buffers are kept for the next load or save (up to 8 buffers, 256 MiB), so repeated large loads do not pay fresh page faults.
+
+## 2026-12-07: parser summaries for the copier
+
+The parser now notes, for each object it reads from the file, whether the object holds references, strings or page-tree dictionaries (/Type /Page, /Pages or /Catalog). The engine's copier uses that instead of walking each object three times: it no longer searches every object it reads for page-tree dictionaries, skips the reference walk for objects without references, and shares objects without references or strings (streams included) instead of copying them. In the parser, dictionary and array items that are names or plain integers are read without a recursive call, a repeated-key check is skipped for keys whose length and first byte no earlier key had, and names are scanned with one table lookup per byte.
+
+Measured on with_large_page_count.pdf (756 pages):
+
+| | before | after |
+|---|---|---|
+| engine instructions, load + copy every page, 20 rounds (callgrind, `--context-copy`) | 2.570 G | 2.420 G (−5.8%) |
+| engine instructions, load + parse every object, 20 rounds (`--parse`) | 1.617 G | 1.628 G (+0.7%, the notes) |
+| WebAssembly: engine part of copying every page from JS (min of 15, median of 5 rounds) | 17.5 ms | 15.3 ms (−13%) |
+| WebAssembly: copy every page from JS | 22.6 ms | 20.9 ms (−7%) |
+| native: engine part of copying every page from JS | 11.8 ms | 11.3 ms (−4%) |
+| native: copy every page from JS | 17.1 ms | 17.1 ms |
+
+On native the copy is now mostly the JS side (building the page objects); in the same rounds pdf-lib's copy took 44.5 ms. The WebAssembly module grew by about 2 KB gzipped.
 
 ## 2026-12-07: low-level PDFObjectCopier
 
@@ -141,7 +158,7 @@ Run 2:
 
 ## Browser
 
-`node bench/run-browser.cjs`, Chromium 158.0.8127.88. The browser build is one module: 108 KB of JavaScript and 292 KB of WebAssembly gzipped (400 KB; pdf-lib: 202 KB). The WebAssembly module is built with ReleaseSmall and has its own allocator, which grows linear memory in large steps (see the PDFObjectCopier section above). Library load (fetching and compiling the engine) varies between 30 and 50 ms here (pdf-lib: about 21 ms).
+`node bench/run-browser.cjs`, Chromium 158.0.8127.88. The browser build is one module: 108 KB of JavaScript and 294 KB of WebAssembly gzipped (402 KB; pdf-lib: 202 KB). The WebAssembly module is built with ReleaseSmall and has its own allocator, which grows linear memory in large steps (see the PDFObjectCopier section above). Library load (fetching and compiling the engine) varies between 30 and 50 ms here (pdf-lib: about 21 ms).
 
 | Scenario | pdf-lib | bm-pdf (wasm) | speedup |
 |---|---|---|---|

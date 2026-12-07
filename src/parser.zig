@@ -13,6 +13,8 @@ pub const Indirect = struct {
     active: bool,
     loading: bool = false,
     value: ?Object = null,
+    /// What `value` contains, when resolve parsed it (see objects.Summary).
+    summary: objects.Summary = .unknown,
     compressed: ?struct { container: u32, index: u32 } = null,
     revision: usize = 0,
 };
@@ -455,7 +457,7 @@ pub const Source = struct {
         while (jobs.items.len < 64 and offset < self.data.len and !self.prefetched_xref.contains(offset)) {
             var header = Parser{ .allocator = allocator, .data = self.data, .position = offset, .borrow = true };
             const reference = Ref{ .id = header.readUnsigned(u32) catch break, .generation = header.readUnsigned(u16) catch break };
-            const stream = self.readObjectAt(offset, reference, 0) catch |failure| switch (failure) {
+            const stream = self.readObjectAt(offset, reference, 0, null) catch |failure| switch (failure) {
                 error.OutOfMemory => return failure,
                 else => break,
             };
@@ -628,7 +630,7 @@ pub const Source = struct {
         var header = Parser{ .allocator = allocator, .data = self.data, .position = offset, .string_formats = &self.string_formats, .borrow = true };
         const reference = Ref{ .id = try header.readUnsigned(u32), .generation = try header.readUnsigned(u16) };
         const queued = if (comptime prefetch.supported) self.prefetched_xref.get(offset) else null;
-        const stream = if (queued) |item| item.stream else try self.readObjectAt(offset, reference, 0);
+        const stream = if (queued) |item| item.stream else try self.readObjectAt(offset, reference, 0, null);
         if (stream != .stream) return error.InvalidXrefStream;
         try self.structural.put(allocator, reference.id, {});
         const kind = stream.get("Type") orelse return error.InvalidXrefStream;
@@ -753,10 +755,17 @@ pub const Source = struct {
     }
 
     pub fn resolve(self: *Source, reference: Ref, depth: usize) anyerror!Object {
+        return (try self.resolveSummarized(reference, depth)).value;
+    }
+
+    pub const Summarized = struct { value: Object, summary: objects.Summary = .unknown };
+
+    /// `resolve`, and what the value contains (see objects.Summary).
+    pub fn resolveSummarized(self: *Source, reference: Ref, depth: usize) anyerror!Summarized {
         if (depth >= 128) return error.ObjectNestingTooDeep;
-        const entry = self.entries.getPtr(reference.id) orelse return if (self.lenient) .null else error.MissingPdfObject;
-        if (!entry.active or entry.generation != reference.generation) return if (self.lenient) .null else error.MissingPdfObject;
-        if (entry.value) |value| return value;
+        const entry = self.entries.getPtr(reference.id) orelse return if (self.lenient) .{ .value = .null } else error.MissingPdfObject;
+        if (!entry.active or entry.generation != reference.generation) return if (self.lenient) .{ .value = .null } else error.MissingPdfObject;
+        if (entry.value) |value| return .{ .value = value, .summary = entry.summary };
         if (entry.loading) return error.CyclicStreamLength;
         entry.loading = true;
         defer entry.loading = false;
@@ -764,7 +773,7 @@ pub const Source = struct {
             const container = self.objectStream(compressed.container, depth + 1) catch |failure| {
                 // Encrypted object streams (loaded with ignore_encryption)
                 // cannot be decoded; their objects read as null.
-                if (self.ignore_encryption and failure != error.OutOfMemory and self.trailer.get("Encrypt") != null) return .null;
+                if (self.ignore_encryption and failure != error.OutOfMemory and self.trailer.get("Encrypt") != null) return .{ .value = .null };
                 return failure;
             };
             const index = compressed.index;
@@ -781,23 +790,27 @@ pub const Source = struct {
             if (parser.position != parser.data.len) return error.InvalidObjectStream;
             if (self.record_templates) try self.keepTemplate(reference.id, parser.data[value_start..value_end], value_start, false, &parser, &spans, null, 0);
             entry.value = value;
-            return value;
+            entry.summary = parser.summary();
+            return .{ .value = value, .summary = entry.summary };
         }
-        const value = self.readObjectAt(entry.offset, reference, depth) catch |failure| switch (failure) {
+        var summary: objects.Summary = .unknown;
+        const value = self.readObjectAt(entry.offset, reference, depth, &summary) catch |failure| switch (failure) {
             error.OutOfMemory, error.ObjectNestingTooDeep, error.CyclicStreamLength => return failure,
             // Objects are parsed lazily, so damage the strict reader rejects
             // (missing endobj, wrong /Length) is handled like recovery does.
             else => blk: {
+                summary = .unknown;
                 const recovered = self.readObjectLenient(entry.offset) catch return failure;
                 if (recovered.reference.id != reference.id or recovered.reference.generation != reference.generation) return failure;
                 break :blk recovered.value;
             },
         };
         entry.value = value;
-        return value;
+        entry.summary = summary;
+        return .{ .value = value, .summary = summary };
     }
 
-    fn readObjectAt(self: *Source, offset: usize, reference: Ref, depth: usize) anyerror!Object {
+    fn readObjectAt(self: *Source, offset: usize, reference: Ref, depth: usize, summary: ?*objects.Summary) anyerror!Object {
         if (offset >= self.data.len) return error.InvalidObjectOffset;
         var spans: std.ArrayList(objects.ReferenceSpan) = .empty;
         var parser = Parser{ .allocator = self.arena.allocator(), .data = self.data, .position = offset, .string_formats = &self.string_formats, .borrow = true };
@@ -812,6 +825,7 @@ pub const Source = struct {
         const value_start = parser.position;
         if (self.record_templates) parser.references = &spans;
         var value = try parser.value(0);
+        const parsed = parser.summary();
         parser.references = null;
         var value_end = parser.position;
         var direct_length = true;
@@ -849,6 +863,7 @@ pub const Source = struct {
                 try self.keepTemplate(reference.id, text, value_start, true, &parser, &spans, span, value.stream.data.len);
             }
         }
+        if (summary) |out| out.* = parsed;
         return value;
     }
 
@@ -1124,6 +1139,7 @@ pub const Source = struct {
         const entry = self.entries.getPtr(reference.id) orelse return null;
         if (!entry.active or entry.generation != reference.generation or entry.loading) return null;
         const cached = entry.value;
+        const cached_summary = entry.summary;
         const recording = self.record_templates;
         self.record_templates = true;
         entry.value = null;
@@ -1131,6 +1147,7 @@ pub const Source = struct {
             self.record_templates = recording;
             if (cached) |value| if (self.entries.getPtr(reference.id)) |current| {
                 current.value = value;
+                current.summary = cached_summary;
             };
         }
         _ = self.resolve(reference, 0) catch |failure| switch (failure) {

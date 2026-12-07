@@ -19,7 +19,7 @@ Create and modify PDF documents in Node.js and browsers, with
 - **Runs everywhere.** Prebuilt native addons for Linux, macOS and Windows on
   x64 and arm64; a WebAssembly build for every other Node.js platform and for
   browsers. In a browser the whole API downloads about 400 KB gzipped
-  (108 KB JavaScript, 292 KB WebAssembly; pdf-lib is 202 KB). Nothing is
+  (108 KB JavaScript, 294 KB WebAssembly; pdf-lib is 202 KB). Nothing is
   compiled at install time.
 
 ## Install

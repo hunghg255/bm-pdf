@@ -270,6 +270,9 @@ const ContextCopier = struct {
     from_source: bool = false,
     /// copyPage: where pageEntries records the ancestors it reads.
     ancestors: ?*std.ArrayList(parser.Ref) = null,
+    /// False while walking a value the parser found free of page-tree
+    /// dictionaries: no dictionary in it is a page.
+    pages_possible: bool = true,
 
     const inheritable = [_][]const u8{ "Resources", "MediaBox", "CropBox", "Rotate" };
 
@@ -280,7 +283,7 @@ const ContextCopier = struct {
         return if (try self.readOwned(wanted)) |found| found.value else null;
     }
 
-    const Read = struct { value: parser.Object, source: bool };
+    const Read = struct { value: parser.Object, source: bool, summary: parser.objects.Summary = .unknown };
 
     /// `read`, and whether the value is the donor file's own (parsed from
     /// it, not replaced since): such values live as long as the file, which
@@ -288,8 +291,11 @@ const ContextCopier = struct {
     fn readOwned(self: *ContextCopier, wanted: parser.Ref) !?Read {
         const donor = self.donor;
         if (donor.contextEntry(wanted.id)) |entry| {
-            if (entry.generation == wanted.generation and !donor.managedReference(wanted) and !hasStructure(entry.value, 0)) {
-                return .{ .value = entry.value, .source = self.shared != null and !self.replaced(wanted.id) };
+            // The parser notes whether a value holds page-tree dictionaries:
+            // most values need no walk to know.
+            const structured = !entry.summary.known or entry.summary.structure;
+            if (entry.generation == wanted.generation and !donor.managedReference(wanted) and !(structured and hasStructure(entry.value, 0))) {
+                return .{ .value = entry.value, .source = self.shared != null and !self.replaced(wanted.id), .summary = entry.summary };
             }
         }
         const view = try donor.graphView();
@@ -319,7 +325,7 @@ const ContextCopier = struct {
         };
     }
 
-    const Pending = struct { target: parser.Ref, value: parser.Object, source: bool };
+    const Pending = struct { target: parser.Ref, value: parser.Object, source: bool, summary: parser.objects.Summary };
     const Frame = struct { references: []const parser.Ref, next: usize = 0 };
 
     /// Numbers `root` and every object it reaches, depth first with each
@@ -405,9 +411,14 @@ const ContextCopier = struct {
         }
         const owned = self.batch.arena.allocator();
         try self.batch.graph.entries.ensureUnusedCapacity(owned, @intCast(pending.items.len));
+        defer self.pages_possible = true;
         for (pending.items) |item| {
             self.from_source = item.source;
-            const copied = try self.copy(item.value, 0);
+            // The donor file's values the parser found plain are shared as
+            // they are: copy would share all they hold (stream data, names,
+            // plain containers), walking them.
+            self.pages_possible = !item.summary.known or item.summary.structure;
+            const copied = if (item.source and item.summary.plain()) item.value else try self.copy(item.value, 0);
             self.batch.graph.entries.putAssumeCapacity(item.target.id, .{ .generation = item.target.generation, .value = copied });
             self.batch.graph.max_id = @max(self.batch.graph.max_id, item.target.id);
         }
@@ -420,8 +431,12 @@ const ContextCopier = struct {
         try visited.append(temporary, source);
         const read_value = (try self.readOwned(source)) orelse return;
         const value = read_value.value;
-        try pending.append(temporary, .{ .target = target, .value = value, .source = read_value.source });
+        try pending.append(temporary, .{ .target = target, .value = value, .source = read_value.source, .summary = read_value.summary });
+        const summary = read_value.summary;
+        if (summary.known and !summary.references) return;
         var found: std.ArrayList(parser.Ref) = .empty;
+        self.pages_possible = !summary.known or summary.structure;
+        defer self.pages_possible = true;
         try self.collect(temporary, value, &found, 0);
         if (found.items.len != 0) try stack.append(temporary, .{ .references = found.items });
     }
@@ -431,12 +446,23 @@ const ContextCopier = struct {
         if (depth >= 128) return error.CopyGraphTooDeep;
         switch (value) {
             .reference => |target| try found.append(temporary, target),
-            .array => |values| for (values) |item| try self.collect(temporary, item, found, depth + 1),
+            .array => |values| for (values) |item| try self.collectItem(temporary, item, found, depth + 1),
             .dictionary => |values| {
-                const selected = if (isPage(value)) try self.pageEntries(temporary, values) else values;
-                for (selected) |entry| try self.collect(temporary, entry.value, found, depth + 1);
+                const selected = if (self.pages_possible and isPage(value)) try self.pageEntries(temporary, values) else values;
+                for (selected) |entry| try self.collectItem(temporary, entry.value, found, depth + 1);
             },
-            .stream => |stream| for (stream.dictionary) |entry| try self.collect(temporary, entry.value, found, depth + 1),
+            .stream => |stream| for (stream.dictionary) |entry| try self.collectItem(temporary, entry.value, found, depth + 1),
+            else => {},
+        }
+    }
+
+    /// collect for an item of a container: references and scalars (most
+    /// items) without the call.
+    inline fn collectItem(self: *ContextCopier, temporary: Allocator, item: parser.Object, found: *std.ArrayList(parser.Ref), depth: usize) !void {
+        if (depth >= 128) return error.CopyGraphTooDeep;
+        switch (item) {
+            .reference => |target| try found.append(temporary, target),
+            .array, .dictionary, .stream => try self.collect(temporary, item, found, depth),
             else => {},
         }
     }
@@ -463,7 +489,7 @@ const ContextCopier = struct {
                 for (values, output) |item, *target| target.* = try self.copy(item, depth + 1);
                 break :blk .{ .array = output };
             },
-            .dictionary => |values| if (isPage(value)) try self.page(values, depth) else if (self.from_source and @import("copier.zig").plainValue(value, depth)) value else .{ .dictionary = try self.entries(values, depth) },
+            .dictionary => |values| if (self.pages_possible and isPage(value)) try self.page(values, depth) else if (self.from_source and @import("copier.zig").plainValue(value, depth)) value else .{ .dictionary = try self.entries(values, depth) },
             .stream => |stream| .{ .stream = .{ .dictionary = try self.entries(stream.dictionary, depth), .data = if (self.from_source) stream.data else try self.bytes(stream.data) } },
             else => value,
         };
@@ -496,7 +522,13 @@ const ContextCopier = struct {
     fn entries(self: *ContextCopier, values: []const parser.objects.Entry, depth: usize) ![]parser.objects.Entry {
         const owned = self.batch.arena.allocator();
         const output = try owned.alloc(parser.objects.Entry, values.len);
-        for (values, output) |entry, *target| target.* = .{ .key = if (self.from_source) entry.key else try owned.dupe(u8, entry.key), .value = try self.copy(entry.value, depth + 1) };
+        if (depth + 1 >= 128 and values.len != 0) return error.CopyGraphTooDeep;
+        for (values, output) |entry, *target| target.* = .{ .key = if (self.from_source) entry.key else try owned.dupe(u8, entry.key), .value = switch (entry.value) {
+            // Most entries: copied without the call.
+            .integer, .real, .boolean, .null => entry.value,
+            .reference => |reference| .{ .reference = self.references.get(reference) orelse return error.MissingPdfObject },
+            else => try self.copy(entry.value, depth + 1),
+        } };
         return output;
     }
 
@@ -1363,15 +1395,15 @@ pub const Document = struct {
         self.context_max_id = @max(self.context_max_id, reference.id);
     }
 
-    const ContextEntry = struct { generation: u16, stream: bool, value: parser.Object };
+    const ContextEntry = struct { generation: u16, stream: bool, value: parser.Object, summary: parser.objects.Summary = .unknown };
 
     fn contextEntry(self: *const Document, id: u32) ?ContextEntry {
         var result: ?ContextEntry = null;
         if (self.source) |source| if (source.entries.get(id)) |entry| {
             if (entry.active) {
                 // Source objects are parsed on first use; unreadable ones read as null.
-                const value = source.resolve(.{ .id = id, .generation = entry.generation }, 0) catch parser.Object.null;
-                result = .{ .generation = entry.generation, .stream = value == .stream, .value = value };
+                const read = source.resolveSummarized(.{ .id = id, .generation = entry.generation }, 0) catch parser.Source.Summarized{ .value = .null };
+                result = .{ .generation = entry.generation, .stream = read.value == .stream, .value = read.value, .summary = read.summary };
             }
         };
         for (self.imports.items) |batch| {

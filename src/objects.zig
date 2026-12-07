@@ -201,6 +201,18 @@ const byte_classes = blk: {
     break :blk table;
 };
 
+/// "Type", as a little-endian word.
+const type_key = std.mem.readInt(u32, "Type", .little);
+
+/// Where a name stops being a plain slice of the text: at a delimiter or
+/// a `#` escape.
+const name_stops = blk: {
+    var table: [256]bool = @splat(false);
+    for (0..256) |byte| table[byte] = byte_classes[byte] != 0;
+    table['#'] = true;
+    break :blk table;
+};
+
 const powers_of_ten = blk: {
     var table: [23]f64 = undefined;
     var power: f64 = 1;
@@ -449,6 +461,27 @@ fn Scratch(comptime T: type) type {
     };
 }
 
+/// What a parsed value contains, noted while parsing so that readers that
+/// walk values (the copier) can skip walks that find nothing. `known` is
+/// false for values not summarized: those are walked.
+pub const Summary = packed struct(u8) {
+    known: bool = false,
+    references: bool = true,
+    strings: bool = true,
+    /// A dictionary whose /Type is /Page, /Pages or /Catalog.
+    structure: bool = true,
+    _: u4 = 0,
+
+    pub const unknown: Summary = .{};
+
+    /// Nothing in the value refers elsewhere, is a string, or is a
+    /// page-tree or catalog dictionary: a stream's dictionary holds only
+    /// what copier.plainValue accepts, any other value is such a value.
+    pub fn plain(self: Summary) bool {
+        return self.known and !self.references and !self.strings and !self.structure;
+    }
+};
+
 /// Where a reference was written in parsed text: `data[start..end]`.
 pub const ReferenceSpan = struct { start: usize, end: usize, reference: Ref };
 
@@ -464,13 +497,33 @@ pub const Parser = struct {
     references: ?*std.ArrayList(ReferenceSpan) = null,
     /// Set when a dictionary repeated a key (the last value is kept).
     repeated_key: bool = false,
+    /// What the values parsed so far contain (see summary).
+    saw_reference: bool = false,
+    saw_string: bool = false,
+    saw_structure: bool = false,
+    saw_deep: bool = false,
+
+    /// Walkers stop at 128 levels as the parser does, some a level earlier:
+    /// values nested nearly that deep are left unsummarized, so that they
+    /// still meet those limits. Noted per container (scalars nest in one).
+    inline fn noteDepth(self: *Parser, depth: usize) void {
+        if (depth >= 96) self.saw_deep = true;
+    }
+
+    /// The Summary of what was parsed since the parser was made.
+    pub fn summary(self: *const Parser) Summary {
+        if (self.saw_deep) return .unknown;
+        return .{ .known = true, .references = self.saw_reference, .strings = self.saw_string, .structure = self.saw_structure };
+    }
 
     fn noteReference(self: *Parser, start: usize, reference: Ref) !Object {
+        self.saw_reference = true;
         if (self.references) |list| try list.append(self.allocator, .{ .start = start, .end = self.position, .reference = reference });
         return .{ .reference = reference };
     }
 
     fn stringValue(self: *Parser, literal: bool) !Object {
+        self.saw_string = true;
         const start = self.position + 1;
         var bytes = if (literal) try self.literalString() else try self.hexString();
         if (self.string_formats) |formats| {
@@ -537,6 +590,7 @@ pub const Parser = struct {
             },
             '[' => {
                 self.position += 1;
+                self.noteDepth(depth);
                 const stack = &Scratch(Object).stack;
                 const base = stack.items.len;
                 defer Scratch(Object).release(base);
@@ -547,8 +601,8 @@ pub const Parser = struct {
                         self.position += 1;
                         return .{ .array = try Scratch(Object).take(self.allocator, base) };
                     }
-                    const item = try self.value(depth + 1);
-                    try stack.append(scratch_allocator, item);
+                    const element = if (depth + 1 >= 128) try self.value(depth + 1) else try self.containerItem(depth + 1);
+                    try stack.append(scratch_allocator, element);
                 }
             },
             else => {},
@@ -560,25 +614,7 @@ pub const Parser = struct {
             else => {},
         }
         const number_start = self.position;
-        // Most numbers are plain unsigned integers (object numbers, widths,
-        // coordinates): read in one pass. Anything else (a sign, a point,
-        // a long run of digits) takes the general path below.
-        plain: {
-            const data = self.data;
-            var at = number_start;
-            var integer: u64 = 0;
-            while (at < data.len and data[at] >= '0' and data[at] <= '9') : (at += 1) {
-                if (at - number_start == 18) break :plain;
-                integer = integer * 10 + (data[at] - '0');
-            }
-            if (at == number_start or (at < data.len and !delimiter(data[at]))) break :plain;
-            self.position = at;
-            if (integer <= std.math.maxInt(u32)) {
-                if (self.referenceTail()) |generation| return self.noteReference(number_start, .{ .id = @intCast(integer), .generation = generation });
-                self.position = at;
-            }
-            return .{ .integer = @intCast(integer) };
-        }
+        if (try self.plainInteger()) |plain| return plain;
         const numeric = try self.token();
         if (fastNumber(numeric)) |number| switch (number) {
             .real => |real| return .{ .real = real },
@@ -613,6 +649,40 @@ pub const Parser = struct {
         }
         self.position = after_number;
         return .{ .integer = integer };
+    }
+
+    /// Most numbers are plain unsigned integers (object numbers, widths,
+    /// coordinates): read in one pass, with a following `G R` making a
+    /// reference. Null, the position unchanged, for anything else (a sign,
+    /// a point, a long run of digits): value's general path reads those.
+    inline fn plainInteger(self: *Parser) !?Object {
+        const data = self.data;
+        const number_start = self.position;
+        var at = number_start;
+        var integer: u64 = 0;
+        while (at < data.len and data[at] >= '0' and data[at] <= '9') : (at += 1) {
+            if (at - number_start == 18) return null;
+            integer = integer * 10 + (data[at] - '0');
+        }
+        if (at == number_start or (at < data.len and !delimiter(data[at]))) return null;
+        self.position = at;
+        if (integer <= std.math.maxInt(u32)) {
+            if (self.referenceTail()) |generation| return try self.noteReference(number_start, .{ .id = @intCast(integer), .generation = generation });
+            self.position = at;
+        }
+        return .{ .integer = @intCast(integer) };
+    }
+
+    /// `value` for an item of a container: names and plain integers (most
+    /// items) without the call.
+    inline fn containerItem(self: *Parser, depth: usize) !Object {
+        // `skip` was called: the position is at the item.
+        switch (self.data[self.position]) {
+            '/' => return .{ .name = try self.name() },
+            '0'...'9' => if (try self.plainInteger()) |plain| return plain,
+            else => {},
+        }
+        return self.value(depth);
     }
 
     /// After an object number: the generation of a following `G R`, with
@@ -823,7 +893,7 @@ pub const Parser = struct {
         if (self.borrow) {
             const start = self.position;
             var end = start;
-            while (end < self.data.len and !delimiter(self.data[end]) and self.data[end] != '#') end += 1;
+            while (end < self.data.len and !name_stops[self.data[end]]) end += 1;
             if (end == self.data.len or self.data[end] != '#') {
                 self.position = end;
                 return self.data[start..end];
@@ -846,9 +916,13 @@ pub const Parser = struct {
 
     fn dictionary(self: *Parser, depth: usize) anyerror!Object {
         self.position += 2;
+        self.noteDepth(depth);
         const stack = &Scratch(Entry).stack;
         const base = stack.items.len;
         defer Scratch(Entry).release(base);
+        // One bit per (length, first byte) of the keys read: a key whose bit
+        // is clear repeats none of them, so the scan for it is skipped.
+        var seen: u64 = 0;
         while (true) {
             self.skip();
             if (std.mem.startsWith(u8, self.data[self.position..], ">>")) {
@@ -857,16 +931,24 @@ pub const Parser = struct {
             }
             if (self.position == self.data.len or self.data[self.position] != '/') return error.ExpectedDictionaryKey;
             const key = try self.name();
-            const item = try self.value(depth + 1);
+            self.skip();
+            if (self.position == self.data.len) return error.UnexpectedEndOfPdf;
+            const item = if (depth + 1 >= 128) try self.value(depth + 1) else try self.containerItem(depth + 1);
+            if (key.len == 4 and std.mem.readInt(u32, key[0..4], .little) == type_key and item == .name) {
+                const kind = item.name;
+                if (keyEql(kind, "Page") or keyEql(kind, "Pages") or keyEql(kind, "Catalog")) self.saw_structure = true;
+            }
+            const bit = @as(u64, 1) << @truncate(key.len *% 7 +% (if (key.len != 0) key[0] else 0));
             var replaced = false;
-            for (stack.items[base..]) |*entry| {
+            if (seen & bit != 0) for (stack.items[base..]) |*entry| {
                 if (keyEql(entry.key, key)) {
                     entry.value = item;
                     replaced = true;
                     self.repeated_key = true;
                     break;
                 }
-            }
+            };
+            seen |= bit;
             if (!replaced) try stack.append(scratch_allocator, .{ .key = key, .value = item });
         }
     }
@@ -1219,6 +1301,60 @@ fn plainUnsigned(data: []const u8, at: *usize, comptime limit: usize) ?u64 {
     if (end < data.len and data[end] == '%') return null;
     at.* = end;
     return value;
+}
+
+test "the parser summarizes what a value holds" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const Case = struct { text: []const u8, references: bool, strings: bool, structure: bool };
+    const cases = [_]Case{
+        .{ .text = "<< /Type /Font /Widths [ 1 2 3 ] /Name /F1 >>", .references = false, .strings = false, .structure = false },
+        .{ .text = "<< /Font << /F1 12 0 R >> >>", .references = true, .strings = false, .structure = false },
+        .{ .text = "[ 1 (text) ]", .references = false, .strings = true, .structure = false },
+        .{ .text = "[ << /Type /Page >> ]", .references = false, .strings = false, .structure = true },
+        .{ .text = "<< /Ty#70e /Pages /Count 0 >>", .references = false, .strings = false, .structure = true },
+        .{ .text = "<< /Type /Catalog /Type /Font >>", .references = false, .strings = false, .structure = true },
+        .{ .text = "<< /Kids [ 1 0 R 2 0 R ] /A <00> >>", .references = true, .strings = true, .structure = false },
+        .{ .text = "12 0 R", .references = true, .strings = false, .structure = false },
+    };
+    for (cases) |case| {
+        var parser = Parser{ .allocator = arena.allocator(), .data = case.text, .borrow = true };
+        _ = try parser.value(0);
+        const summary = parser.summary();
+        try std.testing.expect(summary.known);
+        try std.testing.expectEqual(case.references, summary.references);
+        try std.testing.expectEqual(case.strings, summary.strings);
+        try std.testing.expectEqual(case.structure, summary.structure);
+    }
+    // Values nested nearly as deep as the parser reads are not summarized.
+    const deep = comptime blk: {
+        var text: [200]u8 = undefined;
+        for (0..100) |index| {
+            text[index] = '[';
+            text[100 + index] = ']';
+        }
+        break :blk text;
+    };
+    var parser = Parser{ .allocator = arena.allocator(), .data = &deep };
+    _ = try parser.value(0);
+    try std.testing.expect(!parser.summary().known);
+}
+
+test "repeated dictionary keys keep the last value in the first place" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    // Keys that share a length and first byte, and keys that repeat.
+    var parser = Parser{ .allocator = arena.allocator(), .data = "<< /Ab 1 /Ac 2 /Ab 3 /B 4 /Ac 5 /B 6 >>" };
+    const value = try parser.value(0);
+    try std.testing.expect(parser.repeated_key);
+    const entries = value.dictionary;
+    try std.testing.expectEqual(@as(usize, 3), entries.len);
+    try std.testing.expectEqualStrings("Ab", entries[0].key);
+    try std.testing.expectEqual(@as(i64, 3), entries[0].value.integer);
+    try std.testing.expectEqualStrings("Ac", entries[1].key);
+    try std.testing.expectEqual(@as(i64, 5), entries[1].value.integer);
+    try std.testing.expectEqualStrings("B", entries[2].key);
+    try std.testing.expectEqual(@as(i64, 6), entries[2].value.integer);
 }
 
 test "plainObjectHeaderEnd reads plain headers and leaves the rest to the parser" {

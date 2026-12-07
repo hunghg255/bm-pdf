@@ -14,6 +14,8 @@ pub fn main(init: std.process.Init) !void {
     if (std.mem.eql(u8, path, "--png")) return png(allocator, init.io, args[2]);
     if (std.mem.eql(u8, path, "--shapes")) return shapes(allocator, init.io);
     if (std.mem.eql(u8, path, "--copy")) return copy(allocator, init.io, args[2]);
+    if (std.mem.eql(u8, path, "--parse")) return parse(allocator, init.io, args[2]);
+    if (std.mem.eql(u8, path, "--context-copy")) return contextCopy(allocator, init.io, args[2]);
     if (std.mem.eql(u8, path, "--flatten")) return flatten(allocator, init.io, args[2]);
     if (std.mem.eql(u8, path, "--fields")) return fields(allocator, init.io, args[2]);
     const iterations = if (args.len > 2) try std.fmt.parseInt(usize, args[2], 10) else 5;
@@ -111,6 +113,54 @@ fn copy(allocator: std.mem.Allocator, io: std.Io, path: []const u8) !void {
         const t3 = std.Io.Clock.awake.now(io);
         std.debug.print("load {d:.2} ms  copy {d:.2} ms  save {d:.2} ms  out {d}\n", .{ ms(t0, t1), ms(t1, t2), ms(t2, t3), output.len });
     }
+}
+
+/// `--parse <file.pdf>`: load, then read every object once (the lazy
+/// parse that copying pays for), 20 times.
+fn parse(allocator: std.mem.Allocator, io: std.Io, path: []const u8) !void {
+    const bytes = try std.Io.Dir.cwd().readFileAlloc(io, path, allocator, .unlimited);
+    defer allocator.free(bytes);
+    var best: f64 = std.math.inf(f64);
+    for (0..20) |_| {
+        var document = try pdf.Document.load(allocator, bytes);
+        defer document.deinit();
+        const source = document.source.?;
+        var ids: std.ArrayList(pdf.parser.Ref) = .empty;
+        defer ids.deinit(allocator);
+        var entries = source.entries.iterator();
+        while (entries.next()) |entry| if (entry.value_ptr.active and entry.value_ptr.value == null) try ids.append(allocator, .{ .id = entry.key_ptr.*, .generation = entry.value_ptr.generation });
+        const t0 = std.Io.Clock.awake.now(io);
+        for (ids.items) |reference| _ = source.resolve(reference, 0) catch {};
+        const t1 = std.Io.Clock.awake.now(io);
+        best = @min(best, ms(t0, t1));
+    }
+    std.debug.print("parse every object: best {d:.2} ms\n", .{best});
+}
+
+/// `--context-copy <file.pdf>`: PDFObjectCopier's engine work: every page
+/// read as JS reads it, then copied with copyContextPage, 20 times.
+fn contextCopy(allocator: std.mem.Allocator, io: std.Io, path: []const u8) !void {
+    const bytes = try std.Io.Dir.cwd().readFileAlloc(io, path, allocator, .unlimited);
+    defer allocator.free(bytes);
+    var best: f64 = std.math.inf(f64);
+    var output: std.ArrayList(u8) = .empty;
+    defer output.deinit(allocator);
+    for (0..20) |_| {
+        var source = try pdf.Document.load(allocator, bytes);
+        defer source.deinit();
+        var document = pdf.Document.init(allocator);
+        defer document.deinit();
+        try document.setContextCopySource(1, &source);
+        const t0 = std.Io.Clock.awake.now(io);
+        for (source.pages.items) |page| {
+            const reference = page.reference.?;
+            try source.packLentObjectInto(allocator, &output, reference, false);
+            _ = try document.copyContextPage(allocator, &output, 1, reference, true, 1);
+        }
+        const t1 = std.Io.Clock.awake.now(io);
+        best = @min(best, ms(t0, t1));
+    }
+    std.debug.print("context copy of every page: best {d:.2} ms\n", .{best});
 }
 
 /// `--png <file.png>`: decode and re-encode a PNG for embedding.
