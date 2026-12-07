@@ -1,6 +1,6 @@
 {
   "name": "bm-pdf",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "license": "MIT",
   "description": "pdf-lib-compatible PDF library with a Zig engine for Node.js (native or WebAssembly) and browsers",
   "repository": {
