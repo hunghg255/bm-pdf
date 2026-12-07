@@ -166,7 +166,7 @@ inline fn put(writer: *std.Io.Writer, bytes: []const u8) !void {
 fn writeDictionary(writer: *std.Io.Writer, entries: []const Entry, length: ?usize, formats: ?*const StringFormats) anyerror!void {
     try put(writer, "<<");
     for (entries) |entry| {
-        if (length != null and std.mem.eql(u8, entry.key, "Length")) continue;
+        if (length != null and isName(entry.key, "Length")) continue;
         try put(writer, " /");
         try writeNameBody(writer, entry.key);
         try writer.writeByte(' ');
@@ -449,6 +449,15 @@ fn Scratch(comptime T: type) type {
             if (base == 0 and stack.capacity * @sizeOf(T) > scratch_kept) stack.clearAndFree(scratch_allocator);
         }
 
+        /// Appends `item`: the common case, with room, inline (small builds
+        /// call ArrayList.append for each array item and dictionary entry).
+        inline fn push(item: T) Allocator.Error!void {
+            if (stack.items.len < stack.capacity) {
+                stack.items.len += 1;
+                stack.items[stack.items.len - 1] = item;
+            } else try stack.append(scratch_allocator, item);
+        }
+
         /// The items above `base` in an allocation of their own.
         fn take(allocator: Allocator, base: usize) Allocator.Error![]T {
             const items = stack.items[base..];
@@ -533,7 +542,15 @@ pub const Parser = struct {
         return .{ .string = bytes };
     }
 
-    pub fn skip(self: *Parser) void {
+    /// Whitespace and comments. The whitespace loop is inlined into the
+    /// callers (one or two spaces between most tokens); comments, rare, are
+    /// left to skipComments.
+    pub inline fn skip(self: *Parser) void {
+        while (self.position < self.data.len and whitespace(self.data[self.position])) self.position += 1;
+        if (self.position < self.data.len and self.data[self.position] == '%') self.skipComments();
+    }
+
+    fn skipComments(self: *Parser) void {
         while (self.position < self.data.len) {
             const byte = self.data[self.position];
             if (whitespace(byte)) {
@@ -585,7 +602,7 @@ pub const Parser = struct {
             '/' => return .{ .name = try self.name() },
             '(' => return self.stringValue(true),
             '<' => {
-                if (std.mem.startsWith(u8, self.data[self.position..], "<<")) return self.dictionary(depth);
+                if (startsWithAt(self.data, self.position, "<<")) return self.dictionary(depth);
                 return self.stringValue(false);
             },
             '[' => {
@@ -602,7 +619,7 @@ pub const Parser = struct {
                         return .{ .array = try Scratch(Object).take(self.allocator, base) };
                     }
                     const element = if (depth + 1 >= 128) try self.value(depth + 1) else try self.containerItem(depth + 1);
-                    try stack.append(scratch_allocator, element);
+                    try Scratch(Object).push(element);
                 }
             },
             else => {},
@@ -771,7 +788,7 @@ pub const Parser = struct {
                         self.skip();
                         const value_start = self.position;
                         try self.skipValue(depth + 1, null);
-                        if (length) |out| if (std.mem.eql(u8, key, "Length")) {
+                        if (length) |out| if (isName(key, "Length")) {
                             out.* = data[value_start..self.position];
                         };
                     }
@@ -925,7 +942,7 @@ pub const Parser = struct {
         var seen: u64 = 0;
         while (true) {
             self.skip();
-            if (std.mem.startsWith(u8, self.data[self.position..], ">>")) {
+            if (startsWithAt(self.data, self.position, ">>")) {
                 self.position += 2;
                 return .{ .dictionary = try Scratch(Entry).take(self.allocator, base) };
             }
@@ -949,7 +966,7 @@ pub const Parser = struct {
                 }
             };
             seen |= bit;
-            if (!replaced) try stack.append(scratch_allocator, .{ .key = key, .value = item });
+            if (!replaced) try Scratch(Entry).push(.{ .key = key, .value = item });
         }
     }
 
@@ -1187,12 +1204,27 @@ test "literal and hex string lexemes retain types and release failed allocations
 
 /// The next `\\`, `(` or `)` at or after `start` (data.len if none), 16 bytes
 /// at a time: literal strings are mostly plain text.
-/// `std.mem.eql` for dictionary keys, which mostly differ in length or
-/// first byte: those are compared inline before the full comparison.
+/// `std.mem.eql` for dictionary keys, compared inline: keys are short and
+/// mostly differ in length or first byte, and small builds (WebAssembly)
+/// call std.mem.eql and its eqlBytes rather than inline them.
 pub inline fn keyEql(a: []const u8, b: []const u8) bool {
     if (a.len != b.len) return false;
-    if (a.len == 0) return true;
-    return a[0] == b[0] and std.mem.eql(u8, a[1..], b[1..]);
+    for (a, b) |x, y| if (x != y) return false;
+    return true;
+}
+
+/// Whether `name` is `literal`, compared inline (see keyEql).
+pub inline fn isName(name: []const u8, comptime literal: []const u8) bool {
+    if (name.len != literal.len) return false;
+    inline for (literal, 0..) |byte, index| if (name[index] != byte) return false;
+    return true;
+}
+
+/// Whether `data[at..]` starts with `literal`, compared inline (see keyEql).
+pub inline fn startsWithAt(data: []const u8, at: usize, comptime literal: []const u8) bool {
+    if (data.len - at < literal.len) return false;
+    inline for (literal, 0..) |byte, index| if (data[at + index] != byte) return false;
+    return true;
 }
 
 const dictionary_stops = blk: {
@@ -1283,7 +1315,7 @@ pub fn plainObjectHeaderEnd(data: []const u8, offset: usize, id: u32, generation
     const found_id = plainUnsigned(data, &at, 10) orelse return null;
     const found_generation = plainUnsigned(data, &at, 5) orelse return null;
     if (found_id != id or found_generation != generation) return null;
-    if (data.len - at < 3 or !std.mem.eql(u8, data[at..][0..3], "obj")) return null;
+    if (!startsWithAt(data, at, "obj")) return null;
     at += 3;
     if (at < data.len and !delimiter(data[at])) return null;
     return at;

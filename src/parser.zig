@@ -38,6 +38,52 @@ pub fn IdMap(comptime V: type) type {
     return std.HashMapUnmanaged(u32, V, IdContext, std.hash_map.default_max_load_percentage);
 }
 
+/// Reference -> value: references of generation 0 (nearly all) in an
+/// IdTable, indexed by number, the rest in a RefMap. For maps that every
+/// copied reference looks up.
+pub fn RefTable(comptime V: type) type {
+    return struct {
+        const Self = @This();
+
+        zero: IdTable(V) = .empty,
+        other: objects.RefMap(V) = .empty,
+
+        pub const empty: Self = .{};
+
+        pub fn deinit(self: *Self, allocator: Allocator) void {
+            self.zero.deinit(allocator);
+            self.other.deinit(allocator);
+            self.* = undefined;
+        }
+
+        pub fn count(self: *const Self) u32 {
+            return self.zero.count() + self.other.count();
+        }
+
+        pub inline fn get(self: *const Self, key: Ref) ?V {
+            return if (key.generation == 0) self.zero.get(key.id) else self.other.get(key);
+        }
+
+        pub inline fn contains(self: *const Self, key: Ref) bool {
+            return if (key.generation == 0) self.zero.contains(key.id) else self.other.contains(key);
+        }
+
+        pub fn getOrPut(self: *Self, allocator: Allocator, key: Ref) !IdTable(V).GetOrPutResult {
+            if (key.generation == 0) return self.zero.getOrPut(allocator, key.id);
+            const result = try self.other.getOrPut(allocator, key);
+            return .{ .found_existing = result.found_existing, .value_ptr = result.value_ptr };
+        }
+
+        pub fn put(self: *Self, allocator: Allocator, key: Ref, value: V) !void {
+            (try self.getOrPut(allocator, key)).value_ptr.* = value;
+        }
+
+        pub fn remove(self: *Self, key: Ref) bool {
+            return if (key.generation == 0) self.zero.remove(key.id) else self.other.remove(key);
+        }
+    };
+}
+
 /// Object number -> value, as an array indexed by number while numbers stay
 /// dense (as cross-reference tables make them), with a hash map for the
 /// rest: lookups are an index instead of a hash probe. The array only grows
@@ -128,6 +174,17 @@ pub fn IdTable(comptime V: type) type {
 
         pub fn put(self: *Self, allocator: Allocator, id: u32, value: V) !void {
             (try self.getOrPut(allocator, id)).value_ptr.* = value;
+        }
+
+        pub fn remove(self: *Self, id: u32) bool {
+            if (id < self.dense.len) {
+                const slot = &self.dense[id];
+                if (!slot.present) return false;
+                slot.present = false;
+                self.dense_count -= 1;
+                return true;
+            }
+            return self.sparse.remove(id);
         }
 
         /// Slots for ids below `length` at once, where the table would grow
@@ -292,6 +349,26 @@ fn writeObjectHeader(writer: *std.Io.Writer, id: u32, generation: u16) !void {
     try writer.writeAll(" obj\n");
 }
 
+test "reference tables keep references of every generation, and remove them" {
+    const allocator = std.testing.allocator;
+    var table: RefTable(u32) = .empty;
+    defer table.deinit(allocator);
+    try table.put(allocator, .{ .id = 7 }, 1);
+    try table.put(allocator, .{ .id = 7, .generation = 2 }, 2);
+    try table.put(allocator, .{ .id = 0x7000_0000 }, 3);
+    const again = try table.getOrPut(allocator, .{ .id = 7 });
+    try std.testing.expect(again.found_existing and again.value_ptr.* == 1);
+    try std.testing.expectEqual(@as(?u32, 2), table.get(.{ .id = 7, .generation = 2 }));
+    try std.testing.expectEqual(@as(?u32, 3), table.get(.{ .id = 0x7000_0000 }));
+    try std.testing.expectEqual(@as(?u32, null), table.get(.{ .id = 8 }));
+    try std.testing.expectEqual(@as(u32, 3), table.count());
+    try std.testing.expect(table.remove(.{ .id = 7 }));
+    try std.testing.expect(!table.remove(.{ .id = 7 }));
+    try std.testing.expect(table.remove(.{ .id = 0x7000_0000 }));
+    try std.testing.expect(!table.contains(.{ .id = 7 }) and table.contains(.{ .id = 7, .generation = 2 }));
+    try std.testing.expectEqual(@as(u32, 1), table.count());
+}
+
 test "object headers read the same through either path" {
     var roomy: [64]u8 = undefined;
     var writer = std.Io.Writer.fixed(&roomy);
@@ -336,11 +413,11 @@ pub const Source = struct {
     data: []const u8 = "",
     entries: IdTable(Indirect) = .empty,
     trailer: Object = .null,
-    object_streams: std.AutoHashMapUnmanaged(u32, ObjectStream) = .empty,
+    object_streams: IdMap(ObjectStream) = .empty,
     /// While set, objects read for the first time keep a template of their
     /// text (see `Template`): set while copying pages into another document.
     record_templates: bool = false,
-    templates: std.AutoHashMapUnmanaged(u32, *const Template) = .empty,
+    templates: IdMap(*const Template) = .empty,
     revision: usize = 0,
     decoded_bytes: usize = 0,
     string_formats: objects.StringFormats = .{},
@@ -363,7 +440,7 @@ pub const Source = struct {
     /// views of its stream data): the last `deinit` frees it.
     holders: u32 = 1,
     /// Object streams queued for the helper thread, by container.
-    prefetched: std.AutoHashMapUnmanaged(u32, *prefetch.Job) = .empty,
+    prefetched: IdMap(*prefetch.Job) = .empty,
     /// Cross-reference streams queued for the helper thread while loading,
     /// by offset, with their parsed dictionaries.
     prefetched_xref: std.AutoHashMapUnmanaged(usize, PrefetchedXref) = .empty,
@@ -2111,7 +2188,7 @@ pub fn put(allocator: Allocator, dictionary: Object, key: []const u8, value: Obj
     if (dictionary != .dictionary) return error.ExpectedDictionary;
     const old = dictionary.dictionary;
     var found: ?usize = null;
-    for (old, 0..) |entry, index| if (entry.key.len == key.len and std.mem.eql(u8, entry.key, key)) {
+    for (old, 0..) |entry, index| if (objects.keyEql(entry.key, key)) {
         found = index;
         break;
     };
@@ -2123,7 +2200,7 @@ pub fn put(allocator: Allocator, dictionary: Object, key: []const u8, value: Obj
     if (found) |index| {
         entries[index].value = value;
         // Later duplicates of the key take the value too.
-        for (entries[index + 1 ..]) |*entry| if (std.mem.eql(u8, entry.key, key)) {
+        for (entries[index + 1 ..]) |*entry| if (objects.keyEql(entry.key, key)) {
             entry.value = value;
         };
     } else entries[length - 1] = .{ .key = key, .value = value };

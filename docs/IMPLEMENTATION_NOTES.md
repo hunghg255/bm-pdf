@@ -378,6 +378,17 @@ of Zig's BrkAllocator) that grows linear memory by at least an eighth of its
 size (4 MiB minimum) instead of per allocation: each `memory.grow` costs
 milliseconds in V8 (detached views, collections brought forward by external
 memory pressure). std's page allocator is routed to it too.
+The module is built for size (ReleaseSmall), so the compiler calls small
+helpers rather than inline them; hot paths therefore write their own inline
+versions: dictionary-key and name comparisons (`objects.keyEql`, `isName`,
+`startsWithAt`), typed arena allocations (`Arena.allocSlice`, `Arena.dupe`
+instead of `Allocator.alloc`), appends to the parser's scratch stacks, and
+whitespace skipping. Maps every copied reference looks up are indexed by
+object number (`parser.RefTable`, `IdTable`) rather than hashed. Under emnapi
+each call and argument crossing between JS and the module costs a call of its
+own: per-object calls pass plain numbers (`registerContextReference`), and the
+per-page calls of `PDFObjectCopier` read their arguments from a small area of
+linear memory JS writes (`callArgsAddress`).
 Unsupported drawing/save options fail
 explicitly. Metadata supports Unicode. Custom-font infrastructure accepts a
 caller-supplied fontkit-compatible instance with `registerFontkit(provider)` and

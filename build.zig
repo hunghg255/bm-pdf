@@ -22,13 +22,14 @@ pub fn build(builder: *std.Build) void {
         .link_libc = true,
     }) });
     builder.step("test", "Run PDF core tests").dependOn(&builder.addRunArtifact(tests).step);
-    const core = builder.createModule(.{ .root_source_file = builder.path("src/pdf.zig"), .target = target, .optimize = optimize });
+    const core = builder.createModule(.{ .root_source_file = builder.path("src/pdf.zig"), .target = target, .optimize = optimize, .strip = strip });
     const bench = builder.addExecutable(.{ .name = "bench-load-save", .root_module = builder.createModule(.{
         .root_source_file = builder.path("bench/zig/load_save.zig"),
         .target = target,
         .optimize = optimize,
         .imports = &.{.{ .name = "pdf", .module = core }},
         .link_libc = true,
+        .strip = strip,
     }) });
     builder.step("bench", "Build the native load/save benchmark (zig-out/bin)").dependOn(&builder.addInstallArtifact(bench, .{}).step);
 }

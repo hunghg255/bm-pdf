@@ -16,9 +16,22 @@ const nativeVersions = nativeState.versions;
 // creating a buffer per call (which costs collection time there).
 const binding = require('./binding');
 let lentAddress = -1;
+// The arguments of the per-page engine calls, written into its memory (see
+// callArgsAddress): under emnapi each argument passed costs a call. The
+// view is made again once memory growth detached it.
+let callArgs;
+function wasmCallArgs() {
+  if (!callArgs || callArgs.length === 0) callArgs = new Float64Array(binding.wasmMemory.buffer, binding.callArgsAddress(), 8);
+  return callArgs;
+}
 function readLent(native, encoded, stale, version) {
   if (!binding.wasmMemory) return native.readLentObjectPacked(encoded, stale, version);
-  let length = native.readLentObjectScratch(encoded.id, encoded.generation, stale, version);
+  const args = wasmCallArgs();
+  args[0] = encoded.id;
+  args[1] = encoded.generation;
+  args[2] = stale ? 1 : 0;
+  args[3] = version;
+  let length = native.readLentObjectScratch();
   if (length < 0 || lentAddress < 0) {
     if (length < 0) length = -length - 1;
     lentAddress = binding.lentScratchAddress();
@@ -29,12 +42,12 @@ function readLent(native, encoded, stale, version) {
 const reportedCopies = new WeakMap();
 
 // Native calls the context itself makes to read and write the graph.
-const bridgeMethod = /^(graph|readContext|contextObject|contextStream|claimContext|nextContext|contextHeader)/;
+const bridgeMethod = /^(graph|readContext|contextObject|contextStream|claimContext|nextContext|registerContext|contextHeader)/;
 // Native calls that only add page content; borrowed objects need no refresh.
 // The page list (getPageIds, getPageCount) cannot change through edits to
 // lent objects (the page tree nodes are managed), so reading it skips the
 // sync too: getPage(i) in a loop stays linear.
-const contentOnly = /^(copyContext|contextCopy|setContextCopy|readLent|draw|push|validate|customFont|embedCustomFont|updateCustomFont|embedStandardFont|embedImage|resetPosition|graph|readContext|contextObject|claimContext|nextContext|contextHeader|getPageIds$|getPageCount$)/;
+const contentOnly = /^(copyContext|contextCopy|setContextCopy|readLent|draw|push|validate|customFont|embedCustomFont|updateCustomFont|embedStandardFont|embedImage|resetPosition|graph|readContext|contextObject|claimContext|nextContext|registerContext|contextHeader|getPageIds$|getPageCount$)/;
 
 class UnexpectedObjectTypeError extends Error {
   constructor(expected, actual) {
@@ -249,8 +262,7 @@ class PDFContext {
     this.#trailerInfo = value;
   }
   nextRef() {
-    const reference = this._native.nextContextReference();
-    return PDFRef.of(reference.id, reference.generation);
+    return PDFRef.of(this._native.nextContextReference(), 0);
   }
   assign(reference, object) {
     const encoded = nativeRef(reference);
@@ -259,7 +271,7 @@ class PDFContext {
       if (state === 1 || state === 2 && this._native.readContextObject(encoded)[0].value.kind === 'Unsupported') throw new Error('Editing existing native graph managed structures or conflicting generations is not implemented yet');
       if (state === 2) this.#persisted.add(reference);
     }
-    this._native.claimContextReference(encoded);
+    this._native.claimContextReference(encoded.id);
     this.#ownedNumbers.add(encoded.id);
     this.#objects.set(reference, object);
     this.#borrowed.delete(reference);
@@ -304,7 +316,13 @@ class PDFContext {
       const version = nativeState.versionOf(this._native) ?? -1;
       let packed;
       if (binding.wasmMemory) {
-        let length = dest._native.copyContextPageScratch(session, encoded.id, encoded.generation, checked, version);
+        const args = wasmCallArgs();
+        args[0] = session;
+        args[1] = encoded.id;
+        args[2] = encoded.generation;
+        args[3] = checked ? 1 : 0;
+        args[4] = version;
+        let length = dest._native.copyContextPageScratch();
         if (length < 0 || lentAddress < 0) {
           if (length < 0) length = -length - 1;
           lentAddress = binding.lentScratchAddress();
@@ -373,7 +391,17 @@ class PDFContext {
     // object the copy reaches is as lookup() would return it.
     return !this.#graphStale || round >= 16;
   }
-  register(object) { const reference = this.nextRef(); this.assign(reference, object); return reference; }
+  // nextRef() then assign(), in one engine call: a new number belongs to no
+  // object, so assign()'s state check has nothing to find.
+  register(object) {
+    const id = this._native.registerContextReference();
+    const reference = PDFRef.of(id, 0);
+    this.#ownedNumbers.add(id);
+    this.#objects.set(reference, object);
+    this.#borrowed.delete(reference);
+    this.#deleted.delete(reference);
+    return reference;
+  }
   delete(reference) {
     const encoded = nativeRef(reference);
     if (!this.#ownedNumbers.has(encoded.id) && this._native.contextObjectState(encoded) === 2) {

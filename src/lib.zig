@@ -101,6 +101,22 @@ pub fn lentScratchAddress() u32 {
     return if (is_wasm) @intCast(@intFromPtr(lent_scratch.items.ptr)) else 0;
 }
 
+/// wasm: the arguments of the per-page calls of PDFObjectCopier
+/// (readLentObjectScratch, copyContextPageScratch), written by JS before
+/// each call: under emnapi every argument read is a call of its own.
+var call_args: [8]f64 = @splat(0);
+
+pub fn callArgsAddress() u32 {
+    return if (is_wasm) @intCast(@intFromPtr(&call_args)) else 0;
+}
+
+/// call_args[index] as a reference part: a whole number up to `limit`.
+fn callArg(index: usize, limit: u32) !u32 {
+    const value = call_args[index];
+    if (!(value >= 0 and value <= @as(f64, @floatFromInt(limit))) or @floor(value) != value) return error.InvalidReference;
+    return @intFromFloat(value);
+}
+
 /// Byte address of the packed-options scratch area in wasm linear memory
 /// (0 natively, where JS passes its own Float64Array).
 pub fn packedScratchAddress() u32 {
@@ -647,13 +663,25 @@ pub const NativeDocument = struct {
         return if (self._document.source) |source| source.header_version else .{};
     }
 
-    pub fn nextContextReference(self: *NativeDocument) !@import("parser.zig").Ref {
-        return self._document.nextContextReference();
+    /// The number of PDFContext.nextRef(); its generation is 0.
+    pub fn nextContextReference(self: *NativeDocument) !u32 {
+        return (try self._document.nextContextReference()).id;
     }
 
-    pub fn claimContextReference(self: *NativeDocument, reference: @import("parser.zig").Ref) !void {
+    /// PDFContext.register: a new number, claimed for JS at once (no object
+    /// has it, so there is no state to check). One call and a plain number:
+    /// under WebAssembly each call and each object crossing costs more than
+    /// the work.
+    pub fn registerContextReference(self: *NativeDocument) !u32 {
+        const reference = try self._document.nextContextReference();
         try self._document.markLent(reference.id);
         self._document.claimContextReference(reference);
+        return reference.id;
+    }
+
+    pub fn claimContextReference(self: *NativeDocument, id: u32) !void {
+        try self._document.markLent(id);
+        self._document.claimContextReference(.{ .id = id });
     }
 
     pub fn contextObjectState(self: *NativeDocument, reference: @import("parser.zig").Ref) !u32 {
@@ -724,11 +752,14 @@ pub const NativeDocument = struct {
 
     /// wasm: copyContextPage into the lent-object scratch area (see
     /// readLentObjectScratch for the result).
-    pub fn copyContextPageScratch(self: *NativeDocument, session: u32, number: u32, generation: u32, checked: bool, donor_version: f64) !f64 {
+    /// The arguments of copyContextPage are read from call_args: session,
+    /// number, generation, checked (0 or 1), donor version.
+    pub fn copyContextPageScratch(self: *NativeDocument) !f64 {
         if (!is_wasm) return error.InvalidPackedOptions;
-        if (generation > std.math.maxInt(u16)) return error.InvalidReference;
+        const session = try callArg(0, std.math.maxInt(u32));
+        const reference: @import("parser.zig").Ref = .{ .id = try callArg(1, std.math.maxInt(u32)), .generation = @intCast(try callArg(2, std.math.maxInt(u16))) };
         const before = lent_scratch.items.ptr;
-        _ = try self._document.copyContextPage(napi_allocator, &lent_scratch, session, .{ .id = number, .generation = @intCast(generation) }, checked, versionToken(donor_version));
+        _ = try self._document.copyContextPage(napi_allocator, &lent_scratch, session, reference, call_args[3] != 0, versionToken(call_args[4]));
         const length: f64 = @floatFromInt(lent_scratch.items.len);
         return if (lent_scratch.items.ptr == before) length else -length - 1;
     }
@@ -759,11 +790,13 @@ pub const NativeDocument = struct {
     /// wasm: readLentObjectPacked into the lent-object scratch area, so no
     /// buffer is created per call. Returns the packed length, negated minus
     /// one when the area moved (read lentScratchAddress again).
-    pub fn readLentObjectScratch(self: *NativeDocument, number: u32, generation: u32, stale: bool, version: f64) !f64 {
+    /// The arguments are read from call_args: number, generation, stale (0
+    /// or 1), version.
+    pub fn readLentObjectScratch(self: *NativeDocument) !f64 {
         if (!is_wasm) return error.InvalidPackedOptions;
-        if (generation > std.math.maxInt(u16)) return error.InvalidReference;
-        const reference: @import("parser.zig").Ref = .{ .id = number, .generation = @intCast(generation) };
-        self._document.managed_token = versionToken(version);
+        const reference: @import("parser.zig").Ref = .{ .id = try callArg(0, std.math.maxInt(u32)), .generation = @intCast(try callArg(1, std.math.maxInt(u16))) };
+        const stale = call_args[2] != 0;
+        self._document.managed_token = versionToken(call_args[3]);
         defer self._document.managed_token = 0;
         const before = lent_scratch.items.ptr;
         try self._document.packLentObjectInto(napi_allocator, &lent_scratch, reference, stale);

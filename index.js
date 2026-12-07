@@ -769,8 +769,10 @@ class PDFDocument {
     return id == null ? undefined : this.#pageFor(id);
   }
   getPage(index) {
-    this.#checkIndex(index, false);
-    return this.#pageFor(this.#pageIdList()[index]);
+    // The cached page list gives the count: no engine call per page.
+    const ids = this.#pageIdList();
+    if (!Number.isInteger(index) || index < 0 || index >= ids.length) throw new RangeError('Page index out of range');
+    return this.#pageFor(ids[index]);
   }
   #checkIndex(index, insertion) {
     if (!Number.isInteger(index) || index < 0 || index >= this.getPageCount() + Number(insertion)) {

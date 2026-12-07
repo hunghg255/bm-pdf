@@ -43,6 +43,23 @@ pub const Arena = struct {
 
     const vtable: Allocator.VTable = .{ .alloc = alloc, .resize = resize, .remap = remap, .free = free };
 
+    /// `n` items of `T` straight from the arena. Allocator.alloc reaches
+    /// the same bump through a generic wrapper and the vtable, which small
+    /// builds (WebAssembly) call rather than inline: more than the bump.
+    pub fn allocSlice(self: *Arena, comptime T: type, n: usize) Allocator.Error![]T {
+        const size = std.math.mul(usize, @sizeOf(T), n) catch return error.OutOfMemory;
+        const bytes = alloc(self, size, .of(T), 0) orelse return error.OutOfMemory;
+        const items: [*]T = @ptrCast(@alignCast(bytes));
+        return items[0..n];
+    }
+
+    /// A copy of `items` in the arena (Allocator.dupe without the wrapper).
+    pub fn dupe(self: *Arena, comptime T: type, items: []const T) Allocator.Error![]T {
+        const copy = try self.allocSlice(T, items.len);
+        @memcpy(copy, items);
+        return copy;
+    }
+
     fn alloc(context: *anyopaque, n: usize, alignment: Alignment, _: usize) ?[*]u8 {
         const self: *Arena = @ptrCast(@alignCast(context));
         const start = alignment.forward(self.next);
@@ -107,6 +124,10 @@ test "the arena grows, resizes its last allocation in place and frees everything
         const wide = try allocator.alignedAlloc(u64, .@"64", 3);
         try std.testing.expect(@intFromPtr(wide.ptr) % 64 == 0);
     }
+    const typed = try arena.allocSlice(u64, 5);
+    try std.testing.expect(@intFromPtr(typed.ptr) % @alignOf(u64) == 0 and typed.len == 5);
+    try std.testing.expectEqualStrings("copy", try arena.dupe(u8, "copy"));
+    try std.testing.expectEqual(@as(usize, 0), (try arena.allocSlice(u32, 0)).len);
     var list: std.ArrayList(u32) = .empty;
     for (0..10_000) |value| try list.append(allocator, @intCast(value));
     for (list.items, 0..) |value, index| try std.testing.expectEqual(index, value);

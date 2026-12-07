@@ -250,7 +250,7 @@ const CopySource = struct {
 };
 
 const ContextCopy = struct {
-    references: parser.objects.RefMap(parser.Ref) = .empty,
+    references: parser.RefTable(parser.Ref) = .empty,
     /// The document the session copies from (see setContextCopySource).
     donor: ?*Document = null,
     /// The import batch the session last wrote.
@@ -293,7 +293,7 @@ const ContextCopier = struct {
     donor: *Document,
     target: *Document,
     batch: *ImportBatch,
-    references: *parser.objects.RefMap(parser.Ref),
+    references: *parser.RefTable(parser.Ref),
     shared: ?*parser.Source,
     /// Copy objects the donor's JS context has lent out without asking.
     checked: bool = true,
@@ -433,7 +433,7 @@ const ContextCopier = struct {
             }
             const next = top.references[top.next];
             top.next += 1;
-            if (!self.references.contains(next)) try self.visit(temporary, next, pending, stack, visited);
+            try self.visit(temporary, next, pending, stack, visited);
         }
         if (!self.checked) {
             const lent = &self.target.context_copy_lent;
@@ -487,9 +487,16 @@ const ContextCopier = struct {
         target.context_max_id = first_number;
     }
 
+    /// Numbers `source` unless it has a number already (one map lookup for
+    /// both), then notes what it references.
     fn visit(self: *ContextCopier, temporary: Allocator, source: parser.Ref, pending: *std.ArrayList(Pending), stack: *std.ArrayList(Frame), visited: *std.ArrayList(parser.Ref)) !void {
-        const target = try self.target.nextContextReference();
-        try self.references.put(self.target.allocator, source, target);
+        const slot = try self.references.getOrPut(self.target.allocator, source);
+        if (slot.found_existing) return;
+        const target = self.target.nextContextReference() catch |err| {
+            _ = self.references.remove(source);
+            return err;
+        };
+        slot.value_ptr.* = target;
         try visited.append(temporary, source);
         const read_value = (try self.readOwned(source)) orelse return;
         const value = read_value.value;
@@ -507,7 +514,7 @@ const ContextCopier = struct {
     fn collect(self: *ContextCopier, temporary: Allocator, value: parser.Object, found: *std.ArrayList(parser.Ref), depth: usize) anyerror!void {
         if (depth >= 128) return error.CopyGraphTooDeep;
         switch (value) {
-            .reference => |target| try found.append(temporary, target),
+            .reference => |target| try pushRef(temporary, found, target),
             .array => |values| for (values) |item| try self.collectItem(temporary, item, found, depth + 1),
             .dictionary => |values| {
                 const selected = if (self.pages_possible and isPage(value)) try self.pageEntries(temporary, values) else values;
@@ -518,12 +525,21 @@ const ContextCopier = struct {
         }
     }
 
+    /// found.append, the common case (room left) inline: small builds call
+    /// ArrayList.append for each reference.
+    inline fn pushRef(temporary: Allocator, found: *std.ArrayList(parser.Ref), reference: parser.Ref) !void {
+        if (found.items.len < found.capacity) {
+            found.items.len += 1;
+            found.items[found.items.len - 1] = reference;
+        } else try found.append(temporary, reference);
+    }
+
     /// collect for an item of a container: references and scalars (most
     /// items) without the call.
     inline fn collectItem(self: *ContextCopier, temporary: Allocator, item: parser.Object, found: *std.ArrayList(parser.Ref), depth: usize) !void {
         if (depth >= 128) return error.CopyGraphTooDeep;
         switch (item) {
-            .reference => |target| try found.append(temporary, target),
+            .reference => |target| try pushRef(temporary, found, target),
             .array, .dictionary, .stream => try self.collect(temporary, item, found, depth),
             else => {},
         }
@@ -535,19 +551,19 @@ const ContextCopier = struct {
             const at = @intFromPtr(data.ptr);
             if (data.len != 0 and at >= start and at + data.len <= start + source.data.len) return data;
         }
-        return self.batch.arena.allocator().dupe(u8, data);
+        return self.batch.arena.dupe(u8, data);
     }
 
     fn copy(self: *ContextCopier, value: parser.Object, depth: usize) anyerror!parser.Object {
         if (depth >= 128) return error.CopyGraphTooDeep;
-        const owned = self.batch.arena.allocator();
+        const owned = &self.batch.arena;
         return switch (value) {
             .reference => |target| .{ .reference = self.references.get(target) orelse return error.MissingPdfObject },
             .name => |name| .{ .name = if (self.from_source) name else try owned.dupe(u8, name) },
             .string => |data| .{ .string = try self.string(data) },
             .array => |values| blk: {
                 if (self.from_source and @import("copier.zig").plainValue(value, depth)) break :blk value;
-                const output = try owned.alloc(parser.Object, values.len);
+                const output = try owned.allocSlice(parser.Object, values.len);
                 for (values, output) |item, *target| target.* = try self.copy(item, depth + 1);
                 break :blk .{ .array = output };
             },
@@ -582,8 +598,8 @@ const ContextCopier = struct {
     }
 
     fn entries(self: *ContextCopier, values: []const parser.objects.Entry, depth: usize) ![]parser.objects.Entry {
-        const owned = self.batch.arena.allocator();
-        const output = try owned.alloc(parser.objects.Entry, values.len);
+        const owned = &self.batch.arena;
+        const output = try owned.allocSlice(parser.objects.Entry, values.len);
         if (depth + 1 >= 128 and values.len != 0) return error.CopyGraphTooDeep;
         for (values, output) |entry, *target| target.* = .{ .key = if (self.from_source) entry.key else try owned.dupe(u8, entry.key), .value = switch (entry.value) {
             // Most entries: copied without the call.
@@ -596,7 +612,7 @@ const ContextCopier = struct {
 
     fn isPage(value: parser.Object) bool {
         const kind = value.get("Type") orelse return false;
-        return kind == .name and std.mem.eql(u8, kind.name, "Page");
+        return kind == .name and parser.objects.isName(kind.name, "Page");
     }
 
     /// Inherited entries can come from objects that are not the donor
@@ -613,7 +629,7 @@ const ContextCopier = struct {
     /// left out.
     fn pageEntries(self: *ContextCopier, allocator: Allocator, values: []const parser.objects.Entry) ![]const parser.objects.Entry {
         var selected: std.ArrayList(parser.objects.Entry) = .empty;
-        for (values) |entry| if (!std.mem.eql(u8, entry.key, "Parent")) try selected.append(allocator, entry);
+        for (values) |entry| if (!parser.objects.isName(entry.key, "Parent")) try selected.append(allocator, entry);
         const own: parser.Object = .{ .dictionary = @constCast(values) };
         for (inheritable) |key| {
             if (own.get(key) != null) continue;
@@ -669,10 +685,10 @@ pub const Document = struct {
     graph_view: ?*GraphView = null,
     /// Reference maps of the low-level PDFObjectCopier sessions copying
     /// into this document, by session (see copyContextObject).
-    context_copies: std.AutoHashMapUnmanaged(u32, ContextCopy) = .empty,
+    context_copies: parser.IdMap(ContextCopy) = .empty,
     /// Object numbers the JS context has read or written: it may hold edits
     /// to them the engine has not seen (see copyContextObject).
-    lent_ids: std.AutoHashMapUnmanaged(u32, void) = .empty,
+    lent_ids: parser.IdMap(void) = .empty,
     /// The lent objects the last unchecked copyContextObject reached.
     context_copy_lent: std.ArrayList(u32) = .empty,
     /// The last copy that stopped at lent objects, kept numbered for a
@@ -817,7 +833,7 @@ pub const Document = struct {
 
     fn isPageNode(value: parser.Object) bool {
         const kind = value.get("Type") orelse return false;
-        return kind == .name and (std.mem.eql(u8, kind.name, "Page") or std.mem.eql(u8, kind.name, "Pages"));
+        return kind == .name and (parser.objects.isName(kind.name, "Page") or parser.objects.isName(kind.name, "Pages"));
     }
 
     fn sourcePageNode(source: *parser.Source, id: u32) !bool {
@@ -955,8 +971,8 @@ pub const Document = struct {
         const source = self.source.?;
         const catalog = try source.dereference(source.trailer.get("Root") orelse return error.MissingCatalog);
         const root = catalog.get("Pages") orelse return error.MissingPageTree;
-        var seen: std.AutoHashMapUnmanaged(u32, void) = .empty;
-        var loaded: std.AutoHashMapUnmanaged(parser.Ref, *Page) = .empty;
+        var seen: parser.IdMap(void) = .empty;
+        var loaded: parser.objects.RefMap(*Page) = .empty;
         try self.loadPages(root, @splat(null), &seen, &loaded, 0);
     }
 
@@ -975,7 +991,7 @@ pub const Document = struct {
         self.pages.clearRetainingCapacity();
     }
 
-    fn loadPages(self: *Document, raw: parser.Object, inherited: [4]?parser.Object, seen: *std.AutoHashMapUnmanaged(u32, void), loaded: *std.AutoHashMapUnmanaged(parser.Ref, *Page), depth: usize) anyerror!void {
+    fn loadPages(self: *Document, raw: parser.Object, inherited: [4]?parser.Object, seen: *parser.IdMap(void), loaded: *parser.objects.RefMap(*Page), depth: usize) anyerror!void {
         if (depth >= 128) return error.PageTreeTooDeep;
         const source = self.source.?;
         const allocator = source.arena.allocator();
@@ -1579,7 +1595,7 @@ pub const Document = struct {
         if (value != .dictionary) return false;
         const kind = value.get("Type") orelse return false;
         if (kind != .name) return false;
-        return std.mem.eql(u8, kind.name, "Page") or std.mem.eql(u8, kind.name, "Pages") or std.mem.eql(u8, kind.name, "Catalog");
+        return parser.objects.isName(kind.name, "Page") or parser.objects.isName(kind.name, "Pages") or parser.objects.isName(kind.name, "Catalog");
     }
 
     // ------------------------------------------------------------ graph view
@@ -2015,20 +2031,20 @@ pub const Document = struct {
         if (depth >= 128) return error.ObjectNestingTooDeep;
         const Kind = ContextScalarKind;
         switch (value) {
-            .null => try output.append(allocator, @intFromEnum(Kind.Null)),
-            .boolean => |flag| try output.appendSlice(allocator, &.{ @intFromEnum(Kind.Boolean), @intFromBool(flag) }),
+            .null => (try packSpace(allocator, output, 1))[0] = @intFromEnum(Kind.Null),
+            .boolean => |flag| (try packSpace(allocator, output, 2)).* = .{ @intFromEnum(Kind.Boolean), @intFromBool(flag) },
             .integer => |number| try packNumber(allocator, output, @floatFromInt(number)),
             .real => |number| try packNumber(allocator, output, number),
             .reference => |target| {
-                try output.append(allocator, @intFromEnum(Kind.Reference));
-                try packU32(allocator, output, target.id);
-                try packU32(allocator, output, target.generation);
+                const space = try packSpace(allocator, output, 9);
+                space[0] = @intFromEnum(Kind.Reference);
+                std.mem.writeInt(u32, space[1..5], target.id, .little);
+                std.mem.writeInt(u32, space[5..9], target.generation, .little);
             },
             .name => |name| try packBytes(allocator, output, .Name, name),
             .string => |data| {
                 if (stringFormat(self, @intFromPtr(data.ptr))) |format| return packBytes(allocator, output, if (format.literal) .Literal else .Hex, format.raw);
-                try output.append(allocator, @intFromEnum(Kind.Hex));
-                try packU32(allocator, output, @intCast(data.len * 2));
+                try packCount(allocator, output, .Hex, data.len * 2);
                 const digits = "0123456789ABCDEF";
                 const start = output.items.len;
                 try output.resize(allocator, start + data.len * 2);
@@ -2038,13 +2054,11 @@ pub const Document = struct {
                 }
             },
             .array => |values| {
-                try output.append(allocator, @intFromEnum(Kind.Array));
-                try packU32(allocator, output, @intCast(values.len));
+                try packCount(allocator, output, .Array, values.len);
                 for (values) |item| try self.packValue(allocator, output, item, depth + 1);
             },
             .dictionary => |entries| {
-                try output.append(allocator, @intFromEnum(Kind.Dictionary));
-                try packU32(allocator, output, @intCast(entries.len));
+                try packCount(allocator, output, .Dictionary, entries.len);
                 for (entries) |entry| {
                     try packBytes(allocator, output, .Name, entry.key);
                     try self.packValue(allocator, output, entry.value, depth + 1);
@@ -2057,23 +2071,35 @@ pub const Document = struct {
         }
     }
 
-    fn packNumber(allocator: Allocator, output: *std.ArrayList(u8), number: f64) !void {
-        try output.append(allocator, @intFromEnum(ContextScalarKind.Number));
-        var bytes: [8]u8 = undefined;
-        std.mem.writeInt(u64, &bytes, @bitCast(number), .little);
-        try output.appendSlice(allocator, &bytes);
+    /// `length` more bytes at the end of `output`, to be written: one
+    /// capacity check per packed value (small builds call each append).
+    fn packSpace(allocator: Allocator, output: *std.ArrayList(u8), comptime length: usize) !*[length]u8 {
+        try output.ensureUnusedCapacity(allocator, length);
+        const start = output.items.len;
+        output.items.len += length;
+        return output.items[start..][0..length];
     }
 
-    fn packU32(allocator: Allocator, output: *std.ArrayList(u8), number: u32) !void {
-        var bytes: [4]u8 = undefined;
-        std.mem.writeInt(u32, &bytes, number, .little);
-        try output.appendSlice(allocator, &bytes);
+    fn packCount(allocator: Allocator, output: *std.ArrayList(u8), kind: ContextScalarKind, count: usize) !void {
+        const space = try packSpace(allocator, output, 5);
+        space[0] = @intFromEnum(kind);
+        std.mem.writeInt(u32, space[1..5], @intCast(count), .little);
+    }
+
+    fn packNumber(allocator: Allocator, output: *std.ArrayList(u8), number: f64) !void {
+        const space = try packSpace(allocator, output, 9);
+        space[0] = @intFromEnum(ContextScalarKind.Number);
+        std.mem.writeInt(u64, space[1..9], @bitCast(number), .little);
     }
 
     fn packBytes(allocator: Allocator, output: *std.ArrayList(u8), kind: ContextScalarKind, bytes: []const u8) !void {
-        try output.append(allocator, @intFromEnum(kind));
-        try packU32(allocator, output, @intCast(bytes.len));
-        try output.appendSlice(allocator, bytes);
+        try output.ensureUnusedCapacity(allocator, 5 + bytes.len);
+        const start = output.items.len;
+        output.items.len += 5 + bytes.len;
+        const space = output.items[start..];
+        space[0] = @intFromEnum(kind);
+        std.mem.writeInt(u32, space[1..5], @intCast(bytes.len), .little);
+        @memcpy(space[5..], bytes);
     }
 
     /// Names the document session `session` copies from, for

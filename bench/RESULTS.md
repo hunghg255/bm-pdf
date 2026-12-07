@@ -3,13 +3,34 @@
 Run on 2026-12-07 (full rerun after the parser summaries and the PDFObjectCopier JS changes), Node v22.23.5, 4 vCPU Linux container (shared and noisy: the same scenario varies by up to ±30% between runs); median of 15 runs after one warm-up.
 pdf-lib 1.17.1 with default save options (object streams + compressed content). bm-pdf with defaults: a loaded file keeps its unmodified objects byte for byte (and its object streams, behind an uncompressed cross-reference stream); new page content is written uncompressed.
 
-Reproduce: `npm run build && npm run build:wasm && npm run build:browser`, then `node bench/compare.cjs 15`, `node bench/run-browser.cjs` and `node bench/lowlevel.cjs 10` (assets from `reference/pdf-lib/assets`, or set `BENCH_ASSETS`). The engine alone, without JS: `zig build bench -Doptimize=ReleaseSafe`, then `zig-out/bin/bench-load-save <file.pdf>`, `--text`, `--shapes`, `--png <file.png>`, `--copy <file.pdf>`, `--flatten <file.pdf>`, `--parse <file.pdf>` (parse every object) or `--context-copy <file.pdf>` (the engine part of copying every page with `PDFObjectCopier`).
+Reproduce: `npm run build && npm run build:wasm && npm run build:browser`, then `node bench/compare.cjs 15`, `node bench/run-browser.cjs` and `node bench/lowlevel.cjs 10` (assets from `reference/pdf-lib/assets`, or set `BENCH_ASSETS`). The engine alone, without JS: `zig build bench -Doptimize=ReleaseSafe`, then `zig-out/bin/bench-load-save <file.pdf>`, `--text`, `--shapes`, `--png <file.png>`, `--copy <file.pdf>`, `--flatten <file.pdf>`, `--parse <file.pdf>` (parse every object) or `--context-copy <file.pdf>` (the engine part of copying every page with `PDFObjectCopier`). The same benchmark as WebAssembly: `zig build bench -Dtarget=wasm32-wasi -Doptimize=ReleaseSmall -p zig-out/bench-wasm`, then `node bench/zig/wasi.cjs zig-out/bench-wasm/bin/bench-load-save.wasm --context-copy <file.pdf>`.
 
 Every scenario runs repeatedly in one process, so caches that a real application would also hit are warm after the first run:
 
 - **custom font** and **images**: embedding the same font file or PNG again reuses the work done the first time (fonts by content hash, shared fontkit shaping/subset caches; the last few PNGs by full content comparison, decoded and compressed planes). The first embedding of a font or PNG costs what it always did (fontkit and deflate): about 25 ms for the TTF and 20 ms for the PNG here.
 - **copyPages**: the source document's parsed copy is reused by later `copyPages` calls while the source is unchanged (the scenario copies three times per run).
 - **load/save of large files**: freed large buffers are kept for the next load or save (up to 8 buffers, 256 MiB), so repeated large loads do not pay fresh page faults.
+
+## 2026-12-07: PDFObjectCopier under WebAssembly
+
+Loading with_large_page_count.pdf and copying every page (`copier.copy(src.getPage(i).node)` and `register` for each, 756 pages), median of 8 interleaved process pairs of 15 runs each, against the previous commit (the machine was busy: absolute times are higher than in the tables below):
+
+| | before | after |
+|---|---|---|
+| WebAssembly: copy every page | 52.1 ms | **36.6 ms** (−30%) |
+| native: copy every page | 37.2 ms | 34.0 ms (−9%) |
+| engine alone under WebAssembly (`--context-copy` built for wasm32-wasi, ReleaseSmall, best of 20) | 16.6–17.5 ms | 12.2–13.8 ms (−26%) |
+| engine instructions, ReleaseSmall on x86-64 without `memcpy`, load + copy, 20 rounds (callgrind) | 2.844 G | 2.212 G (−22%) |
+| engine instructions, ReleaseSafe on x86-64, load + copy, 20 rounds (callgrind) | 2.414 G | 2.158 G (−11%) |
+
+Load and save times are unchanged; the saved bytes are the same as before (native and WebAssembly, with_large_page_count, us_constitution, with_annots and normal.pdf, through `PDFObjectCopier` and `copyPages`).
+
+- The WebAssembly module is built for size, so the compiler calls small helpers it would otherwise inline. On the copy's paths those calls cost more than the work: dictionary-key and name comparisons (`std.mem.eql`), the arena allocations behind `Allocator.alloc`, `ArrayList.append` for each parsed array item, dictionary entry and found reference, and whitespace skipping between tokens are now written inline; packed values reserve their bytes once instead of appending piece by piece.
+- The copier's map from source to copied references is indexed by object number (references of generation 0, nearly all) instead of hashed, and is looked up once per newly reached object instead of twice. Maps keyed by object number that hashed with wyhash use the one-multiply hash.
+- Under emnapi each call and each argument crossing between JS and WebAssembly is a call of its own. `context.register` is one engine call returning a plain number (it was three, passing reference objects), `getPage(i)` takes the page count from the cached page list, and the two per-page calls of the copy read their arguments from a small area of linear memory that JS writes.
+- The WebAssembly module grew by 7 KB (3 KB gzipped).
+
+The engine benchmark runs under Node.js's WASI with `node bench/zig/wasi.cjs` (see the file). Node 22's V8 sometimes crashes in garbage collection there while the module grows its memory (a host crash, also with explicit bounds checks; the ReleaseFast build hits it most); such runs are rerun.
 
 ## 2026-12-07: PDFObjectCopier's JS side and lent-object retries
 
@@ -175,7 +196,7 @@ Run 2:
 
 ## Browser
 
-`node bench/run-browser.cjs`, Chromium 158.0.8127.88. The browser build is one module: 108 KB of JavaScript and 294 KB of WebAssembly gzipped (402 KB; pdf-lib: 202 KB). The WebAssembly module is built with ReleaseSmall and has its own allocator, which grows linear memory in large steps (see the PDFObjectCopier section above). Library load (fetching and compiling the engine) varies between 30 and 57 ms here (pdf-lib: 21–100 ms; a first run while the machine was busy had every pdf-lib time 5–15% higher and is not shown).
+`node bench/run-browser.cjs`, Chromium 158.0.8127.88. The browser build is one module: 108 KB of JavaScript and 297 KB of WebAssembly gzipped (405 KB; pdf-lib: 202 KB). The WebAssembly module is built with ReleaseSmall and has its own allocator, which grows linear memory in large steps (see the PDFObjectCopier section above). Library load (fetching and compiling the engine) varies between 30 and 57 ms here (pdf-lib: 21–100 ms; a first run while the machine was busy had every pdf-lib time 5–15% higher and is not shown).
 
 | Scenario | pdf-lib | bm-pdf (wasm) | speedup |
 |---|---|---|---|
