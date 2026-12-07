@@ -99,8 +99,7 @@ class PDFDict extends PDFObject {
   }
   clone(context) {
     const clone = PDFDict.withContext(context || this.context);
-    const entries = this.entries();
-    for (const [key, value] of entries) clone.set(key, value);
+    this.dict.forEach((value, key) => clone.set(key, value));
     return clone;
   }
   toString() {

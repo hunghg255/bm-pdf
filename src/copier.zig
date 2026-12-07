@@ -138,7 +138,7 @@ fn plainEntries(values: []const parser.objects.Entry, depth: usize) bool {
     return true;
 }
 
-fn plainValue(value: Object, depth: usize) bool {
+pub fn plainValue(value: Object, depth: usize) bool {
     return switch (value) {
         .integer, .real, .name, .boolean, .null => true,
         .array => |inner| plain(inner, depth + 1),

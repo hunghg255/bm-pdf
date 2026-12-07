@@ -84,6 +84,15 @@ fn saved(bytes: []u8) Saved {
 /// It also holds the queue of drawing calls JS batches into one call.
 var packed_scratch: [32768]f64 = undefined;
 
+/// wasm: where readLentObjectScratch packs lent objects, reused across calls.
+var lent_scratch: std.ArrayList(u8) = .empty;
+
+/// wasm: byte address of the lent-object scratch area (it moves only when it
+/// grows, which readLentObjectScratch reports).
+pub fn lentScratchAddress() u32 {
+    return if (is_wasm) @intCast(@intFromPtr(lent_scratch.items.ptr)) else 0;
+}
+
 /// Byte address of the packed-options scratch area in wasm linear memory
 /// (0 natively, where JS passes its own Float64Array).
 pub fn packedScratchAddress() u32 {
@@ -227,6 +236,11 @@ pub fn deflatePdfBytes(allocator: std.mem.Allocator, contents: napi.Buffer) !nap
 /// Tells the JS engine that native memory held for JS objects grew (or
 /// shrank, for a negative change), so its collector runs as often as that
 /// memory warrants. Returns the engine's new total, or -1 on failure.
+/// A JS-side document version as a nonzero token (0: none).
+fn versionToken(version: f64) u64 {
+    return if (version >= 0 and version < 9007199254740992) @as(u64, @intFromFloat(version)) + 1 else 0;
+}
+
 pub fn adjustExternalMemory(env: napi.Env, change: f64) f64 {
     var adjusted: i64 = 0;
     const status = napi.c.napi_adjust_external_memory(env.raw, @intFromFloat(change), &adjusted);
@@ -668,8 +682,24 @@ pub const NativeDocument = struct {
     /// generation is 0), or -1 when nothing was copied because the copy
     /// reaches objects the JS context must check for edits first; those are
     /// then listed by contextCopyLent. `checked` copies anyway.
-    pub fn copyContextObject(self: *NativeDocument, session: u32, donor: *NativeDocument, reference: @import("parser.zig").Ref, checked: bool) !f64 {
-        const result = try self._document.copyContextObject(session, &donor._document, reference, checked);
+    /// `donor_version`: the JS side's version of the donor (0: unknown),
+    /// under which the engine indexes its managed objects once.
+    pub fn copyContextObject(self: *NativeDocument, session: u32, donor: *NativeDocument, reference: @import("parser.zig").Ref, checked: bool, donor_version: f64) !f64 {
+        const result = try self._document.copyContextObject(session, &donor._document, reference, checked, versionToken(donor_version));
+        return if (result) |copied| @floatFromInt(copied.id) else -1;
+    }
+
+    /// Names the document copier session `session` copies from (kept alive
+    /// by the caller while it copies), so each copy passes only numbers.
+    pub fn setContextCopySource(self: *NativeDocument, session: u32, donor: *NativeDocument) !void {
+        try self._document.setContextCopySource(session, &donor._document);
+    }
+
+    /// copyContextObject from the session's document, the reference given as
+    /// number and generation.
+    pub fn copyContextObjectFrom(self: *NativeDocument, session: u32, number: u32, generation: u32, checked: bool, donor_version: f64) !f64 {
+        if (generation > std.math.maxInt(u16)) return error.InvalidReference;
+        const result = try self._document.copyContextObjectFrom(session, .{ .id = number, .generation = @intCast(generation) }, checked, versionToken(donor_version));
         return if (result) |copied| @floatFromInt(copied.id) else -1;
     }
 
@@ -690,15 +720,25 @@ pub const NativeDocument = struct {
     /// object in the graph as it would be saved now, after dropping a stale
     /// graph view (`stale`). packContextNodes' buffer, whose status byte is 3
     /// for a graph object read without error.
-    pub fn readLentObjectPacked(self: *NativeDocument, allocator: std.mem.Allocator, reference: @import("parser.zig").Ref, stale: bool) !napi.Buffer {
-        try self._document.markLent(reference.id);
-        const stored = try packContextNodes(allocator, try self._document.readContextObject(allocator, reference));
-        if (stored[0] == 0) return .{ .data = stored };
-        allocator.free(stored);
-        if (stale) self._document.dropGraphView();
-        const graph = try packContextNodes(allocator, try self._document.graphObject(allocator, reference));
-        if (graph[0] == 0) graph[0] = 3;
-        return .{ .data = graph };
+    pub fn readLentObjectPacked(self: *NativeDocument, allocator: std.mem.Allocator, reference: @import("parser.zig").Ref, stale: bool, version: f64) !napi.Buffer {
+        self._document.managed_token = versionToken(version);
+        defer self._document.managed_token = 0;
+        return .{ .data = try self._document.packLentObject(allocator, reference, stale) };
+    }
+
+    /// wasm: readLentObjectPacked into the lent-object scratch area, so no
+    /// buffer is created per call. Returns the packed length, negated minus
+    /// one when the area moved (read lentScratchAddress again).
+    pub fn readLentObjectScratch(self: *NativeDocument, number: u32, generation: u32, stale: bool, version: f64) !f64 {
+        if (!is_wasm) return error.InvalidPackedOptions;
+        if (generation > std.math.maxInt(u16)) return error.InvalidReference;
+        const reference: @import("parser.zig").Ref = .{ .id = number, .generation = @intCast(generation) };
+        self._document.managed_token = versionToken(version);
+        defer self._document.managed_token = 0;
+        const before = lent_scratch.items.ptr;
+        try self._document.packLentObjectInto(napi_allocator, &lent_scratch, reference, stale);
+        const length: f64 = @floatFromInt(lent_scratch.items.len);
+        return if (lent_scratch.items.ptr == before) length else -length - 1;
     }
 
     /// graphObject's nodes in one buffer (see packContextNodes).

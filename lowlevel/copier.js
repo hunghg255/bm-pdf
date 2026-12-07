@@ -56,7 +56,7 @@ class PDFObjectCopier {
     if (this.traversedObjects.has(original)) return this.traversedObjects.get(original);
     const copy = original.clone(this.dest);
     this.traversedObjects.set(original, copy);
-    for (const [key, value] of original.entries()) copy.set(key, this.copy(value));
+    original.dict.forEach((value, key) => copy.set(key, this.copy(value)));
     return copy;
   }
 
@@ -72,7 +72,7 @@ class PDFObjectCopier {
     if (this.traversedObjects.has(original)) return this.traversedObjects.get(original);
     const copy = original.clone(this.dest);
     this.traversedObjects.set(original, copy);
-    for (const [key, value] of original.dict.entries()) copy.dict.set(key, this.copy(value));
+    original.dict.dict.forEach((value, key) => copy.dict.set(key, this.copy(value)));
     return copy;
   }
 

@@ -19,6 +19,9 @@ class PrivateConstructorError extends Error {
 
 const privateConstructor = {};
 const references = new Map();
+// Generation-0 references by object number: the same objects, found
+// without building their tag.
+const zeroReferences = new Map();
 const copyCharacters = (text, buffer, offset) => {
   for (let index = 0; index < text.length; index++) buffer[offset++] = text.charCodeAt(index);
   return text.length;
@@ -56,9 +59,15 @@ class PDFRef extends PDFObject {
     this.tag = `${objectNumber} ${generationNumber} R`;
   }
   static of(objectNumber, generationNumber = 0) {
+    if (generationNumber === 0) {
+      const known = zeroReferences.get(objectNumber);
+      if (known !== undefined) return known;
+    }
     const tag = `${objectNumber} ${generationNumber} R`;
     if (!references.has(tag)) references.set(tag, new PDFRef(privateConstructor, objectNumber, generationNumber));
-    return references.get(tag);
+    const reference = references.get(tag);
+    if (generationNumber === 0 && typeof objectNumber === 'number') zeroReferences.set(objectNumber, reference);
+    return reference;
   }
   clone() { return this; }
   toString() { return this.tag; }
@@ -268,3 +277,13 @@ api.PDFOperatorNames = Object.freeze({
   BeginText: 'BT', EndText: 'ET', MoveText: 'Td', MoveTextSetLeading: 'TD', NextLine: 'T*', SetCharacterSpacing: 'Tc', SetFontAndSize: 'Tf', SetTextHorizontalScaling: 'Tz', SetTextLineHeight: 'TL', SetTextRenderingMode: 'Tr', SetTextRise: 'Ts', SetWordSpacing: 'Tw', ShowText: 'Tj', ShowTextAdjusted: 'TJ', ShowTextLine: "'", ShowTextLineAndSpace: '"', Type3D0: 'd0', Type3D1: 'd1', BeginCompatibilitySection: 'BX', EndCompatibilitySection: 'EX',
 });
 module.exports = api;
+// The PDFName whose decoded value is `value` (PDFName.of without decoding
+// #xx escapes first), for names read from the engine. Not part of the API.
+Object.defineProperty(module.exports, 'nameOfDecoded', {
+  enumerable: false,
+  value(value) {
+    let name = names.get(value);
+    if (name === undefined) { name = new PDFName(privateConstructor, value); names.set(value, name); }
+    return name;
+  },
+});

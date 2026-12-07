@@ -4,13 +4,27 @@
 const deflate = bytes => require('./binding').deflateZlibCompatible(bytes);
 
 const { NativeDocument } = require('./binding');
-const { PDFObject, PDFRef, PDFName, PDFNumber, PDFBool, PDFNull, PDFString, PDFHexString, PDFOperator } = require('./operators');
+const { PDFObject, PDFRef, PDFName, PDFNumber, PDFBool, PDFNull, PDFString, PDFHexString, PDFOperator, nameOfDecoded } = require('./operators');
 const { PDFArray, PDFDict } = require('./collection-objects');
 const { PDFRawStream, PDFContentStream } = require('./stream-objects');
 const { PDFHeader } = require('./document-structures');
 const { PDFPageLeaf, PDFPageTree, PDFCatalog } = require('./lowlevel/structures');
 const nativeState = require('./native-state');
 const nativeVersions = nativeState.versions;
+// The engine's lent-object reader. With WebAssembly, objects are packed into
+// a scratch area of its memory and copied out, instead of the engine
+// creating a buffer per call (which costs collection time there).
+const binding = require('./binding');
+let lentAddress = -1;
+function readLent(native, encoded, stale, version) {
+  if (!binding.wasmMemory) return native.readLentObjectPacked(encoded, stale, version);
+  let length = native.readLentObjectScratch(encoded.id, encoded.generation, stale, version);
+  if (length < 0 || lentAddress < 0) {
+    if (length < 0) length = -length - 1;
+    lentAddress = binding.lentScratchAddress();
+  }
+  return Buffer.from(new Uint8Array(binding.wasmMemory.buffer, lentAddress, length));
+}
 // Copier sessions whose memory was reported, by destination context.
 const reportedCopies = new WeakMap();
 
@@ -20,7 +34,7 @@ const bridgeMethod = /^(graph|readContext|contextObject|contextStream|claimConte
 // The page list (getPageIds, getPageCount) cannot change through edits to
 // lent objects (the page tree nodes are managed), so reading it skips the
 // sync too: getPage(i) in a loop stays linear.
-const contentOnly = /^(copyContext|contextCopy|readLent|draw|push|validate|customFont|embedCustomFont|updateCustomFont|embedStandardFont|embedImage|resetPosition|graph|readContext|contextObject|claimContext|nextContext|contextHeader|getPageIds$|getPageCount$)/;
+const contentOnly = /^(copyContext|contextCopy|setContextCopy|readLent|draw|push|validate|customFont|embedCustomFont|updateCustomFont|embedStandardFont|embedImage|resetPosition|graph|readContext|contextObject|claimContext|nextContext|contextHeader|getPageIds$|getPageCount$)/;
 
 class UnexpectedObjectTypeError extends Error {
   constructor(expected, actual) {
@@ -237,8 +251,10 @@ class PDFContext {
         // view: about four times the source's size.
         sessions.add(session);
         nativeState.reportNativeMemory(dest.#document, 4 * (nativeState.inputSizes.get(this.#document) ?? 0));
+        // The copier keeps this context (and its engine) alive.
+        dest._native.setContextCopySource(session, this._native);
       }
-      const copied = dest._native.copyContextObject(session, this._native, encoded, checked);
+      const copied = dest._native.copyContextObjectFrom(session, encoded.id, encoded.generation, checked, nativeState.versionOf(this._native) ?? -1);
       if (copied >= 0) return PDFRef.of(copied, 0);
       const result = dest._native.contextCopyLent();
       let owned = false;
@@ -310,7 +326,7 @@ class PDFContext {
   #read(encoded) {
     let nodes;
     if (this.#document) {
-      nodes = this._native.readLentObjectPacked(encoded, this.#graphStale);
+      nodes = readLent(this._native, encoded, this.#graphStale, nativeState.versionOf(this._native) ?? -1);
       if (nodes[0] !== 0) this.#graphStale = false;
     } else nodes = this._native.readContextObjectPacked(encoded);
     const managed = nodes[0] === 3;
@@ -333,7 +349,7 @@ class PDFContext {
       switch (kind) {
         case 2: return packed[position++] ? PDFBool.True : PDFBool.False;
         case 3: { const value = view.getFloat64(position, true); position += 8; return PDFNumber.of(value); }
-        case 4: return PDFName.of(text().replace(/#/g, '#23'));
+        case 4: return nameOfDecoded(text());
         case 5: return PDFString.of(text());
         case 6: return PDFHexString.of(text());
         case 7: { const id = view.getUint32(position, true); const generation = view.getUint32(position + 4, true); position += 8; return PDFRef.of(id, generation); }

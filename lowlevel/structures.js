@@ -41,7 +41,7 @@ class PDFPageLeaf extends PDFDict {
 
   clone(context) {
     const copy = PDFPageLeaf.fromMapWithContext(new Map(), context || this.context, this.autoNormalizeCTM);
-    for (const [key, value] of this.entries()) copy.set(key, value);
+    this.dict.forEach((value, key) => copy.set(key, value));
     return copy;
   }
 
