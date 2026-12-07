@@ -196,7 +196,13 @@ const CopiedPage = struct {
 };
 
 const graph_synthetic_base: u32 = 1 << 30;
-const GraphView = struct { arena: @import("arena.zig").Arena, graph: parser.Snapshot };
+const GraphView = struct {
+    arena: @import("arena.zig").Arena,
+    graph: parser.Snapshot,
+    /// The page tree's reference and each page's (by page id) in the view.
+    tree: parser.Ref = .{ .id = 0 },
+    pages: std.AutoHashMapUnmanaged(u32, parser.Object) = .empty,
+};
 
 fn withoutSynthetic(allocator: Allocator, value: parser.Object) !parser.Object {
     switch (value) {
@@ -707,6 +713,17 @@ pub const Document = struct {
     // content streams, unreserved fonts) are numbered from here, away from
     // the numbers the JS context allocates.
     synthetic_base: u32 = 0,
+    /// Entries of the page tree's root set from JS; Type, Count, Kids and
+    /// Parent are the engine's.
+    tree_entries: []parser.objects.Entry = &.{},
+    /// The page tree's number, once something other than the catalog
+    /// refers to it (otherwise it is numbered when saved).
+    tree_reference: ?parser.Ref = null,
+    /// Managed objects (fonts, images, embedded pages) edited from JS: their
+    /// stored object is written instead of the generated one. The value is
+    /// 0, or for a custom font its revision + 1: the font's next change
+    /// (more glyphs) generates it again, as pdf-lib embeds it again.
+    frozen: parser.objects.RefMap(u32) = .empty,
     /// Where pages' content bytes live, freed with the document. Pages are
     /// mostly drawn one after another, so the growing list is the arena's
     /// last allocation and grows in place; the arena's chunks come from
@@ -757,6 +774,7 @@ pub const Document = struct {
         while (copies.next()) |copy| copy.references.deinit(self.allocator);
         self.context_copies.deinit(self.allocator);
         self.lent_ids.deinit(self.allocator);
+        self.frozen.deinit(self.allocator);
         self.context_copy_lent.deinit(self.allocator);
         if (self.suspended_copy) |*kept| kept.deinit(self.allocator);
         self.managed_index.deinit(self.allocator);
@@ -974,6 +992,16 @@ pub const Document = struct {
         var seen: parser.IdMap(void) = .empty;
         var loaded: parser.objects.RefMap(*Page) = .empty;
         try self.loadPages(root, @splat(null), &seen, &loaded, 0);
+        // The page tree keeps its number, as in pdf-lib: references to it
+        // stay live (its inheritable entries were read into the pages).
+        if (root == .reference and loaded.get(root.reference) == null) {
+            const tree = source.dereference(root) catch null;
+            if (tree) |node| if (node == .dictionary) {
+                if (node.get("Type")) |kind| if (kind == .name and std.mem.eql(u8, kind.name, "Pages")) {
+                    self.tree_reference = root.reference;
+                };
+            };
+        }
     }
 
     fn dropPages(self: *Document) void {
@@ -1080,53 +1108,48 @@ pub const Document = struct {
     }
 
     /// Picks font/graphics-state/image resource-name prefixes that do not
-    /// collide with a loaded page's existing resources.
+    /// collide with a page's existing resources (a loaded page's, or one
+    /// whose dictionary was set from JS).
     fn computePrefixes(self: *Document, page: *Page) !void {
         if (!page.prefixes_pending) return;
-        const source = self.source.?;
-        const allocator = source.arena.allocator();
-        const node = page.original.?;
-        var font_dictionary: parser.Object = .null;
-        if (node.get("Resources")) |resources| {
-            const dictionary = try source.dereference(resources);
-            if (dictionary.get("Font")) |font| font_dictionary = try source.dereference(font);
-        }
-        var prefix: []const u8 = "BMF";
-        while (hasIndexedKey(font_dictionary, prefix, fonts.len)) prefix = try std.fmt.allocPrint(allocator, "_{s}", .{prefix});
-        page.font_prefix = prefix;
-        var state_dictionary: parser.Object = .null;
-        if (node.get("Resources")) |resource_value| {
-            const resources = try source.dereference(resource_value);
-            if (resources.get("ExtGState")) |states| state_dictionary = try source.dereference(states);
-        }
-        var state_prefix: []const u8 = "GS";
-        while (state_dictionary == .dictionary) {
-            var collision = false;
-            for (state_dictionary.dictionary) |entry| if (std.mem.startsWith(u8, entry.key, state_prefix)) {
-                collision = true;
-                break;
-            };
-            if (!collision) break;
-            state_prefix = try std.fmt.allocPrint(allocator, "_{s}", .{state_prefix});
-        }
-        page.state_prefix = state_prefix;
-        var xobjects: parser.Object = .null;
-        if (node.get("Resources")) |resource_value| {
-            const resources = try source.dereference(resource_value);
-            if (resources.get("XObject")) |value| xobjects = try source.dereference(value);
-        }
-        var image_prefix: []const u8 = "Im";
-        while (xobjects == .dictionary) {
-            var collision = false;
-            for (xobjects.dictionary) |entry| if (std.mem.startsWith(u8, entry.key, image_prefix)) {
-                collision = true;
-                break;
-            };
-            if (!collision) break;
-            image_prefix = try std.fmt.allocPrint(allocator, "_{s}", .{image_prefix});
-        }
-        page.image_prefix = image_prefix;
+        const node = page.original orelse parser.Object{ .dictionary = &.{} };
+        const resources = self.contextValue(node.get("Resources") orelse .null);
+        const font_dictionary = self.contextValue(resources.get("Font") orelse .null);
+        var level: usize = 0;
+        while (hasIndexedKey(font_dictionary, try underscored("BMF", level), fonts.len + self.custom.items.len)) level += 1;
+        page.font_prefix = try underscored("BMF", level);
+        page.state_prefix = try unusedPrefix("GS", self.contextValue(resources.get("ExtGState") orelse .null));
+        page.image_prefix = try unusedPrefix("Im", self.contextValue(resources.get("XObject") orelse .null));
         page.prefixes_pending = false;
+    }
+
+    /// `base` after `level` underscores (prefixes are chosen from these, so
+    /// they need no allocation).
+    fn underscored(comptime base: []const u8, level: usize) ![]const u8 {
+        const all = "________________________________________________________________" ++ base;
+        if (level > 64) return error.TooManyResourceNames;
+        return all[64 - level ..];
+    }
+
+    /// The first of `base`, `_base`, ... that no key of `dictionary` starts with.
+    fn unusedPrefix(comptime base: []const u8, dictionary: parser.Object) ![]const u8 {
+        var level: usize = 0;
+        while (true) : (level += 1) {
+            const prefix = try underscored(base, level);
+            if (dictionary != .dictionary) return prefix;
+            const collision = for (dictionary.dictionary) |entry| {
+                if (std.mem.startsWith(u8, entry.key, prefix)) break true;
+            } else false;
+            if (!collision) return prefix;
+        }
+    }
+
+    /// `value`, a reference followed through the document's objects (null
+    /// when it names none).
+    fn contextValue(self: *const Document, value: parser.Object) parser.Object {
+        if (value != .reference) return value;
+        const entry = self.contextEntry(value.reference.id) orelse return .null;
+        return if (entry.generation == value.reference.generation) entry.value else .null;
     }
 
     /// Whether `dictionary` has a key `prefix` followed by an index below
@@ -1140,12 +1163,12 @@ pub const Document = struct {
         for (entries) |entry| {
             if (!std.mem.startsWith(u8, entry.key, prefix)) continue;
             const digits = entry.key[prefix.len..];
-            if (digits.len == 0 or digits.len > 9 or (digits.len > 1 and digits[0] == '0')) continue;
-            var index: usize = 0;
+            if (digits.len == 0 or digits.len > 10 or (digits.len > 1 and digits[0] == '0')) continue;
+            var index: u64 = 0;
             for (digits) |digit| {
                 if (digit < '0' or digit > '9') break;
                 index = index * 10 + (digit - '0');
-            } else if (index < count) return true;
+            } else if (index < count or (index >= alias_start and index <= std.math.maxInt(u32))) return true;
         }
         return false;
     }
@@ -1161,6 +1184,9 @@ pub const Document = struct {
         try std.testing.expect(hasIndexedKey(dictionary, "F", 4));
         try std.testing.expect(!hasIndexedKey(dictionary, "F", 3));
         try std.testing.expect(!hasIndexedKey(.null, "F", 3));
+        // Font aliases (a standard font embedded again) are numbered from alias_start.
+        const aliased = [_]parser.objects.Entry{.{ .key = "BMF2147483648", .value = .null }};
+        try std.testing.expect(hasIndexedKey(.{ .dictionary = @constCast(&aliased) }, "BMF", 14));
     }
 
     /// A page's memory, for the caller to fill with `page.* = .{...}`.
@@ -1509,6 +1535,7 @@ pub const Document = struct {
     }
 
     fn managedReference(self: *const Document, reference: parser.Ref) bool {
+        if (self.frozen.count() != 0 and self.frozenObject(reference)) return false;
         if (self.managed_token != 0) {
             // The index is a memo; documents are never in read-only memory.
             const mutable = @constCast(self);
@@ -1585,7 +1612,7 @@ pub const Document = struct {
         }
         if (entry == null or entry.?.generation != reference.generation) {
             try nodes.append(allocator, .{ .value = .{} });
-        } else if (self.managedReference(reference) or structureDictionary(entry.?.value)) {
+        } else if (self.managedReference(reference)) {
             try nodes.append(allocator, .{ .value = .{ .kind = .Unsupported } });
         } else try self.contextNodes(allocator, &nodes, entry.?.value, 0);
         return nodes.toOwnedSlice(allocator);
@@ -1625,6 +1652,8 @@ pub const Document = struct {
         defer self.synthetic_base = 0;
         const built = try self.buildSnapshot(view.arena.allocator());
         view.graph = built.graph;
+        view.pages = built.pages;
+        view.tree = built.tree;
         self.graph_view = view;
         return view;
     }
@@ -1708,8 +1737,8 @@ pub const Document = struct {
         const owned = batch.arena.allocator();
         const catalog = if (current == .dictionary) current else parser.Object{ .dictionary = &.{} };
         const updated = if (data) |bytes| blk: {
-            var reader = parser.objects.Parser{ .allocator = owned, .data = try owned.dupe(u8, bytes) };
-            break :blk try parser.put(owned, catalog, try owned.dupe(u8, key), try reader.value(0));
+            var reader = parser.objects.Parser{ .allocator = owned, .data = try owned.dupe(u8, bytes), .string_formats = &batch.graph.string_formats };
+            break :blk try parser.put(owned, catalog, try owned.dupe(u8, key), try self.materializeValue(try reader.value(0)));
         } else try parser.omit(owned, catalog, &.{key});
         try batch.graph.entries.put(owned, root.id, .{ .generation = root.generation, .value = updated });
         batch.graph.max_id = @max(batch.graph.max_id, root.id);
@@ -1718,10 +1747,13 @@ pub const Document = struct {
     }
 
     /// Writes one entry of a page dictionary edited from JS. Page geometry
-    /// keys update the page model; Type, Parent and the synthesized Contents
-    /// and Resources are managed natively and ignored here.
+    /// keys update the page model; Type and Parent are managed natively and
+    /// ignored. Contents replaces the page's content: what the engine drew
+    /// becomes the page's own objects first (see materializePage).
     pub fn setPageEntry(self: *Document, id: u32, key: []const u8, data: ?[]const u8) !void {
-        const page = try self.findPage(id);
+        _ = try self.findPage(id);
+        if (std.mem.eql(u8, key, "Type") or std.mem.eql(u8, key, "Parent")) return;
+        if (std.mem.eql(u8, key, "Contents")) return self.setPageContents(id, data);
         const batch = try self.newImportBatch();
         self.imports.append(self.allocator, batch) catch |failure| {
             batch.arena.deinit();
@@ -1729,37 +1761,503 @@ pub const Document = struct {
             return failure;
         };
         const owned = batch.arena.allocator();
-        const value: ?parser.Object = if (data) |bytes| blk: {
-            var reader = parser.objects.Parser{ .allocator = owned, .data = try owned.dupe(u8, bytes) };
+        const parsed: ?parser.Object = if (data) |bytes| blk: {
+            var reader = parser.objects.Parser{ .allocator = owned, .data = try owned.dupe(u8, bytes), .string_formats = &batch.graph.string_formats };
             break :blk try reader.value(0);
         } else null;
+        // Resources read from the graph view list the fonts, images and
+        // graphics states the page model adds itself; those entries are
+        // synthesized again on every save, so only the rest is kept.
+        const kept = if (parsed) |object| if (std.mem.eql(u8, key, "Resources")) try withoutSynthetic(owned, object) else object else null;
+        const value = if (kept) |object| try self.materializeValue(object) else null;
+        const page = try self.findPage(id);
         self.dropGraphView();
-        if (std.mem.eql(u8, key, "Type") or std.mem.eql(u8, key, "Parent") or std.mem.eql(u8, key, "Contents")) return;
         if (std.mem.eql(u8, key, "MediaBox")) {
-            const box = try boxFromObject(value orelse return error.InvalidPageBox);
+            const box = try boxFromObject(try self.numbersOf(owned, value orelse return error.InvalidPageBox));
             page.origin = .{ box.x, box.y };
             page.size = .{ .width = box.width, .height = box.height };
             return;
         }
         for (box_keys, 0..) |name, index| if (std.mem.eql(u8, key, name)) {
-            page.boxes[index] = if (value) |object| try boxFromObject(object) else null;
+            page.boxes[index] = if (value) |object| try boxFromObject(try self.numbersOf(owned, object)) else null;
             return;
         };
         if (std.mem.eql(u8, key, "Rotate")) {
-            page.rotation = if (value) |object| switch (object) {
-                .integer => |number| @intCast(number),
-                .real => |number| @intFromFloat(number),
+            page.rotation = if (value) |object| switch (self.contextValue(object)) {
+                .integer => |number| std.math.cast(i32, number) orelse return error.InvalidPageRotation,
+                .real => |number| if (std.math.isFinite(number) and @abs(number) < 1e9) @intFromFloat(number) else return error.InvalidPageRotation,
                 else => return error.InvalidPageRotation,
             } else 0;
             return;
         }
         const original = page.original orelse parser.Object{ .dictionary = &.{} };
-        // Resources read from the graph view list the fonts, images and
-        // graphics states the page model adds itself; those entries are
-        // synthesized again on every save, so only the rest is kept.
-        page.original = if (value) |object| try parser.put(owned, original, try owned.dupe(u8, key), try withoutSynthetic(owned, object)) else try parser.omit(owned, original, &.{key});
+        page.original = if (value) |object| try parser.put(owned, original, try owned.dupe(u8, key), object) else try parser.omit(owned, original, &.{key});
         if (std.mem.eql(u8, key, "Annots")) page.form_annots = null;
     }
+
+    /// A box or matrix read through references to its numbers.
+    fn numbersOf(self: *const Document, allocator: Allocator, value: parser.Object) !parser.Object {
+        const resolved = self.contextValue(value);
+        if (resolved != .array) return resolved;
+        const items = try allocator.alloc(parser.Object, resolved.array.len);
+        for (resolved.array, items) |item, *target| target.* = self.contextValue(item);
+        return .{ .array = items };
+    }
+
+    fn setPageContents(self: *Document, id: u32, data: ?[]const u8) !void {
+        try self.commitAnnotationTransforms();
+        var materializer = try self.startMaterializer();
+        errdefer materializer.abort();
+        try materializer.takePage(id);
+        const owned = materializer.batch.arena.allocator();
+        const update = &materializer.page_updates.items[materializer.page_updates.items.len - 1];
+        if (data) |bytes| {
+            var reader = parser.objects.Parser{ .allocator = owned, .data = try owned.dupe(u8, bytes), .string_formats = &materializer.batch.graph.string_formats };
+            const value = try materializer.value(try reader.value(0), 0);
+            update.original = try parser.put(owned, update.original, "Contents", value);
+        } else update.original = try parser.omit(owned, update.original, &.{"Contents"});
+        try materializer.finish();
+    }
+
+    /// The page tree's root as JS edited it: Kids sets the pages (new page
+    /// dictionaries among them become pages), other entries are kept on the
+    /// root; Type, Count and Parent are the engine's.
+    pub fn setPageTreeEntry(self: *Document, key: []const u8, data: ?[]const u8) !void {
+        if (std.mem.eql(u8, key, "Type") or std.mem.eql(u8, key, "Count") or std.mem.eql(u8, key, "Parent")) return;
+        const batch = try self.newImportBatch();
+        self.imports.append(self.allocator, batch) catch |failure| {
+            batch.arena.deinit();
+            self.allocator.destroy(batch);
+            return failure;
+        };
+        const owned = batch.arena.allocator();
+        const parsed: ?parser.Object = if (data) |bytes| blk: {
+            var reader = parser.objects.Parser{ .allocator = owned, .data = try owned.dupe(u8, bytes), .string_formats = &batch.graph.string_formats };
+            break :blk try reader.value(0);
+        } else null;
+        const value = if (parsed) |object| try self.materializeValue(object) else null;
+        self.dropGraphView();
+        if (std.mem.eql(u8, key, "Kids")) return self.setPageTreeKids(value orelse .{ .array = &.{} });
+        const current: parser.Object = .{ .dictionary = self.tree_entries };
+        const updated = if (value) |object| try parser.put(owned, current, try owned.dupe(u8, key), object) else try parser.omit(owned, current, &.{key});
+        self.tree_entries = updated.dictionary;
+    }
+
+    /// The document's pages become those `kids` lists, in order: pages of
+    /// the document by reference, and page dictionaries (or page tree
+    /// nodes) written from JS, which become pages.
+    fn setPageTreeKids(self: *Document, kids: parser.Object) !void {
+        const list = self.contextValue(kids);
+        if (list != .array) return error.InvalidPageTree;
+        var order: std.ArrayList(*Page) = .empty;
+        defer order.deinit(self.allocator);
+        var seen: parser.IdMap(void) = .empty;
+        defer seen.deinit(self.allocator);
+        for (list.array) |kid| try self.collectTreeKid(kid, @splat(null), &order, &seen, 0);
+        try self.pages.ensureTotalCapacity(self.allocator, order.items.len);
+        self.pages.clearRetainingCapacity();
+        self.pages.appendSliceAssumeCapacity(order.items);
+    }
+
+    fn collectTreeKid(self: *Document, kid: parser.Object, inherited: [4]?parser.Object, order: *std.ArrayList(*Page), seen: *parser.IdMap(void), depth: usize) !void {
+        if (depth >= 128) return error.PageTreeTooDeep;
+        if (kid == .reference) {
+            for (self.registry.items) |page| if (page.reference) |current| if (std.meta.eql(current, kid.reference)) {
+                return order.append(self.allocator, page);
+            };
+            if (seen.contains(kid.reference.id)) return error.CyclicPageTree;
+            try seen.put(self.allocator, kid.reference.id, {});
+        }
+        defer if (kid == .reference) {
+            _ = seen.remove(kid.reference.id);
+        };
+        const node = self.contextValue(kid);
+        // A kid that is not a page or page tree node is left out, as
+        // pdf-lib's page tree walk skips what it cannot read.
+        if (node != .dictionary) return;
+        const kind = self.contextValue(node.get("Type") orelse return);
+        if (kind != .name) return;
+        const keys = [_][]const u8{ "MediaBox", "Resources", "Rotate", "CropBox" };
+        var attributes = inherited;
+        for (keys, 0..) |key, index| if (node.get(key)) |attribute| {
+            attributes[index] = attribute;
+        };
+        if (std.mem.eql(u8, kind.name, "Pages")) {
+            const children = self.contextValue(node.get("Kids") orelse return);
+            if (children != .array) return;
+            for (children.array) |child| try self.collectTreeKid(child, attributes, order, seen, depth + 1);
+            return;
+        }
+        if (!std.mem.eql(u8, kind.name, "Page")) return;
+        try order.ensureUnusedCapacity(self.allocator, 1);
+        order.appendAssumeCapacity(try self.adoptPage(kid, node, attributes));
+    }
+
+    /// A page dictionary from the document's objects as a page of the
+    /// document (its inherited attributes written into it, as loading does).
+    fn adoptPage(self: *Document, raw: parser.Object, dictionary: parser.Object, attributes: [4]?parser.Object) !*Page {
+        const batch = try self.newImportBatch();
+        self.imports.append(self.allocator, batch) catch |failure| {
+            batch.arena.deinit();
+            self.allocator.destroy(batch);
+            return failure;
+        };
+        const owned = batch.arena.allocator();
+        const keys = [_][]const u8{ "MediaBox", "Resources", "Rotate", "CropBox" };
+        var node = dictionary;
+        for (keys, attributes) |key, attribute| if (attribute) |value| {
+            node = try parser.put(owned, node, key, value);
+        };
+        const media = boxFromObject(try self.numbersOf(owned, node.get("MediaBox") orelse .null)) catch Box{ .x = 0, .y = 0, .width = 612, .height = 792 };
+        if (self.next_id == std.math.maxInt(u32)) return error.TooManyPages;
+        try validSize(media.width, media.height);
+        const page = try createPage(self.allocator);
+        errdefer destroyPage(self.allocator, page);
+        try self.registry.ensureUnusedCapacity(self.allocator, 1);
+        page.* = .{ .id = self.next_id, .size = .{ .width = media.width, .height = media.height }, .origin = .{ media.x, media.y }, .original = node, .reference = if (raw == .reference) raw.reference else null, .prefixes_pending = true };
+        for (box_keys, 0..) |key, index| if (node.get(key)) |value| {
+            page.boxes[index] = boxFromObject(try self.numbersOf(owned, value)) catch null;
+        };
+        if (node.get("Rotate")) |value| switch (self.contextValue(value)) {
+            .integer => |number| if (@mod(number, 90) == 0) {
+                page.rotation = std.math.cast(i32, number) orelse 0;
+            },
+            else => {},
+        };
+        self.registry.appendAssumeCapacity(page);
+        self.next_id += 1;
+        return page;
+    }
+
+    /// The page tree's reference in the graph view, as JS reads it.
+    pub fn pageTreeReference(self: *Document) !parser.Ref {
+        return (try self.graphView()).tree;
+    }
+
+    fn reservedTreeReference(self: *Document) !parser.Ref {
+        if (self.tree_reference) |reference| return reference;
+        const reference = try self.reserveReference();
+        self.tree_reference = reference;
+        return reference;
+    }
+
+    /// What an object JS writes or deletes is to the engine:
+    /// 0 none, 1 a stored object, 2 a stored object of another generation,
+    /// 3 a page, 4 the catalog, 5 the page tree, 6 a managed font, image or
+    /// embedded page, 7 an object the engine generates for the graph view.
+    pub fn contextObjectRole(self: *Document, reference: parser.Ref) !u32 {
+        for (self.registry.items) |page| if (page.reference) |current| if (std.meta.eql(current, reference)) return 3;
+        if (self.tree_reference) |tree| if (std.meta.eql(tree, reference)) return 5;
+        if (reference.id >= graph_synthetic_base) {
+            const view = try self.graphView();
+            if (std.meta.eql(view.tree, reference)) return 5;
+            if (view.graph.trailer.get("Root")) |root| if (root == .reference and std.meta.eql(root.reference, reference)) return 4;
+            const entry = (try view.graph.get(reference.id)) orelse return 0;
+            return if (entry.generation == reference.generation) 7 else 0;
+        }
+        if (self.managedReference(reference)) return 6;
+        const entry = self.contextEntry(reference.id) orelse return 0;
+        if (entry.generation != reference.generation) return 2;
+        if (self.rootReference()) |root| if (std.meta.eql(root, reference)) return 4;
+        return 1;
+    }
+
+    fn rootReference(self: *const Document) ?parser.Ref {
+        var index = self.imports.items.len;
+        while (index > 0) {
+            index -= 1;
+            if (self.imports.items[index].graph.trailer.get("Root")) |root| if (root == .reference) return root.reference;
+        }
+        if (self.source) |source| if (source.trailer.get("Root")) |root| if (root == .reference) return root.reference;
+        return null;
+    }
+
+    fn frozenObject(self: *const Document, reference: parser.Ref) bool {
+        const value = self.frozen.get(reference) orelse return false;
+        if (value == 0) return true;
+        for (self.custom.items) |font| if (font.reference) |current| if (std.meta.eql(current, reference)) return font.revision +% 1 == value;
+        return false;
+    }
+
+    /// A managed font, image or embedded page edited from JS: its object as
+    /// generated now is stored (with what it references), and written
+    /// from then on instead of being generated.
+    pub fn freezeManaged(self: *Document, reference: parser.Ref) !void {
+        if (!self.managedReference(reference)) return;
+        for (self.registry.items) |page| if (page.reference) |current| if (std.meta.eql(current, reference)) return error.InvalidObjectNumber;
+        var materializer = try self.startMaterializer();
+        errdefer materializer.abort();
+        try materializer.freeze(reference);
+        try materializer.finish();
+    }
+
+    /// An object the engine generates (numbered from graph_synthetic_base
+    /// in the graph view) edited or deleted from JS: what generates it
+    /// (a page's content and resources, a managed font or image) becomes
+    /// stored objects, and the stored copy of the object is returned.
+    pub fn materializeSynthetic(self: *Document, reference: parser.Ref) !parser.Ref {
+        if (reference.id < graph_synthetic_base) return reference;
+        try self.commitAnnotationTransforms();
+        var materializer = try self.startMaterializer();
+        errdefer materializer.abort();
+        const view = materializer.view;
+        if (std.meta.eql(view.tree, reference)) return error.InvalidObjectNumber;
+        var owner: ?u32 = null;
+        for (self.pages.items) |page| {
+            const emitted = view.pages.get(page.id) orelse continue;
+            if (try self.reachesSynthetic(view, emitted, reference)) {
+                owner = page.id;
+                break;
+            }
+        }
+        if (owner) |id| try materializer.takePage(id) else {
+            var managed: ?parser.Ref = null;
+            for (self.standard_references) |optional| if (optional) |current| if (managed == null and try self.reachesSynthetic(view, .{ .reference = current }, reference)) {
+                managed = current;
+            };
+            for (self.custom.items) |font| if (font.reference) |current| if (managed == null and try self.reachesSynthetic(view, .{ .reference = current }, reference)) {
+                managed = current;
+            };
+            for (self.images.items) |image| if (image.reference) |current| if (managed == null and try self.reachesSynthetic(view, .{ .reference = current }, reference)) {
+                managed = current;
+            };
+            for (self.embedded.items) |definition| if (managed == null and try self.reachesSynthetic(view, .{ .reference = definition.reference }, reference)) {
+                managed = definition.reference;
+            };
+            if (managed) |current| if (self.managedReference(current)) try materializer.freeze(current);
+        }
+        const mapped = try materializer.reference(reference, 0);
+        try materializer.finish();
+        return mapped;
+    }
+
+    /// Whether `start` reaches `target` through objects the graph view
+    /// generated (references below graph_synthetic_base end the walk).
+    fn reachesSynthetic(self: *Document, view: *GraphView, start: parser.Object, target: parser.Ref) !bool {
+        var visited: parser.IdMap(void) = .empty;
+        defer visited.deinit(self.allocator);
+        return reachesFrom(self.allocator, view, start, target, &visited, 0, true);
+    }
+
+    fn reachesFrom(allocator: Allocator, view: *GraphView, value: parser.Object, target: parser.Ref, visited: *parser.IdMap(void), depth: usize, first: bool) !bool {
+        if (depth >= 256) return false;
+        switch (value) {
+            .reference => |reference| {
+                if (std.meta.eql(reference, target)) return true;
+                if (!first and reference.id < graph_synthetic_base) return false;
+                if (visited.contains(reference.id)) return false;
+                try visited.put(allocator, reference.id, {});
+                const entry = (try view.graph.get(reference.id)) orelse return false;
+                return reachesFrom(allocator, view, entry.value, target, visited, depth + 1, false);
+            },
+            .array => |items| for (items) |item| if (try reachesFrom(allocator, view, item, target, visited, depth + 1, false)) return true,
+            .dictionary => |entries| for (entries) |entry| {
+                // A page's /Parent leads to every page.
+                if (std.mem.eql(u8, entry.key, "Parent")) continue;
+                if (try reachesFrom(allocator, view, entry.value, target, visited, depth + 1, false)) return true;
+            },
+            .stream => |stream| for (stream.dictionary) |entry| if (try reachesFrom(allocator, view, entry.value, target, visited, depth + 1, false)) return true,
+            else => {},
+        }
+        return false;
+    }
+
+    /// `value` with every reference to an object the graph view generated
+    /// replaced by a stored copy of it (pages and the page tree by their
+    /// own numbers), for values JS writes.
+    fn materializeValue(self: *Document, value: parser.Object) !parser.Object {
+        if (!hasSyntheticReference(value, 0)) return value;
+        try self.commitAnnotationTransforms();
+        var materializer = try self.startMaterializer();
+        errdefer materializer.abort();
+        const result = try materializer.value(value, 0);
+        try materializer.finish();
+        return result;
+    }
+
+    fn hasSyntheticReference(value: parser.Object, depth: usize) bool {
+        if (depth >= 128) return false;
+        return switch (value) {
+            .reference => |reference| reference.id >= graph_synthetic_base,
+            .array => |items| for (items) |item| {
+                if (hasSyntheticReference(item, depth + 1)) break true;
+            } else false,
+            .dictionary => |entries| for (entries) |entry| {
+                if (hasSyntheticReference(entry.value, depth + 1)) break true;
+            } else false,
+            .stream => |stream| for (stream.dictionary) |entry| {
+                if (hasSyntheticReference(entry.value, depth + 1)) break true;
+            } else false,
+            else => false,
+        };
+    }
+
+    /// Scaled annotations (scalePage, scaleAnnotations) written as objects,
+    /// so a page's annotations can be read and kept as they are now.
+    fn commitAnnotationTransforms(self: *Document) !void {
+        if (self.annotation_transforms.items.len == 0) return;
+        const batch = try self.newFormBatch();
+        errdefer {
+            batch.arena.deinit();
+            self.allocator.destroy(batch);
+        }
+        var overrides = try self.stageWidgetAnnotations(&batch.graph);
+        _ = &overrides;
+        try self.commitWidgetBatch(batch, &overrides);
+        self.dropGraphView();
+    }
+
+    fn startMaterializer(self: *Document) !Materializer {
+        const view = try self.graphView();
+        const batch = try self.newImportBatch();
+        return .{ .document = self, .view = view, .batch = batch };
+    }
+
+    /// Copies objects the graph view generated into stored objects.
+    const Materializer = struct {
+        document: *Document,
+        view: *GraphView,
+        batch: *ImportBatch,
+        map: parser.IdMap(parser.Ref) = .empty,
+        page_updates: std.ArrayList(PageUpdate) = .empty,
+        frozen: std.ArrayList(Frozen) = .empty,
+
+        const PageUpdate = struct { page: *Page, original: parser.Object };
+        const Frozen = struct { reference: parser.Ref, revision: u32 };
+
+        fn allocator(self: *Materializer) Allocator {
+            return self.batch.arena.allocator();
+        }
+
+        fn abort(self: *Materializer) void {
+            self.batch.arena.deinit();
+            self.document.allocator.destroy(self.batch);
+        }
+
+        fn finish(self: *Materializer) !void {
+            const document = self.document;
+            try document.imports.ensureUnusedCapacity(document.allocator, 1);
+            try document.frozen.ensureUnusedCapacity(document.allocator, @intCast(self.frozen.items.len));
+            document.imports.appendAssumeCapacity(self.batch);
+            for (self.frozen.items) |item| document.frozen.putAssumeCapacity(item.reference, item.revision);
+            for (self.page_updates.items) |update| {
+                const page = update.page;
+                page.original = update.original;
+                page.contents.clearRetainingCapacity();
+                page.boundaries.clearRetainingCapacity();
+                page.transforms.clearRetainingCapacity();
+                page.states.clearRetainingCapacity();
+                page.image_ids.clearRetainingCapacity();
+                page.embedded_ids.clearRetainingCapacity();
+                page.selected_fonts.clearRetainingCapacity();
+                page.form_annots = null;
+                page.form_xobjects = null;
+                page.copied_text = null;
+                page.prefixes_pending = true;
+            }
+            document.dropGraphView();
+        }
+
+        /// The stored reference for `source`: itself unless the graph view
+        /// generated it.
+        fn reference(self: *Materializer, source: parser.Ref, depth: usize) anyerror!parser.Ref {
+            if (source.id < graph_synthetic_base) return source;
+            if (self.map.get(source.id)) |mapped| return mapped;
+            const document = self.document;
+            const mapped: parser.Ref = blk: {
+                if (std.meta.eql(source, self.view.tree)) break :blk try document.reservedTreeReference();
+                var pages = self.view.pages.iterator();
+                while (pages.next()) |entry| if (entry.value_ptr.* == .reference and std.meta.eql(entry.value_ptr.reference, source)) {
+                    break :blk try document.pageReference(entry.key_ptr.*);
+                };
+                const entry = (try self.view.graph.get(source.id)) orelse return error.MissingPdfObject;
+                if (entry.generation != source.generation) return error.MissingPdfObject;
+                const target = try document.nextContextReference();
+                try self.map.put(self.allocator(), source.id, target);
+                const copied = try self.value(entry.value, depth + 1);
+                try self.batch.graph.entries.put(self.allocator(), target.id, .{ .generation = 0, .value = copied });
+                self.batch.graph.max_id = @max(self.batch.graph.max_id, target.id);
+                return target;
+            };
+            try self.map.put(self.allocator(), source.id, mapped);
+            return mapped;
+        }
+
+        /// `source` copied, its references to generated objects stored.
+        fn value(self: *Materializer, source: parser.Object, depth: usize) anyerror!parser.Object {
+            if (depth >= 256) return error.ObjectNestingTooDeep;
+            const owned = self.allocator();
+            return switch (source) {
+                .null, .boolean, .integer, .real => source,
+                .reference => |target| .{ .reference = try self.reference(target, depth) },
+                .name => |name| .{ .name = try owned.dupe(u8, name) },
+                .string => |data| .{ .string = try self.string(data) },
+                .array => |items| blk: {
+                    const output = try owned.alloc(parser.Object, items.len);
+                    for (items, output) |item, *target| target.* = try self.value(item, depth + 1);
+                    break :blk .{ .array = output };
+                },
+                .dictionary => |items| .{ .dictionary = try self.entries(items, depth) },
+                .stream => |stream| .{ .stream = .{ .dictionary = try self.entries(stream.dictionary, depth), .data = try owned.dupe(u8, stream.data) } },
+            };
+        }
+
+        fn entries(self: *Materializer, source: []const parser.objects.Entry, depth: usize) ![]parser.objects.Entry {
+            const owned = self.allocator();
+            const output = try owned.alloc(parser.objects.Entry, source.len);
+            for (source, output) |entry, *target| target.* = .{ .key = try owned.dupe(u8, entry.key), .value = try self.value(entry.value, depth + 1) };
+            return output;
+        }
+
+        /// Strings keep the form they are written in (a per-document table
+        /// keyed by address).
+        fn string(self: *Materializer, data: []const u8) ![]const u8 {
+            const owned = self.allocator();
+            const copy = if (data.len == 0) (try owned.alloc(u8, 1))[0..0] else try owned.dupe(u8, data);
+            if (self.view.graph.string_formats.get(@intFromPtr(data.ptr))) |format| {
+                try self.batch.graph.string_formats.own.put(owned, @intFromPtr(copy.ptr), .{ .literal = format.literal, .raw = try owned.dupe(u8, format.raw) });
+            }
+            return copy;
+        }
+
+        /// The page's dictionary as the graph view has it becomes the page's
+        /// own (content and resources included), the generated parts of the
+        /// page model cleared: the page is then edited like a loaded page.
+        fn takePage(self: *Materializer, id: u32) !void {
+            const document = self.document;
+            const page = try document.findPage(id);
+            for (self.page_updates.items) |update| if (update.page == page) return;
+            const emitted = self.view.pages.get(id) orelse return error.InvalidPageHandle;
+            const dictionary = switch (emitted) {
+                .reference => |target| ((try self.view.graph.get(target.id)) orelse return error.MissingPdfObject).value,
+                else => emitted,
+            };
+            if (dictionary != .dictionary) return error.InvalidPageTree;
+            const owned = self.allocator();
+            var kept: std.ArrayList(parser.objects.Entry) = .empty;
+            for (dictionary.dictionary) |entry| {
+                if (std.mem.eql(u8, entry.key, "Parent")) continue;
+                try kept.append(owned, .{ .key = try owned.dupe(u8, entry.key), .value = try self.value(entry.value, 1) });
+            }
+            // The page's own number, so its annotations' /P stays its own.
+            if (emitted == .reference) try self.map.put(owned, emitted.reference.id, try document.pageReference(id));
+            try self.page_updates.append(owned, .{ .page = page, .original = .{ .dictionary = try kept.toOwnedSlice(owned) } });
+        }
+
+        /// A managed object as generated now, stored at its own number.
+        fn freeze(self: *Materializer, target: parser.Ref) !void {
+            const document = self.document;
+            const entry = (try self.view.graph.get(target.id)) orelse return error.MissingPdfObject;
+            const copied = try self.value(entry.value, 0);
+            try self.batch.graph.entries.put(self.allocator(), target.id, .{ .generation = target.generation, .value = copied });
+            self.batch.graph.max_id = @max(self.batch.graph.max_id, target.id);
+            var revision: u32 = 0;
+            for (document.custom.items) |font| if (font.reference) |current| if (std.meta.eql(current, target)) {
+                revision = font.revision +% 1;
+            };
+            try self.frozen.append(self.allocator(), .{ .reference = target, .revision = revision });
+        }
+    };
 
     fn graphNodes(self: *const Document, allocator: Allocator, nodes: *std.ArrayList(ContextNode), value: parser.Object, depth: usize) anyerror!void {
         if (depth >= 128) return error.ObjectNestingTooDeep;
@@ -1803,10 +2301,6 @@ pub const Document = struct {
                 for (values) |child| try self.contextNodes(allocator, nodes, child, depth + 1);
             },
             .dictionary => |entries| {
-                if (structureDictionary(value)) {
-                    try nodes.append(allocator, .{ .value = .{ .kind = .Unsupported } });
-                    return;
-                }
                 try nodes.append(allocator, .{ .value = .{ .kind = .Dictionary }, .count = entries.len });
                 for (entries) |child| {
                     try self.appendContextScalar(allocator, nodes, .{ .name = child.key });
@@ -2130,6 +2624,17 @@ pub const Document = struct {
             self.allocator.destroy(batch);
         }
         try object_bridge.apply(&batch.graph, &batch.removed, edits);
+        for (edits) |edit| {
+            if (edit.reference.id >= graph_synthetic_base) return error.InvalidObjectNumber;
+            if (edit.data == null) continue;
+            const entry = batch.graph.entries.getPtr(edit.reference.id) orelse continue;
+            if (!hasSyntheticReference(entry.value, 0)) continue;
+            try self.commitAnnotationTransforms();
+            var materializer = try self.startMaterializer();
+            errdefer materializer.abort();
+            entry.value = try materializer.value(entry.value, 0);
+            try materializer.finish();
+        }
         try self.imports.append(self.allocator, batch);
     }
 
@@ -2977,6 +3482,7 @@ pub const Document = struct {
         const previous = try self.customFont(id);
         const replacement = try custom_fonts.Font.create(self.allocator, data, previous.info, glyphs);
         replacement.reference = previous.reference;
+        replacement.revision = previous.revision +% 1;
         self.custom.items[id - fonts.len] = replacement;
         previous.deinit(self.allocator);
     }
@@ -3281,7 +3787,7 @@ pub const Document = struct {
         return resolved != .null;
     }
 
-    const BuiltSnapshot = struct { graph: parser.Snapshot, pages: std.AutoHashMapUnmanaged(u32, parser.Object), forms: []parser.Object };
+    const BuiltSnapshot = struct { graph: parser.Snapshot, pages: std.AutoHashMapUnmanaged(u32, parser.Object), forms: []parser.Object, tree: parser.Ref };
 
     fn buildSnapshot(self: *const Document, temporary: Allocator) !BuiltSnapshot {
         return self.buildSnapshotSelected(temporary, null);
@@ -3298,7 +3804,7 @@ pub const Document = struct {
         for (self.embedded.items, form_references) |definition, *reference| reference.* = .{ .reference = definition.reference };
         var annotation_overrides: std.AutoHashMapUnmanaged(u32, parser.Object) = .empty;
         for (self.annotation_transforms.items) |event| try self.applyAnnotationTransform(&snapshot, &annotation_overrides, event);
-        const page_tree = try snapshot.add(empty);
+        const page_tree: parser.Object = if (self.tree_reference) |reference| .{ .reference = reference } else try snapshot.add(empty);
         const font_references = try temporary.alloc(parser.Object, fonts.len + self.custom.items.len);
         const page_fonts = try temporary.alloc(FontNames, self.registry.items.len);
         for (self.registry.items, page_fonts) |page, *names| {
@@ -3319,18 +3825,22 @@ pub const Document = struct {
             }
             const object = try standardFontObject(temporary, @intCast(index), font);
             if (self.standard_references[index]) |reserved| {
-                try snapshot.replace(reserved, object);
+                if (!self.frozenObject(reserved)) try snapshot.replace(reserved, object);
                 reference.* = .{ .reference = reserved };
             } else reference.* = try snapshot.add(object);
         }
-        for (self.custom.items, font_references[fonts.len..]) |font, *reference| reference.* = try font.embed(&snapshot, self.allocator);
+        for (self.custom.items, font_references[fonts.len..]) |font, *reference| reference.* = if (font.reference != null and self.frozenObject(font.reference.?)) .{ .reference = font.reference.? } else try font.embed(&snapshot, self.allocator);
         const alias_references = try temporary.alloc(parser.Object, self.aliases.items.len);
         for (self.aliases.items, alias_references) |alias, *reference| {
-            try snapshot.replace(alias.reference, try standardFontObject(temporary, alias.standard, alias.name));
+            if (!self.frozenObject(alias.reference)) try snapshot.replace(alias.reference, try standardFontObject(temporary, alias.standard, alias.name));
             reference.* = .{ .reference = alias.reference };
         }
         const image_references = try temporary.alloc(parser.Object, self.images.items.len);
         for (self.images.items, image_references) |image, *reference| {
+            if (image.reference) |reserved| if (self.frozenObject(reserved)) {
+                reference.* = .{ .reference = reserved };
+                continue;
+            };
             var dictionary = try imageObject(temporary, image, false);
             if (image.alpha) |alpha| {
                 var mask = try imageObject(temporary, image, true);
@@ -3474,20 +3984,20 @@ pub const Document = struct {
         for (self.pages.items) |page| try kids.append(temporary, emitted.get(page.id).?);
         for (self.embedded.items, form_references, 0..) |definition, reference, index| {
             if (definition.frozen == null and selected != null and selected.? != index) continue;
+            if (self.frozenObject(reference.reference)) continue;
             const form = definition.frozen orelse try embedded_pages.form(&snapshot, if (definition.source) |id| try snapshot.dereference(emitted.get(id).?) else definition.original.?, definition, self.allocator);
             try snapshot.replace(reference.reference, form);
         }
-        const tree = try makeDictionary(temporary, &.{
-            .{ .key = "Type", .value = .{ .name = "Pages" } },
-            .{ .key = "Count", .value = .{ .integer = @intCast(self.pages.items.len) } },
-            .{ .key = "Kids", .value = .{ .array = try kids.toOwnedSlice(temporary) } },
-        });
-        try snapshot.replace(page_tree.reference, tree);
+        var tree = try parser.DictionaryBuilder.init(temporary, .{ .dictionary = self.tree_entries }, 3);
+        try tree.set(temporary, "Type", .{ .name = "Pages" });
+        try tree.set(temporary, "Count", .{ .integer = @intCast(self.pages.items.len) });
+        try tree.set(temporary, "Kids", .{ .array = try kids.toOwnedSlice(temporary) });
+        try snapshot.replace(page_tree.reference, tree.object());
         const root = snapshot.trailer.get("Root");
         var catalog = if (root) |value| try snapshot.dereference(value) else try parser.put(temporary, empty, "Type", .{ .name = "Catalog" });
         catalog = try parser.put(temporary, catalog, "Pages", page_tree);
         if (root != null and root.? == .reference) try snapshot.replace(root.?.reference, catalog) else snapshot.trailer = try parser.put(temporary, snapshot.trailer, "Root", try snapshot.add(catalog));
-        return .{ .graph = snapshot, .pages = emitted, .forms = form_references };
+        return .{ .graph = snapshot, .pages = emitted, .forms = form_references, .tree = page_tree.reference };
     }
 };
 

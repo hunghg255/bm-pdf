@@ -865,6 +865,28 @@ pub const NativeDocument = struct {
         try self._document.setPageEntry(id, key, if (data) |value| value.data else null);
     }
 
+    pub fn setPageTreeEntry(self: *NativeDocument, key: []const u8, data: ?napi.Buffer) !void {
+        try self._document.setPageTreeEntry(key, if (data) |value| value.data else null);
+    }
+
+    /// The page tree's reference as the graph view (JS) reads it.
+    pub fn contextPageTreeReference(self: *NativeDocument) !@import("parser.zig").Ref {
+        return self._document.pageTreeReference();
+    }
+
+    /// See Document.contextObjectRole.
+    pub fn contextObjectRole(self: *NativeDocument, reference: @import("parser.zig").Ref) !u32 {
+        return self._document.contextObjectRole(reference);
+    }
+
+    pub fn freezeManagedObject(self: *NativeDocument, reference: @import("parser.zig").Ref) !void {
+        try self._document.freezeManaged(reference);
+    }
+
+    pub fn materializeSyntheticObject(self: *NativeDocument, reference: @import("parser.zig").Ref) !@import("parser.zig").Ref {
+        return self._document.materializeSynthetic(reference);
+    }
+
     pub fn syncContextObjects(self: *NativeDocument, allocator: std.mem.Allocator, edits: []const ContextEdit) !void {
         const converted = try allocator.alloc(pdf.object_bridge.Edit, edits.len);
         for (edits, converted) |edit, *value| value.* = .{ .reference = edit.reference, .data = if (edit.data) |data| data.data else null };

@@ -87,7 +87,7 @@
         <tr><td>Browsers</td><td>WebAssembly</td><td>end-to-end test in Chromium</td></tr>
       </tbody>
     </table>
-    <p>Every CI run also executes pdf-lib's own test suite (620 tests) against bm-pdf and installs the packed package on Node.js 18, 20 and 22.</p>
+    <p>Every CI run also executes pdf-lib's own test suite (620 tests) and its 18 integration scripts (<code>apps/node</code>, rendered and compared with pdf-lib's output) against bm-pdf and installs the packed package on Node.js 18, 20 and 22.</p>
 
     <h2 id="api">API reference<a class="anchor" href="#api">#</a></h2>
     <p>bm-pdf exports the same names as pdf-lib 1.17.1, so <a href="https://pdf-lib.js.org/docs/api/">pdf-lib's API documentation</a> describes it. The package includes TypeScript declarations (pdf-lib's, with bm-pdf's additions); <code>bm-pdf/browser</code> has the browser build's. What bm-pdf adds:</p>

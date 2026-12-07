@@ -38152,6 +38152,7 @@
       "test/content-streams.test.cjs",
       "test/context-cache.test.cjs",
       "test/context-collections.test.cjs",
+      "test/context-managed-edits.test.cjs",
       "test/context-scalars.test.cjs",
       "test/copy.test.cjs",
       "test/custom-fonts.test.cjs",

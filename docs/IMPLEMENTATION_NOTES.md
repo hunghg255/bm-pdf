@@ -220,15 +220,23 @@ the live document trailerInfo graph and writer classes remain pending. Over-widt
 xref fields retain source fixed-20-byte accounting quirks; this does not establish
 valid PDF output for fields outside classic xref limits.
 
-This is **not a full document graph context**: managed structure access,
-full-document enumeration/counters, live page/catalog
-dictionary handles, document trailerInfo and remaining stream/writer helpers still
-need implementation; build-only auxiliary objects are not yet materialized into
-the public context. Managed page/page-tree/catalog access throws instead of
-returning detached/fake views. Standalone `largestObjectNumber` is read-only;
-refs use the native u32 object/u16 generation range, and saving multiple active
-generations of one object number is not supported. These limits remain parity
-work, not an approved scope reduction. `UnexpectedObjectTypeError` is exported.
+Managed structures are edited through the engine. `contextObjectRole` tells JS
+what an object is (stored, page, catalog, page tree, managed font/image/embedded
+page, generated). Page entries go to the page model (`Contents` first turns what
+the engine drew into the page's own stored objects, `Resources` and boxes are
+kept); catalog entries are stored in the catalog object; page tree entries are
+written into the tree, and `Kids` sets the document's page order, adopting new
+leaf dictionaries as pages. A loaded document keeps its page tree's number.
+Assigning a dictionary over a page, the catalog or the tree replaces its entries;
+deleting a page removes it; the catalog and the tree cannot be deleted. Editing a
+managed font, image or embedded page freezes it: the object as generated is
+stored and written from then on (a custom font is frozen per revision, so a later
+subset update regenerates it). Generated objects (numbers from 2^30 on) are
+materialized to stored numbers when edited or referenced from a new object; such
+numbers are never written. One generation of an object number is live at a time.
+Inheritable entries set on the page tree root are kept but not applied to pages.
+Standalone `largestObjectNumber` is read-only; refs use the native u32 object/u16
+generation range. `UnexpectedObjectTypeError` is exported.
 `MethodNotImplementedError` and `PDFArrayIsNotRectangleError` are exported. Native
 errors retain proper subclass prototypes; the npm oracle's ES5 error constructors
 return ordinary Error objects, so exact error-prototype parity remains unresolved.

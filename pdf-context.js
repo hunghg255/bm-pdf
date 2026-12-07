@@ -42,12 +42,18 @@ function readLent(native, encoded, stale, version) {
 const reportedCopies = new WeakMap();
 
 // Native calls the context itself makes to read and write the graph.
-const bridgeMethod = /^(graph|readContext|contextObject|contextStream|claimContext|nextContext|registerContext|contextHeader)/;
+const bridgeMethod = /^(graph|readContext|contextObject|contextPageTree|contextStream|claimContext|nextContext|registerContext|contextHeader)/;
 // Native calls that only add page content; borrowed objects need no refresh.
 // The page list (getPageIds, getPageCount) cannot change through edits to
 // lent objects (the page tree nodes are managed), so reading it skips the
 // sync too: getPage(i) in a loop stays linear.
-const contentOnly = /^(copyContext|contextCopy|setContextCopy|readLent|draw|push|validate|customFont|embedCustomFont|updateCustomFont|embedStandardFont|embedImage|resetPosition|graph|readContext|contextObject|claimContext|nextContext|registerContext|contextHeader|getPageIds$|getPageCount$)/;
+const contentOnly = /^(copyContext|contextCopy|setContextCopy|readLent|draw|push|validate|customFont|embedCustomFont|updateCustomFont|embedStandardFont|embedImage|resetPosition|graph|readContext|contextObject|contextPageTree|claimContext|nextContext|registerContext|contextHeader|getPageIds$|getPageCount$)/;
+
+// What an object is to the engine (contextObjectRole in src/pdf.zig).
+const Role = Object.freeze({ None: 0, Stored: 1, OtherGeneration: 2, Page: 3, Catalog: 4, PageTree: 5, Managed: 6, Generated: 7 });
+// Objects the engine generates for the graph view are numbered from here;
+// JS cannot give its own objects these numbers.
+const generatedBase = 2 ** 30;
 
 class UnexpectedObjectTypeError extends Error {
   constructor(expected, actual) {
@@ -229,6 +235,9 @@ class PDFContext {
   #borrowed = new Map();
   // Lent objects to the references they were read from.
   #lentReferences = new WeakMap();
+  // Pages whose object was deleted: removed from the document at the next
+  // write unless an object is assigned to the reference again first.
+  #deletedPages = new Set();
   #graphStale = true;
   #hooked = false;
   #syncing = false;
@@ -267,9 +276,27 @@ class PDFContext {
   assign(reference, object) {
     const encoded = nativeRef(reference);
     if (!this.#ownedNumbers.has(encoded.id)) {
-      const state = this._native.contextObjectState(encoded);
-      if (state === 1 || state === 2 && this._native.readContextObject(encoded)[0].value.kind === 'Unsupported') throw new Error('Editing existing native graph managed structures or conflicting generations is not implemented yet');
-      if (state === 2) this.#persisted.add(reference);
+      if (this.#document) {
+        let role = this._native.contextObjectRole(encoded);
+        if (role === Role.Page || role === Role.Catalog || role === Role.PageTree) return this.#replaceManaged(reference, object, role);
+        // A generated object: what generates it becomes stored objects;
+        // the object goes to the stored copy's number.
+        if (role === Role.Generated) return this.assign(this.#materialized(reference), object);
+        if (encoded.id >= generatedBase) throw new RangeError(`Object numbers from ${generatedBase} on are reserved for objects the engine generates`);
+        // A managed font, image or embedded page: stored as generated now,
+        // then replaced like any stored object.
+        if (role === Role.Managed) { this._native.freezeManagedObject(encoded); role = Role.Stored; }
+        if (role === Role.Stored) this.#persisted.add(reference);
+        // Another generation of a stored object: the new one replaces it.
+      } else if (this._native.contextObjectState(encoded) === 2) this.#persisted.add(reference);
+    } else {
+      // One generation of a number at a time: the new one replaces the rest.
+      for (const other of [...this.#objects.keys()]) {
+        if (other.objectNumber === reference.objectNumber && other !== reference) {
+          this.#objects.delete(other);
+          this.#flushed.delete(other);
+        }
+      }
     }
     this._native.claimContextReference(encoded.id);
     this.#ownedNumbers.add(encoded.id);
@@ -404,8 +431,22 @@ class PDFContext {
   }
   delete(reference) {
     const encoded = nativeRef(reference);
+    if (!this.#ownedNumbers.has(encoded.id) && this.#document) {
+      const role = this._native.contextObjectRole(encoded);
+      if (role === Role.Page) {
+        // As pdf-lib: the page is gone once the document is written (or
+        // read through the engine) again, unless an object is assigned to
+        // its reference before then.
+        this.#deletedPages.add(reference);
+        this.#borrowed.delete(reference);
+        return true;
+      }
+      if (role === Role.Catalog) throw new Error('The catalog cannot be deleted: a document needs one. Edit or replace its entries instead');
+      if (role === Role.PageTree) throw new Error('The page tree cannot be deleted: a document needs one. Edit its Kids instead');
+      if (role === Role.Generated) return this.delete(this.#materialized(reference));
+      if (role === Role.Managed) this._native.freezeManagedObject(encoded);
+    }
     if (!this.#ownedNumbers.has(encoded.id) && this._native.contextObjectState(encoded) === 2) {
-      if (this._native.readContextObject(encoded)[0].value.kind === 'Unsupported') throw new Error('Deleting existing native graph managed structures is not implemented yet');
       this.#ownedNumbers.add(encoded.id);
       this.#persisted.add(reference);
       this.#deleted.add(reference);
@@ -421,6 +462,7 @@ class PDFContext {
     if (!(value instanceof PDFRef)) return value;
     const encoded = nativeRef(value);
     if (this.#objects.has(value)) return this.#objects.get(value);
+    if (this.#deletedPages.size && this.#deletedPages.has(value)) return undefined;
     if (this.#ownedNumbers.has(encoded.id)) return undefined;
     const cached = this.#borrowed.get(value);
     // JS edits reach the graph before it is read again.
@@ -456,7 +498,9 @@ class PDFContext {
     } else nodes = this._native.readContextObjectPacked(encoded);
     const managed = nodes[0] === 3;
     if (nodes[0] === 1) return undefined;
-    if (nodes[0] === 2) throw new Error('Reading existing native graph compound objects with managed structure semantics is not implemented yet');
+    // (Status 2, an object read without its managed structure, is never
+    // produced for objects lent from a document.)
+    if (nodes[0] === 2) throw new Error('Unexpected native object state');
     return { nodes, managed };
   }
   // Builds an object from a packed buffer.
@@ -611,25 +655,106 @@ class PDFContext {
       }
     } finally { this.#syncing = false; }
   }
+  // A lent object the engine manages, edited in JS: pages, the catalog and
+  // the page tree by their entries; managed fonts, images and embedded pages
+  // become stored objects, and generated objects stored copies (written as
+  // plain objects from then on).
   #writeManaged(reference, entry) {
     const object = entry.object;
-    const pageId = this.#document._pageIdForRef?.(reference);
-    const isRoot = pageId === undefined && this.#document._rootRef?.() === reference;
-    if (!(object instanceof PDFDict) || (pageId === undefined && !isRoot)) throw new Error('Editing existing native graph managed structures or conflicting generations is not implemented yet');
-    this.#original(entry);
-    const current = entryBytes(object);
-    const keys = new Set([...current.keys(), ...entry.entries.keys()]);
-    for (const key of keys) {
-      const now = current.get(key);
-      const before = entry.entries.get(key);
-      if (now && before && now.equals(before)) continue;
-      const name = key.decodeText();
-      if (pageId !== undefined) this._native.setPageEntry(pageId, name, now ?? null);
-      else this._native.setCatalogEntry(name, now ?? null);
+    // The role is taken first: flushing new objects that refer to a
+    // generated page tree or catalog gives it a stored number.
+    const encoded = nativeRef(reference);
+    let role = this._native.contextObjectRole(encoded);
+    // New objects the edit refers to (a page added to Kids, new contents)
+    // reach the engine first.
+    if (this.#objects.size) {
+      this.#flushOwned();
+      if (role === Role.Generated) role = this._native.contextObjectRole(encoded);
     }
-    entry.entries = current;
-    entry.baseline = serializeBorrowed(object);
-    entry.snapshot = snapshotOf(object);
+    if (role === Role.Page || role === Role.Catalog || role === Role.PageTree) {
+      if (!(object instanceof PDFDict)) throw new TypeError('Pages, the catalog and the page tree must be dictionaries');
+      this.#original(entry);
+      this.#writeEntries(reference, role, entry.entries, entryBytes(object));
+      this.#reread(reference, object);
+      return;
+    }
+    let target = reference;
+    if (role === Role.Generated) target = this.#materializedRaw(reference);
+    else if (role === Role.Managed) this._native.freezeManagedObject(encoded);
+    this._native.syncContextObjects([{ reference: nativeRef(target), data: serializeBorrowed(object) }]);
+    this.#graphStale = true;
+    if (target !== reference) this.#borrowed.delete(reference);
+    this.#reread(target, object);
+  }
+  // Writes the entries of a page, the catalog or the page tree that differ.
+  #writeEntries(reference, role, before, after) {
+    const keys = new Set([...after.keys(), ...before.keys()]);
+    const pageId = role === Role.Page ? this.#document._pageIdForRef?.(reference) : undefined;
+    if (role === Role.Page && pageId === undefined) throw new Error('This page is not in the document');
+    for (const key of keys) {
+      const now = after.get(key);
+      const was = before.get(key);
+      if (now && was && now.equals(was)) continue;
+      const name = key.decodeText();
+      if (role === Role.Page) this._native.setPageEntry(pageId, name, now ?? null);
+      else if (role === Role.Catalog) this._native.setCatalogEntry(name, now ?? null);
+      else this._native.setPageTreeEntry(name, now ?? null);
+    }
+    this.#graphStale = true;
+  }
+  // `object` is what `reference` reads as from now on, updated to what the
+  // engine holds (pages gain /Parent, boxes are normalized).
+  #reread(reference, object) {
+    const read = this.#read(nativeRef(reference));
+    if (!read) { this.#borrowed.delete(reference); return; }
+    const fresh = this.#unpack(read.nodes);
+    if (!(object.constructor === fresh.constructor && mergeInto(object, fresh))) {
+      this.#remember(reference, { nodes: read.nodes, object: fresh, managed: read.managed });
+      return;
+    }
+    this.#remember(reference, { nodes: read.nodes, object, managed: read.managed });
+  }
+  // assign() of a dictionary to a page, the catalog or the page tree: its
+  // entries replace the current ones.
+  #replaceManaged(reference, object, role) {
+    if (!(object instanceof PDFDict) || object instanceof PDFRawStream) throw new TypeError('Pages, the catalog and the page tree must be assigned dictionaries');
+    this.#deletedPages.delete(reference);
+    this._flushToNative();
+    const current = this.lookup(reference);
+    const before = current instanceof PDFDict ? entryBytes(current) : new Map();
+    this.#syncing = true;
+    try {
+      if (this.#objects.size) this.#flushOwned();
+      this.#writeEntries(reference, role, before, entryBytes(object));
+      this.#reread(reference, object);
+    } finally { this.#syncing = false; }
+    this._refreshBorrowed();
+  }
+  // The stored copy of a generated object (see materializeSynthetic).
+  #materialized(reference) {
+    this._flushToNative();
+    let target;
+    this.#syncing = true;
+    try { target = this.#materializedRaw(reference); } finally { this.#syncing = false; }
+    this._refreshBorrowed();
+    return target;
+  }
+  #materializedRaw(reference) {
+    const stored = this._native.materializeSyntheticObject(nativeRef(reference));
+    this.#graphStale = true;
+    return PDFRef.of(stored.id, stored.generation);
+  }
+  // Pages deleted with delete(): removed from the document.
+  #removeDeletedPages() {
+    if (!this.#deletedPages.size) return;
+    const deleted = this.#deletedPages;
+    this.#deletedPages = new Set();
+    for (const reference of deleted) {
+      const id = this.#document._pageIdForRef?.(reference);
+      if (id === undefined) continue;
+      const ids = this._native.getPageIds();
+      for (let index = ids.length - 1; index >= 0; index--) if (ids[index] === id) this._native.removePage(index);
+    }
     this.#graphStale = true;
   }
   _refreshBorrowed() {
@@ -727,15 +852,13 @@ class PDFContext {
     if (this.#syncing) return;
     this._pushEdits();
     this.#syncing = true;
-    try { this.#flushOwned(); } finally { this.#syncing = false; }
+    try {
+      this.#flushOwned();
+      if (this.#document) this.#removeDeletedPages();
+    } finally { this.#syncing = false; }
   }
   #flushOwned() {
     const entries = [...this.#objects].sort(([first], [second]) => first.objectNumber - second.objectNumber);
-    const generations = new Set();
-    for (const [reference] of entries) {
-      if (generations.has(reference.objectNumber)) throw new Error('Multiple active generations of one native object are not implemented yet');
-      generations.add(reference.objectNumber);
-    }
     const deleted = [...this.#deleted];
     const edits = deleted.map(reference => ({ reference: nativeRef(reference), data: null }));
     const serialized = [];

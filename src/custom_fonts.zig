@@ -19,6 +19,8 @@ pub const Info = struct {
 pub const Glyph = struct { id: u32, width: f64, code_points: []const u32 };
 pub const Font = struct {
     reference: ?parser.Ref = null,
+    /// Advances with each update (more glyphs used): see Document.frozen.
+    revision: u32 = 0,
     arena: @import("arena.zig").Arena,
     info: Info,
     data: []const u8,

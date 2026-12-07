@@ -50,6 +50,8 @@ jobs:
           npm run test:wasm
       - name: pdf-lib's own test suite
         run: npm run test:upstream
+      - name: pdf-lib's integration scripts (apps/node), output rendered against pdf-lib's
+        run: npm run test:apps
       - name: API inventory is current
         run: npm run api:check
       - name: TypeScript declarations compile for consumers

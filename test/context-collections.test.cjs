@@ -183,17 +183,25 @@ test('copying and embedding consume pending source collection edits without requ
   assert.deepEqual(reports[1], reports[0]);
 });
 
-test('managed structures read as pdf-lib typed dictionaries and stay blocked for whole-object edits', async () => {
+test('managed structures read as pdf-lib typed dictionaries and accept whole-object edits', async () => {
   const input = await fixture(false);
   const source = await upstream.PDFDocument.load(input.bytes, { updateMetadata: false });
   const nested = source.context.register(source.context.obj({ Child: { Type: 'Page' } }));
   const document = await native.PDFDocument.load(await source.save({ useObjectStreams: false }), { updateMetadata: false });
   const page = source.getPage(0);
-  for (const reference of [source.context.trailerInfo.Root, source.catalog.get(upstream.PDFName.of('Pages')), page.ref]) {
-    const selected = native.PDFRef.of(reference.objectNumber, reference.generationNumber);
-    assert.ok(document.context.lookup(selected) instanceof native.PDFDict);
-    assert.throws(() => document.context.assign(selected, native.PDFNull), /Editing existing native graph/);
-    assert.throws(() => document.context.delete(selected), /Deleting existing native graph/);
-  }
+  const root = document.context.trailerInfo.Root;
+  const tree = source.catalog.get(upstream.PDFName.of('Pages'));
+  const treeRef = native.PDFRef.of(tree.objectNumber, tree.generationNumber);
+  const pageRef = native.PDFRef.of(page.ref.objectNumber, page.ref.generationNumber);
+  for (const selected of [root, treeRef, pageRef]) assert.ok(document.context.lookup(selected) instanceof native.PDFDict);
+  assert.throws(() => document.context.assign(pageRef, native.PDFNull), /must be assigned dictionaries/);
+  assert.throws(() => document.context.delete(root), /catalog cannot be deleted/);
+  assert.throws(() => document.context.delete(treeRef), /page tree cannot be deleted/);
+  const catalog = document.context.lookup(root, native.PDFDict).clone(document.context);
+  catalog.set(native.PDFName.of('Lang'), native.PDFString.of('vi'));
+  document.context.assign(root, catalog);
+  const parsed = await upstream.PDFDocument.load(await document.save(), { updateMetadata: false });
+  assert.equal(parsed.catalog.lookup(upstream.PDFName.of('Lang')).decodeText(), 'vi');
+  assert.equal(parsed.getPageCount(), source.getPageCount());
   assert.ok(document.context.lookup(native.PDFRef.of(nested.objectNumber, nested.generationNumber)).lookup(native.PDFName.of('Child')) instanceof native.PDFPageLeaf);
 });

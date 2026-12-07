@@ -93,10 +93,16 @@ once. Differences to know about:
 - **Damaged files** are repaired without `console.warn` output. bm-pdf opens
   more damaged files than pdf-lib: in a mutation test over pdf-lib's test
   files, 227 of 1,500 opened only in bm-pdf and 9 only in pdf-lib.
-- **Low-level objects.** `context.obj`, `register`, `lookup` and friends work.
-  The page tree, pages, fonts and images are managed by the engine: edit them
-  through the high-level API (`context.assign`/`delete` on them throw).
-  `context.trailerInfo` is read-only on loaded documents.
+- **Low-level objects.** `context.obj`, `register`, `lookup`, `assign` and
+  `delete` work on every object, the ones the engine manages included: edits
+  to a page, the catalog or the page tree (its `Kids`, `pushLeafNode`) reach
+  the engine's model; an edited font, image or embedded page is written as
+  edited from then on. Differences: objects the engine generates (content it
+  drew, the page tree of a new document) read with numbers from 2^30 on and are
+  renumbered when edited or saved; one generation of an object number is live
+  at a time; inheritable entries set on the page tree root do not reach pages;
+  the catalog and the page tree cannot be deleted. `context.trailerInfo` is
+  read-only on loaded documents.
 
 The [documentation](https://hunghg255.github.io/bm-pdf/docs.html#migrating) lists
 every difference, and the [status table](https://hunghg255.github.io/bm-pdf/docs.html#limits)

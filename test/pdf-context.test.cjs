@@ -258,20 +258,17 @@ test('stream length changes reparse native bodies and record the oracle indirect
   assert.deepEqual(reports[0], ['abc', 'abc', 'abc']);
 });
 
-test('partial context bridge rejects unsupported existing graph access rather than returning fake views', async () => {
+test('context bridge edits and deletes pages through the engine', async () => {
   const document = await native.PDFDocument.create({ updateMetadata: false });
   const page = document.addPage();
   const context = document.context;
   assert.ok(context.lookup(page.ref) instanceof native.PDFPageLeaf);
-  assert.throws(() => context.assign(page.ref, context.obj({ Type: 'Page' })), /Editing existing native graph/);
-  assert.throws(() => context.delete(page.ref), /Deleting existing native graph/);
   assert.ok(context.enumerateIndirectObjects().some(([reference]) => reference === page.ref));
   assert.ok(Number.isInteger(context.largestObjectNumber) && context.largestObjectNumber >= 1);
   assert.throws(() => { context.trailerInfo = {}; }, /read-only/);
   const differentGeneration = native.PDFRef.of(page.ref.objectNumber, page.ref.generationNumber + 1);
   assert.equal(context.lookup(differentGeneration), undefined);
   assert.equal(context.delete(differentGeneration), false);
-  assert.throws(() => context.assign(differentGeneration, native.PDFNull), /Editing existing native graph/);
   const originalUser = context.register(context.obj({ BeforeLoad: true }));
   const loaded = await native.PDFDocument.load(await document.save(), { updateMetadata: false });
   assert.ok(loaded.context.lookup(loaded.getPage(0).ref) instanceof native.PDFPageLeaf);
