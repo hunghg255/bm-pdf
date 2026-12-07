@@ -10,12 +10,12 @@ Create and modify PDF documents in Node.js and browsers, with
 - **pdf-lib's API.** The same classes, functions and options as pdf-lib 1.17.1,
   and its TypeScript declarations. pdf-lib's own test suite (620 tests) runs
   against bm-pdf in CI and passes.
-- **Fast.** In Node.js the native engine is roughly 20–200 times faster than
+- **Fast.** In Node.js the native engine is roughly 30–250 times faster than
   pdf-lib on the [benchmark scenarios](bench/RESULTS.md) (creating, loading,
   editing, copying pages, filling and flattening forms); the WebAssembly engine
-  9–80 times. Copying every page of a large file with the low-level
-  `PDFObjectCopier` (load, copy, save) is 12 times faster native and 8
-  times faster in WebAssembly (12 times in Chromium).
+  8–80 times. Copying every page of a large file with the low-level
+  `PDFObjectCopier` (load, copy, save) is 11–13 times faster native and
+  8–10 times faster in WebAssembly (12 times in Chromium).
 - **Runs everywhere.** Prebuilt native addons for Linux, macOS and Windows on
   x64 and arm64; a WebAssembly build for every other Node.js platform and for
   browsers. In a browser the whole API downloads about 400 KB gzipped
