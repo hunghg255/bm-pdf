@@ -950,6 +950,8 @@ pub const Document = struct {
         const cache = self.snapshot_cache.?;
         errdefer self.dropSnapshotCache();
         const pending = self.imports.items[cache.applied..];
+        // Merged: a layer no longer reads through to the graph it was made over.
+        for (pending) |batch| batch.graph.under = null;
         try applyImportBatches(&cache.graph, cache.arena.allocator(), pending);
         cache.applied += pending.len;
         if (pending.len != 0) cache.last = pending[pending.len - 1];
@@ -2646,12 +2648,15 @@ pub const Document = struct {
 
     pub fn syncContextObjects(self: *Document, edits: []const object_bridge.Edit) !void {
         if (edits.len == 0) return;
-        const batch = try self.newFormBatch();
+        // The batch holds only the edited objects: a copy of the whole graph
+        // per call would make many small edits quadratic.
+        const current = &(try self.refreshSnapshotCache()).graph;
+        const batch = try self.newImportBatch();
         errdefer {
             batch.arena.deinit();
             self.allocator.destroy(batch);
         }
-        try object_bridge.apply(&batch.graph, &batch.removed, edits);
+        try object_bridge.apply(&batch.graph, &batch.removed, current, edits);
         for (edits) |edit| {
             if (edit.reference.id >= graph_synthetic_base) return error.InvalidObjectNumber;
             if (edit.data == null) continue;
@@ -2846,9 +2851,12 @@ pub const Document = struct {
             batch.arena.deinit();
             self.allocator.destroy(batch);
         }
-        batch.graph = try self.baseSnapshot(batch.arena.allocator());
-        batch.graph.string_formats.context = null;
-        batch.graph.string_formats.lookup = null;
+        // A layer over the merged graph: the batch keeps only what the
+        // change writes (a copy of the graph per change made bulk form and
+        // metadata edits quadratic).
+        const current = &(try self.refreshSnapshotCache()).graph;
+        batch.graph = parser.Snapshot.layer(current, batch.arena.allocator());
+        batch.graph.max_id = @max(current.max_id, self.context_max_id, self.synthetic_base, batch.graph.max_id);
         return batch;
     }
 

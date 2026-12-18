@@ -1730,6 +1730,10 @@ pub const Snapshot = struct {
     entries: IdMap(Entry) = .empty,
     removed: IdMap(void) = .empty,
     base: ?*Source = null,
+    /// For a layer of changes (see `layer`): the graph read for objects not
+    /// in `entries` or `removed`. It must not change while the layer is
+    /// read through.
+    under: ?*const Snapshot = null,
     max_id: u32 = 0,
     trailer: Object,
     string_formats: objects.StringFormats = .{},
@@ -1784,17 +1788,38 @@ pub const Snapshot = struct {
         return entry;
     }
 
+    /// An empty layer over `under`: changes made to it are its own entries,
+    /// and reads fall through to `under`, so a few changes to a large graph
+    /// do not copy it.
+    pub fn layer(under: *const Snapshot, allocator: Allocator) Snapshot {
+        return .{ .allocator = allocator, .under = under, .max_id = under.max_id, .trailer = under.trailer };
+    }
+
+    /// The layer's own number for `id`, when `under` has it: `removed`
+    /// hides it.
+    fn underGeneration(self: *const Snapshot, id: u32) ?u16 {
+        const under = self.under orelse return null;
+        if (self.removed.count() != 0 and self.removed.contains(id)) return null;
+        return under.generationOf(id);
+    }
+
     pub fn contains(self: *const Snapshot, id: u32) bool {
+        if (self.under != null) return self.entries.contains(id) or self.underGeneration(id) != null;
         return self.entries.contains(id) or self.baseEntry(id) != null;
     }
 
     pub fn generationOf(self: *const Snapshot, id: u32) ?u16 {
         if (self.entries.get(id)) |entry| return entry.generation;
+        if (self.under != null) return self.underGeneration(id);
         return if (self.baseEntry(id)) |entry| entry.generation else null;
     }
 
     pub fn get(self: *const Snapshot, id: u32) !?Entry {
         if (self.entries.get(id)) |entry| return entry;
+        if (self.under) |under| {
+            if (self.removed.count() != 0 and self.removed.contains(id)) return null;
+            return under.get(id);
+        }
         const entry = self.baseEntry(id) orelse return null;
         const value = try self.base.?.resolve(.{ .id = id, .generation = entry.generation }, 0);
         return .{ .generation = entry.generation, .value = value };
@@ -1802,7 +1827,9 @@ pub const Snapshot = struct {
 
     pub fn remove(self: *Snapshot, id: u32) !void {
         _ = self.entries.remove(id);
-        if (self.baseEntry(id) != null) try self.removed.put(self.allocator, id, {});
+        if (self.under != null) {
+            if (self.underGeneration(id) != null) try self.removed.put(self.allocator, id, {});
+        } else if (self.baseEntry(id) != null) try self.removed.put(self.allocator, id, {});
     }
 
     pub fn clone(self: *const Snapshot, allocator: Allocator) !Snapshot {
@@ -1815,6 +1842,8 @@ pub const Snapshot = struct {
 
     /// Every object number in the graph, ascending.
     pub fn sortedIds(self: *const Snapshot, allocator: Allocator) ![]u32 {
+        // A layer holds only its changes: it is merged, not enumerated.
+        std.debug.assert(self.under == null);
         var ids: std.ArrayList(u32) = .empty;
         try ids.ensureTotalCapacity(allocator, self.entries.count() + if (self.base) |base| base.entries.count() else 0);
         var own = self.entries.keyIterator();
@@ -1878,6 +1907,7 @@ pub const Snapshot = struct {
     /// `dereference(value) == .stream`, without parsing an unmodified source
     /// stream's dictionary when its text already reads as a valid stream.
     pub fn isStream(self: *const Snapshot, value: Object) !bool {
+        if (self.under) |under| if (value == .reference and !self.entries.contains(value.reference.id) and !self.removed.contains(value.reference.id)) return under.isStream(value);
         if (value == .reference and !self.entries.contains(value.reference.id)) {
             if (self.baseEntry(value.reference.id)) |entry| if (entry.generation == value.reference.generation and entry.compressed == null and entry.value == null) {
                 if (try self.base.?.rawText(value.reference.id)) |raw| if (raw.stream) return true;
@@ -1905,6 +1935,12 @@ pub const Snapshot = struct {
         if (self.entries.getPtr(reference.id)) |entry| {
             if (entry.generation != reference.generation) return error.MissingPdfObject;
             entry.* = .{ .generation = entry.generation, .value = value };
+            return;
+        }
+        if (self.under != null) {
+            const generation = self.underGeneration(reference.id) orelse return error.MissingPdfObject;
+            if (generation != reference.generation) return error.MissingPdfObject;
+            try self.entries.put(self.allocator, reference.id, .{ .generation = reference.generation, .value = value });
             return;
         }
         const entry = self.baseEntry(reference.id) orelse return error.MissingPdfObject;
