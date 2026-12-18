@@ -684,6 +684,11 @@ pub const Document = struct {
     context_max_id: u32 = 0,
     embedded: std.ArrayList(embedded_pages.Embedded) = .empty,
     snapshot_cache: ?*SnapshotCache = null,
+    /// The largest object number of the first `count` import batches (see
+    /// contextObjectLimit).
+    imports_limit: struct { count: usize = 0, max_id: u32 = 0 } = .{},
+    /// See settledWrites.
+    batch_writes: struct { count: usize = 0, map: std.AutoHashMapUnmanaged(u32, u32) = .empty } = .{},
     /// A base graph was asked for before: the next request builds the memo.
     snapshot_wanted: bool = false,
     copy_source: ?*CopySource = null,
@@ -762,6 +767,7 @@ pub const Document = struct {
             self.allocator.destroy(batch);
         }
         self.imports.deinit(self.allocator);
+        self.batch_writes.map.deinit(self.allocator);
         self.annotation_transforms.deinit(self.allocator);
         for (self.images.items) |image| image.deinit(self.allocator);
         self.images.deinit(self.allocator);
@@ -1499,7 +1505,19 @@ pub const Document = struct {
     pub fn contextObjectLimit(self: *const Document) u32 {
         var max_id = self.context_max_id;
         if (self.source) |source| max_id = @max(max_id, source.max_id);
-        for (self.imports.items) |previous| max_id = @max(max_id, previous.graph.max_id);
+        // Batches are only appended, and only the last one still changes
+        // (a copier session adds to it): the others' largest number is
+        // remembered, so a call does not visit every batch.
+        const items = self.imports.items;
+        const settled = if (items.len == 0) 0 else items.len - 1;
+        const mutable = @constCast(self);
+        if (self.imports_limit.count > settled) mutable.imports_limit = .{};
+        var memo = self.imports_limit;
+        for (items[memo.count..settled]) |previous| memo.max_id = @max(memo.max_id, previous.graph.max_id);
+        memo.count = settled;
+        mutable.imports_limit = memo;
+        max_id = @max(max_id, memo.max_id);
+        for (items[settled..]) |previous| max_id = @max(max_id, previous.graph.max_id);
         return max_id;
     }
 
@@ -1525,11 +1543,45 @@ pub const Document = struct {
                 result = .{ .generation = entry.generation, .stream = read.value == .stream, .value = read.value, .summary = read.summary };
             }
         };
-        for (self.imports.items) |batch| {
-            if (batch.graph.entries.get(id)) |entry| result = .{ .generation = entry.generation, .stream = entry.value == .stream, .value = entry.value };
-            if (batch.removed.contains(id)) result = null;
-        }
+        const items = self.imports.items;
+        // The last settled batch that writes or removes `id` decides, then
+        // the last batch (see contextObjectLimit): found through an index
+        // instead of a visit to every batch.
+        const settled = if (items.len == 0) 0 else items.len - 1;
+        var first: usize = 0;
+        if (@constCast(self).settledWrites(settled)) |writes| {
+            if (writes.get(id)) |index| result = batchEntry(items[index], id, result);
+            first = settled;
+        } else |_| {}
+        for (items[first..]) |batch| result = batchEntry(batch, id, result);
         return result;
+    }
+
+    fn batchEntry(batch: *const ImportBatch, id: u32, previous: ?ContextEntry) ?ContextEntry {
+        var result = previous;
+        if (batch.graph.entries.get(id)) |entry| result = .{ .generation = entry.generation, .stream = entry.value == .stream, .value = entry.value };
+        if (batch.removed.contains(id)) result = null;
+        return result;
+    }
+
+    /// Object number -> the last of the first `settled` import batches that
+    /// writes or removes it.
+    fn settledWrites(self: *Document, settled: usize) !*const std.AutoHashMapUnmanaged(u32, u32) {
+        const index = &self.batch_writes;
+        if (index.count > settled) {
+            index.map.clearRetainingCapacity();
+            index.count = 0;
+        }
+        while (index.count < settled) : (index.count += 1) {
+            const batch = self.imports.items[index.count];
+            const position: u32 = @intCast(index.count);
+            try index.map.ensureUnusedCapacity(self.allocator, batch.graph.entries.count() + batch.removed.count());
+            var entries = batch.graph.entries.iterator();
+            while (entries.next()) |entry| index.map.putAssumeCapacity(entry.key_ptr.*, position);
+            var removed = batch.removed.keyIterator();
+            while (removed.next()) |id| index.map.putAssumeCapacity(id.*, position);
+        }
+        return &index.map;
     }
 
     pub fn contextObjectState(self: *const Document, reference: parser.Ref) !u32 {
@@ -2903,15 +2955,11 @@ pub const Document = struct {
         }
         const snapshot = &batch.graph;
         const allocator = snapshot.allocator;
-        const fields = try forms.list(snapshot, allocator, decodeText);
-        if (selected) |reference| {
-            var found = false;
-            for (fields) |field| if (std.meta.eql(field.reference, reference)) {
-                found = true;
-                break;
-            };
-            if (!found) return error.UnknownFormField;
-        }
+        // One field: found without listing them all.
+        const fields = if (selected) |reference| one: {
+            const field = try forms.listed(snapshot, reference, allocator, decodeText) orelse return error.UnknownFormField;
+            break :one try allocator.dupe(forms.Field, &.{field});
+        } else try forms.list(snapshot, allocator, decodeText);
         var overrides = try self.stageWidgetAnnotations(snapshot);
         const Plan = struct { page: *Page, xobjects: parser.Object, contents: std.ArrayList(u8) = .empty, next: usize = 0 };
         var plans: std.AutoHashMapUnmanaged(u32, Plan) = .empty;
