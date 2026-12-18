@@ -1103,6 +1103,11 @@ pub const NativeDocument = struct {
         return self._document.formFieldInfo(edit.reference, allocator);
     }
 
+    /// One field's formFieldsJson entry (null once it is not a field).
+    pub fn formFieldInfo(self: *NativeDocument, allocator: std.mem.Allocator, reference: @import("parser.zig").Ref) !?pdf.forms.Field {
+        return self._document.formFieldInfo(reference, allocator);
+    }
+
     pub fn createFormField(self: *NativeDocument, kind: pdf.forms.Kind, name: []const u8) !@import("parser.zig").Ref {
         return self._document.createFormField(kind, name);
     }

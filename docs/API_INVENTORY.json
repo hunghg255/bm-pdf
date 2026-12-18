@@ -38146,6 +38146,7 @@
     "native": [
       "test/annotation-page-search.test.cjs",
       "test/api-inventory.test.cjs",
+      "test/bulk-edits.test.cjs",
       "test/button-fields.test.cjs",
       "test/choice-fields.test.cjs",
       "test/collection-objects.test.cjs",

@@ -940,6 +940,12 @@ pub const Parser = struct {
         // One bit per (length, first byte) of the keys read: a key whose bit
         // is clear repeats none of them, so the scan for it is skipped.
         var seen: u64 = 0;
+        // Past `indexed_from` entries the 64 bits are all set, so keys are
+        // found by a hash index instead of a scan (a dictionary with
+        // thousands of keys would parse in quadratic time).
+        const indexed_from = 32;
+        var index: std.StringHashMapUnmanaged(u32) = .empty;
+        defer index.deinit(scratch_allocator);
         while (true) {
             self.skip();
             if (startsWithAt(self.data, self.position, ">>")) {
@@ -954,6 +960,22 @@ pub const Parser = struct {
             if (key.len == 4 and std.mem.readInt(u32, key[0..4], .little) == type_key and item == .name) {
                 const kind = item.name;
                 if (keyEql(kind, "Page") or keyEql(kind, "Pages") or keyEql(kind, "Catalog")) self.saw_structure = true;
+            }
+            const count = stack.items.len - base;
+            if (count >= indexed_from) {
+                if (index.count() == 0) {
+                    try index.ensureTotalCapacity(scratch_allocator, indexed_from * 2);
+                    for (stack.items[base..], 0..) |entry, position| index.putAssumeCapacity(entry.key, @intCast(position));
+                }
+                const slot = try index.getOrPut(scratch_allocator, key);
+                if (slot.found_existing) {
+                    stack.items[base + slot.value_ptr.*].value = item;
+                    self.repeated_key = true;
+                } else {
+                    slot.value_ptr.* = @intCast(count);
+                    try Scratch(Entry).push(.{ .key = key, .value = item });
+                }
+                continue;
             }
             const bit = @as(u64, 1) << @truncate(key.len *% 7 +% (if (key.len != 0) key[0] else 0));
             var replaced = false;

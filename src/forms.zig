@@ -543,6 +543,39 @@ fn terminalInfo(snapshot: *parser.Snapshot, raw: Object, field: Object, allocato
 
 /// The listing entry of one terminal field, as `list` reports it; null when
 /// the field is not a terminal field of a listed kind.
+/// `single`, for a field `list` would include: it is reached from the
+/// form's /Fields through /Kids (checked by following /Parent up), without
+/// listing every field.
+pub fn listed(snapshot: *parser.Snapshot, reference: parser.Ref, allocator: Allocator, decode: Decoder) !?Field {
+    // (A removed field is no object.)
+    const object = snapshot.dereference(.{ .reference = reference }) catch |failure| return if (failure == error.MissingPdfObject) null else failure;
+    if (object != .dictionary) return null;
+    const info = try single(snapshot, reference, allocator, decode) orelse return null;
+    var current = reference;
+    var depth: usize = 0;
+    while (depth < 128) : (depth += 1) {
+        const dictionary = try snapshot.dereference(.{ .reference = current });
+        if (dictionary != .dictionary) return null;
+        const parent = dictionary.get("Parent") orelse {
+            const roots = try resolveKey(snapshot, try acroForm(snapshot), "Fields");
+            if (roots != .array) return null;
+            for (roots.array) |root| if (root == .reference and std.meta.eql(root.reference, current)) return info;
+            return null;
+        };
+        if (parent != .reference) return null;
+        const kids = try resolveKey(snapshot, try snapshot.dereference(parent), "Kids");
+        if (kids != .array) return null;
+        var found = false;
+        for (kids.array) |kid| if (kid == .reference and std.meta.eql(kid.reference, current)) {
+            found = true;
+            break;
+        };
+        if (!found) return null;
+        current = parent.reference;
+    }
+    return null;
+}
+
 pub fn single(snapshot: *parser.Snapshot, reference: parser.Ref, allocator: Allocator, decode: Decoder) !?Field {
     const raw: Object = .{ .reference = reference };
     const field = try snapshot.dereference(raw);
