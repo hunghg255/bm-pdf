@@ -38165,6 +38165,7 @@
       "test/embedded-pages.test.cjs",
       "test/enums.test.cjs",
       "test/errors.test.cjs",
+      "test/esm-exports.test.cjs",
       "test/filters.test.cjs",
       "test/flate-reader.test.cjs",
       "test/fontkit.test.cjs",

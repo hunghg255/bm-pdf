@@ -1965,6 +1965,12 @@ pub const Snapshot = struct {
         }
         const writer = &output.writer;
         try writer.writeAll("%PDF-1.7\n%\xe2\xe3\xcf\xd3\n");
+        // /Size is one more than the largest object number written, as in
+        // pdf-lib. max_id also counts the source's object streams, its xref
+        // stream and free rows, none of which are written here: a larger
+        // /Size makes incremental writers (e.g. digitorus/pdfsign) keep it and
+        // readers then drop the objects appended past it.
+        var largest: u32 = 0;
         for (ids, offsets, generations) |id, *offset, *generation| {
             if (id == 0) return error.InvalidObjectNumber;
             offset.* = output.written().len;
@@ -1972,6 +1978,7 @@ pub const Snapshot = struct {
                 offset.* = std.math.maxInt(usize);
                 continue;
             };
+            largest = @max(largest, id);
             generation.* = item.generation;
             try writeObjectHeader(writer, id, item.generation);
             try self.writeBody(writer, item.body);
@@ -1984,7 +1991,7 @@ pub const Snapshot = struct {
             if (offset > 9999999999) return error.PdfTooLarge;
             try writeXrefEntry(writer, id, offset, generation);
         }
-        var trailer = try put(self.allocator, self.trailer, "Size", .{ .integer = @as(i64, self.max_id) + 1 });
+        var trailer = try put(self.allocator, self.trailer, "Size", .{ .integer = @as(i64, largest) + 1 });
         trailer = try omit(self.allocator, trailer, &.{ "Prev", "XRefStm" });
         try writer.writeAll("trailer\n");
         try trailer.writeWithStringFormats(writer, &self.string_formats);

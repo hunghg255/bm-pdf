@@ -164,3 +164,25 @@ test('save() Flate-compresses drawn page content unless compress: false; the dec
   const base64 = await (await build()).saveAsBase64();
   assert.ok(Buffer.from(base64, 'base64').length < plain.length / 2);
 });
+
+test('saving without object streams sets the trailer /Size from the objects written, as upstream', async () => {
+  // A source with object streams has numbers for its containers and xref
+  // stream that are not written again. Counting them made /Size too large,
+  // and incremental writers that keep it (digitorus/pdfsign) then appended
+  // objects that readers dropped.
+  const source = await upstream.PDFDocument.create();
+  for (let index = 0; index < 3; index++) source.addPage();
+  const bytes = await source.save({ useObjectStreams: true });
+  const trailerSize = saved => {
+    const text = Buffer.from(saved).toString('latin1');
+    const size = Number([...text.matchAll(/\/Size (\d+)/g)].pop()[1]);
+    const largest = Math.max(...[...text.matchAll(/^(\d+) 0 obj/gm)].map(match => Number(match[1])));
+    return { size, largest };
+  };
+  for (const L of [upstream, native]) {
+    const document = await L.PDFDocument.load(bytes);
+    document.getPage(0).node.set(L.PDFName.of('X'), L.PDFNumber.of(1));
+    const { size, largest } = trailerSize(await document.save({ useObjectStreams: false }));
+    assert.equal(size, largest + 1, L === native ? 'native' : 'upstream');
+  }
+});
