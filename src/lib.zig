@@ -101,6 +101,13 @@ pub fn lentScratchAddress() u32 {
     return if (is_wasm) @intCast(@intFromPtr(lent_scratch.items.ptr)) else 0;
 }
 
+/// wasm: bytes the engine's allocator has handed out and not freed (0
+/// natively). WebAssembly memory only grows, so this, not its size, shows
+/// whether work leaves memory behind.
+pub fn wasmHeapLiveBytes() f64 {
+    return if (is_wasm) @floatFromInt(@import("wasm_heap.zig").liveBytes()) else 0;
+}
+
 /// wasm: the arguments of the per-page calls of PDFObjectCopier
 /// (readLentObjectScratch, copyContextPageScratch), written by JS before
 /// each call: under emnapi every argument read is a call of its own.

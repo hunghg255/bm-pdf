@@ -31,6 +31,13 @@ var big_frees: [big_size_class_count]usize = @splat(0);
 /// Grown memory not handed out yet: [reserve_start, reserve_end).
 var reserve_start: usize = 0;
 var reserve_end: usize = 0;
+/// Bytes handed out and not freed (whole slots and big pages): unlike the
+/// memory's size, which only grows, this falls again when work is freed.
+var live: usize = 0;
+
+pub fn liveBytes() usize {
+    return live;
+}
 
 pub const allocator: Allocator = .{ .ptr = undefined, .vtable = &vtable };
 
@@ -41,6 +48,7 @@ fn alloc(_: *anyopaque, len: usize, alignment: Alignment, _: usize) ?[*]u8 {
     const slot_size = math.ceilPowerOfTwo(usize, actual_len) catch return null;
     const class = math.log2(slot_size) - min_class;
     if (class < size_class_count) {
+        live += slot_size;
         if (frees[class] != 0) {
             const top = frees[class];
             frees[class] = @as(*usize, @ptrFromInt(top + (slot_size - @sizeOf(usize)))).*;
@@ -49,7 +57,10 @@ fn alloc(_: *anyopaque, len: usize, alignment: Alignment, _: usize) ?[*]u8 {
         const next = next_addrs[class];
         if (next % bigpage_size == 0) {
             const page = allocBigPages(1);
-            if (page == 0) return null;
+            if (page == 0) {
+                live -= slot_size;
+                return null;
+            }
             next_addrs[class] = page + slot_size;
             return @ptrFromInt(page);
         }
@@ -57,7 +68,9 @@ fn alloc(_: *anyopaque, len: usize, alignment: Alignment, _: usize) ?[*]u8 {
         return @ptrFromInt(next);
     }
     const address = allocBigPages(bigPagesNeeded(actual_len));
-    return if (address == 0) null else @ptrFromInt(address);
+    if (address == 0) return null;
+    live += math.ceilPowerOfTwoAssert(usize, bigPagesNeeded(actual_len)) * bigpage_size;
+    return @ptrFromInt(address);
 }
 
 fn resize(_: *anyopaque, buf: []u8, alignment: Alignment, new_len: usize, _: usize) bool {
@@ -84,12 +97,14 @@ fn free(_: *anyopaque, buf: []u8, alignment: Alignment, _: usize) void {
     const class = math.log2(slot_size) - min_class;
     const address = @intFromPtr(buf.ptr);
     if (class < size_class_count) {
+        live -= slot_size;
         @as(*usize, @ptrFromInt(address + (slot_size - @sizeOf(usize)))).* = frees[class];
         frees[class] = address;
         return;
     }
     const pages = math.ceilPowerOfTwoAssert(usize, bigPagesNeeded(actual_len));
     const big_class = math.log2(pages);
+    live -= pages * bigpage_size;
     @as(*usize, @ptrFromInt(address + (pages * bigpage_size - @sizeOf(usize)))).* = big_frees[big_class];
     big_frees[big_class] = address;
 }
@@ -135,13 +150,16 @@ fn allocBigPages(n: usize) usize {
 test "wasm_heap: allocations of every size class are usable and reused" {
     if (!builtin.cpu.arch.isWasm()) return error.SkipZigTest;
     var sizes = [_]usize{ 1, 7, 8, 100, 4000, 70_000, 300_000, 5_000_000 };
+    const before = liveBytes();
     for (sizes) |size| {
         const block = try allocator.alloc(u8, size);
+        try std.testing.expect(liveBytes() >= before + size);
         @memset(block, 0xAB);
         allocator.free(block);
         const again = try allocator.alloc(u8, size);
         try std.testing.expectEqual(block.ptr, again.ptr);
         allocator.free(again);
+        try std.testing.expectEqual(before, liveBytes());
     }
     _ = &sizes;
 }
