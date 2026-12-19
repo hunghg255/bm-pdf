@@ -14,7 +14,10 @@ const child = `
 const { soakIteration } = require(${JSON.stringify(path.join(__dirname, '..', 'bench', 'soak-iteration.cjs'))});
 (async () => {
   const wasm = require(${JSON.stringify(path.join(__dirname, '..', 'lib', 'native', 'binding.js'))}).wasmMemory !== undefined;
-  const measure = async () => { global.gc(); await new Promise(r => setTimeout(r, 20)); global.gc(); return process.memoryUsage(); };
+  // WebAssembly memory only grows (toward its allocator's high-water mark),
+  // so for it the engine's live allocations are measured instead.
+  const binding = require(${JSON.stringify(path.join(__dirname, '..', 'lib', 'native', 'binding.js'))});
+  const measure = async () => { global.gc(); await new Promise(r => setTimeout(r, 20)); global.gc(); const usage = process.memoryUsage(); return { heapUsed: usage.heapUsed, external: wasm ? binding.wasmHeapLiveBytes() : usage.external }; };
   for (let i = 0; i < 100; i++) await soakIteration(${JSON.stringify(assets)}, i);
   const before = await measure();
   for (let i = 100; i < 400; i++) await soakIteration(${JSON.stringify(assets)}, i);
@@ -31,9 +34,8 @@ test('memory stays flat over repeated document work', { skip: !fs.existsSync(ass
   // 300 iterations allocate several GB in total; anything retained per
   // iteration would show up as tens of MB here.
   assert.ok(heap < 8 * 1048576, `JS heap grew ${mb(heap)} over 300 iterations`);
-  // WebAssembly memory only grows: it rises toward the allocator's
-  // high-water mark during the first few thousand iterations (about 160 MB
-  // after 10,000 in bench/soak.cjs, levelling off), so only the native
-  // engine is held to the tight bound.
-  assert.ok(external < (wasm ? 48 : 8) * 1048576, `external memory grew ${mb(external)} over 300 iterations`);
+  // Natively, external memory; with WebAssembly, the engine's live
+  // allocations (its memory's size only grows toward the allocator's
+  // high-water mark, in steps, so it is no measure of what is kept).
+  assert.ok(external < 8 * 1048576, `${wasm ? 'engine allocations' : 'external memory'} grew ${mb(external)} over 300 iterations`);
 });
