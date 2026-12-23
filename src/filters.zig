@@ -58,6 +58,13 @@ fn resolveParameter(allocator: Allocator, context: anytype, raw: Object, depth: 
 }
 
 pub fn decode(allocator: Allocator, stream: Object) ![]const u8 {
+    return decodeWith(allocator, allocator, stream);
+}
+
+/// `decode` with the intermediate buffers (each filter's output, and the
+/// inflater's as it grows) in `workspace`, freed before it returns. When
+/// `allocator` is a long-lived arena, they would otherwise stay in it.
+pub fn decodeWith(allocator: Allocator, workspace: Allocator, stream: Object) ![]const u8 {
     if (stream != .stream) return error.ExpectedStream;
     var data = stream.stream.data;
     if (data.len > max_decoded_size) return error.DecodedStreamTooLarge;
@@ -67,7 +74,7 @@ pub fn decode(allocator: Allocator, stream: Object) ![]const u8 {
     const parameters = stream.get("DecodeParms") orelse Object.null;
     if (filters.len > 64) return error.TooManyStreamFilters;
     if (parameters == .array and parameters.array.len != filters.len) return error.InvalidDecodeParameters;
-    var arena = @import("arena.zig").Arena.init(allocator);
+    var arena = @import("arena.zig").Arena.init(workspace);
     defer arena.deinit();
     const temporary = arena.allocator();
     var decoded_total: usize = 0;
