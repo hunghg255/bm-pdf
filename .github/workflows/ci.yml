@@ -153,15 +153,29 @@ jobs:
     # The prebuilt addons come from the package job (cross-compiled on
     # Linux); the platform jobs only try them. A platform job that never got
     # a runner (hosted macOS runners can fail to come online, and the job is
-    # cancelled) does not hold the release back; a failing one does.
+    # cancelled) does not hold the release back; a failing one does. The
+    # matrix reports such a run as failed, so the first step looks at each
+    # platform job.
     if: >-
       !cancelled() && startsWith(github.ref, 'refs/tags/v')
       && needs.test.result == 'success' && needs.package.result == 'success'
-      && (needs.platforms.result == 'success' || needs.platforms.result == 'cancelled')
     needs: [test, package, platforms]
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    permissions:
+      contents: read
+      actions: read
     steps:
+      - name: Platform jobs passed, or never got a runner
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          jobs="$(gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}/jobs?filter=latest&per_page=100")"
+          echo "$jobs" | jq -r '.jobs[] | select(.name | startswith("Package on")) | "\(.name): \(.conclusion) (runner: \(.runner_name // "none"))"'
+          blocking="$(echo "$jobs" | jq -r '[.jobs[] | select(.name | startswith("Package on"))
+            | select(.conclusion != "success" and (.conclusion != "cancelled" or ((.runner_name // "") != "")))] | length')"
+          platforms="$(echo "$jobs" | jq '[.jobs[] | select(.name | startswith("Package on"))] | length')"
+          test "$platforms" -gt 0 && test "$blocking" = 0
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
