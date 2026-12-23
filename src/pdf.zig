@@ -4049,11 +4049,14 @@ pub const Document = struct {
                     }
                 }
                 var start: usize = 0;
+                // The compressor's state (some 400 KB) comes from the
+                // document's allocator and is freed after each segment: in
+                // `temporary` it would stay until the save returns.
                 for (0..page.boundaries.items.len + 1) |segment| {
                     const end = if (segment < page.boundaries.items.len) page.boundaries.items[segment] else page.contents.items.len;
                     const segment_data = page.contents.items[start..end];
                     const segment_stream: parser.Object = if (compress_content and segment_data.len > 0)
-                        .{ .stream = .{ .dictionary = try temporary.dupe(@import("objects.zig").Entry, &.{.{ .key = "Filter", .value = .{ .name = "FlateDecode" } }}), .data = try @import("zlib_deflate.zig").compress(temporary, temporary, segment_data) } }
+                        .{ .stream = .{ .dictionary = try temporary.dupe(@import("objects.zig").Entry, &.{.{ .key = "Filter", .value = .{ .name = "FlateDecode" } }}), .data = try @import("zlib_deflate.zig").compress(temporary, self.allocator, segment_data) } }
                     else
                         .{ .stream = .{ .dictionary = &.{}, .data = segment_data } };
                     try contents.append(temporary, try snapshot.add(segment_stream));
@@ -5210,6 +5213,72 @@ fn exerciseTextWidgetDocument(allocator: Allocator) !void {
     try std.testing.expectEqualStrings("Text", fields[0].text.?);
     try std.testing.expectEqual(@as(u32, 1), fields[0].widget_count);
     try std.testing.expect(!fields[0].needs_appearance);
+}
+
+/// Counts the most bytes held at once.
+const PeakAllocator = struct {
+    child: Allocator,
+    held: usize = 0,
+    peak: usize = 0,
+
+    fn allocator(self: *PeakAllocator) Allocator {
+        return .{ .ptr = self, .vtable = &.{ .alloc = alloc, .resize = resize, .remap = remap, .free = free } };
+    }
+
+    fn grew(self: *PeakAllocator, old: usize, new: usize) void {
+        self.held = self.held - old + new;
+        self.peak = @max(self.peak, self.held);
+    }
+
+    fn alloc(context: *anyopaque, length: usize, alignment: std.mem.Alignment, return_address: usize) ?[*]u8 {
+        const self: *PeakAllocator = @ptrCast(@alignCast(context));
+        const memory = self.child.rawAlloc(length, alignment, return_address) orelse return null;
+        self.grew(0, length);
+        return memory;
+    }
+
+    fn resize(context: *anyopaque, memory: []u8, alignment: std.mem.Alignment, length: usize, return_address: usize) bool {
+        const self: *PeakAllocator = @ptrCast(@alignCast(context));
+        if (!self.child.rawResize(memory, alignment, length, return_address)) return false;
+        self.grew(memory.len, length);
+        return true;
+    }
+
+    fn remap(context: *anyopaque, memory: []u8, alignment: std.mem.Alignment, length: usize, return_address: usize) ?[*]u8 {
+        const self: *PeakAllocator = @ptrCast(@alignCast(context));
+        const moved = self.child.rawRemap(memory, alignment, length, return_address) orelse return null;
+        self.grew(memory.len, length);
+        return moved;
+    }
+
+    fn free(context: *anyopaque, memory: []u8, alignment: std.mem.Alignment, return_address: usize) void {
+        const self: *PeakAllocator = @ptrCast(@alignCast(context));
+        self.child.rawFree(memory, alignment, return_address);
+        self.grew(memory.len, 0);
+    }
+};
+
+test "saving with object streams frees each stream's workspace, and so does reading them back" {
+    // 2000 pages: some 40 object streams written, then read back. Each
+    // stream's compressor state (some 400 KB) and each decoded stream's
+    // intermediate buffers used to stay until the save returned, or for
+    // as long as the document lived.
+    var document = Document.init(std.testing.allocator);
+    defer document.deinit();
+    for (0..2000) |index| _ = try document.insertPage(@intCast(index), 300, 400);
+    var counting: PeakAllocator = .{ .child = std.testing.allocator };
+    const saved = try document.saveWithOptions(counting.allocator(), .{ .format = .object_streams });
+    defer counting.allocator().free(saved);
+    // About 5 MB here; 16 MB when every stream's workspace stayed.
+    try std.testing.expect(counting.peak < 8 * 1024 * 1024);
+
+    var reading: PeakAllocator = .{ .child = std.testing.allocator };
+    var loaded = try Document.load(reading.allocator(), saved);
+    defer loaded.deinit();
+    const again = try loaded.saveWithOptions(reading.allocator(), .{ .format = .object_streams });
+    defer reading.allocator().free(again);
+    // About 11 MB here; 22 MB before.
+    try std.testing.expect(reading.peak < 15 * 1024 * 1024);
 }
 
 test "checkbox insertion does not retain compression workspace buffers" {

@@ -675,7 +675,7 @@ pub const Source = struct {
     }
 
     fn decoded(self: *Source, stream: Object) ![]const u8 {
-        const data = try filters.decode(self.arena.allocator(), try filters.resolve(self.arena.allocator(), stream, self));
+        const data = try filters.decodeWith(self.arena.allocator(), self.arena.child_allocator, try filters.resolve(self.arena.allocator(), stream, self));
         if (data.len > 256 * 1024 * 1024 - self.decoded_bytes) return error.DecodedStreamTooLarge;
         self.decoded_bytes += data.len;
         return data;
@@ -2135,8 +2135,14 @@ pub const Snapshot = struct {
             try writer.writeAll("\nendobj\n");
         }
         for (chunks.items, chunk_ids.items) |chunk, stream_id| {
-            var offsets: std.Io.Writer.Allocating = .init(temporary);
-            var bodies: std.Io.Writer.Allocating = .init(temporary);
+            // Each object stream's text and compressor state live only until
+            // it is written: in `temporary` they would add up over hundreds
+            // of streams (some 400 KB each) until the save returns.
+            var chunk_arena = @import("arena.zig").Arena.init(allocator);
+            defer chunk_arena.deinit();
+            const scratch = chunk_arena.allocator();
+            var offsets: std.Io.Writer.Allocating = .init(scratch);
+            var bodies: std.Io.Writer.Allocating = .init(scratch);
             for (chunk.items) |id| {
                 try objects.writeInteger(&offsets.writer, id);
                 try offsets.writer.writeByte(' ');
@@ -2147,13 +2153,13 @@ pub const Snapshot = struct {
             }
             const first = offsets.written().len;
             try offsets.writer.writeAll(bodies.written());
-            const dictionary = try temporary.dupe(objects.Entry, &.{
+            const dictionary = try scratch.dupe(objects.Entry, &.{
                 .{ .key = "Filter", .value = .{ .name = "FlateDecode" } },
                 .{ .key = "Type", .value = .{ .name = "ObjStm" } },
                 .{ .key = "N", .value = .{ .integer = @intCast(chunk.items.len) } },
                 .{ .key = "First", .value = .{ .integer = @intCast(first) } },
             });
-            const stream = Object{ .stream = .{ .dictionary = dictionary, .data = try @import("zlib_deflate.zig").compress(temporary, temporary, offsets.written()) } };
+            const stream = Object{ .stream = .{ .dictionary = dictionary, .data = try @import("zlib_deflate.zig").compress(scratch, scratch, offsets.written()) } };
             try rows.append(temporary, .{ .id = stream_id, .kind = 1, .second = output.written().len, .third = 0 });
             try writer.print("{d} 0 obj\n", .{stream_id});
             try stream.writeWithStringFormats(writer, &self.string_formats);
