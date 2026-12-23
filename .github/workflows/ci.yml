@@ -150,7 +150,14 @@ jobs:
 
   publish:
     name: Publish to npm
-    if: startsWith(github.ref, 'refs/tags/v')
+    # The prebuilt addons come from the package job (cross-compiled on
+    # Linux); the platform jobs only try them. A platform job that never got
+    # a runner (hosted macOS runners can fail to come online, and the job is
+    # cancelled) does not hold the release back; a failing one does.
+    if: >-
+      !cancelled() && startsWith(github.ref, 'refs/tags/v')
+      && needs.test.result == 'success' && needs.package.result == 'success'
+      && (needs.platforms.result == 'success' || needs.platforms.result == 'cancelled')
     needs: [test, package, platforms]
     runs-on: ubuntu-latest
     timeout-minutes: 15
