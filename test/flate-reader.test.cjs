@@ -86,3 +86,19 @@ test('native Flate match bounds and code-length guards fail before modifying cal
   assert.throws(() => binding.expandFlateMatch(Buffer.from('ABC'), 2, 1), /InvalidFlateMatchBounds/);
   assert.throws(() => binding.buildFlateHuffman(Buffer.from([16])), /InvalidFlateCodeLengths/);
 });
+
+test('Flate, LZW, ASCII85 and run-length readers make no engine call per symbol', () => {
+  // Each such call copied the whole output on WebAssembly: decoding a 24 MB PDF took 30 s.
+  const binding = require('../lib/native/binding');
+  const names = ['buildFlateHuffman', 'copyFlateMatch', 'expandFlateMatch', 'stepLzwReader', 'decodeAscii85Group', 'decodeRunLengthBlock'];
+  const saved = names.map(name => binding[name]);
+  for (const name of names) binding[name] = () => { throw new Error(`engine call: ${name}`); };
+  try {
+    const input = Buffer.from('hello hello hello '.repeat(2000));
+    const decode = (Reader, bytes) => Buffer.from(new Reader(new native.Stream(Uint8Array.from(bytes)), undefined, 1).decode()).toString();
+    assert.equal(decode(native.FlateStream, deflateSync(input)), input.toString());
+    assert.equal(decode(native.LZWStream, [0x80, 0x0b, 0x60, 0x50, 0x22, 0x0c, 0x0c, 0x85, 0x01]), '-----A---B');
+    assert.equal(decode(native.Ascii85Stream, Buffer.from('87cURD]i,"Ebo80~>')), 'Hello World!');
+    assert.equal(decode(native.RunLengthStream, [2, 65, 66, 67, 254, 90, 128]), 'ABCZZZ');
+  } finally { names.forEach((name, index) => { binding[name] = saved[index]; }); }
+});

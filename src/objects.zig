@@ -1,4 +1,5 @@
 const std = @import("std");
+const unaligned = @import("unaligned.zig");
 const builtin = @import("builtin");
 const Allocator = std.mem.Allocator;
 
@@ -146,15 +147,15 @@ inline fn put(writer: *std.Io.Writer, bytes: []const u8) !void {
     const source = bytes.ptr;
     // Two overlapping loads and stores cover any length in each range.
     if (length >= 8) {
-        const head = std.mem.readInt(u64, source[0..8], .little);
-        const tail = std.mem.readInt(u64, source[length - 8 ..][0..8], .little);
-        std.mem.writeInt(u64, target[0..8], head, .little);
-        std.mem.writeInt(u64, target[length - 8 ..][0..8], tail, .little);
+        const head = unaligned.load(u64, source[0..8]);
+        const tail = unaligned.load(u64, source[length - 8 ..][0..8]);
+        unaligned.store(u64, target[0..8], head);
+        unaligned.store(u64, target[length - 8 ..][0..8], tail);
     } else if (length >= 4) {
-        const head = std.mem.readInt(u32, source[0..4], .little);
-        const tail = std.mem.readInt(u32, source[length - 4 ..][0..4], .little);
-        std.mem.writeInt(u32, target[0..4], head, .little);
-        std.mem.writeInt(u32, target[length - 4 ..][0..4], tail, .little);
+        const head = unaligned.load(u32, source[0..4]);
+        const tail = unaligned.load(u32, source[length - 4 ..][0..4]);
+        unaligned.store(u32, target[0..4], head);
+        unaligned.store(u32, target[length - 4 ..][0..4], tail);
     } else if (length > 0) {
         target[0] = source[0];
         target[length / 2] = source[length / 2];

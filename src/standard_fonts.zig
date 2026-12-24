@@ -1,4 +1,5 @@
 const std = @import("std");
+const unaligned = @import("unaligned.zig");
 const Allocator = std.mem.Allocator;
 
 pub const names = [_][]const u8{
@@ -352,8 +353,8 @@ fn kerning(font: u32, data: []const u8, left: u8, right: u8) i16 {
     while (start < end) {
         const middle = start + (end - start) / 2;
         const offset = 520 + middle * 4;
-        const candidate = std.mem.readInt(u16, data[offset..][0..2], .little);
-        if (candidate == key) return std.mem.readInt(i16, data[offset + 2 ..][0..2], .little);
+        const candidate = unaligned.load(u16, data[offset..][0..2]);
+        if (candidate == key) return unaligned.load(i16, data[offset + 2 ..][0..2]);
         if (candidate < key) start = middle + 1 else end = middle;
     }
     return 0;
@@ -372,7 +373,7 @@ pub fn width(font: u32, text: []const u8, size: f64) !f64 {
     var previous: ?u8 = null;
     while (points.next()) |point| {
         const code = try encodePoint(font, point);
-        total += @floatFromInt(std.mem.readInt(u16, data[6 + @as(usize, code) * 2 ..][0..2], .little));
+        total += @floatFromInt(unaligned.load(u16, data[6 + @as(usize, code) * 2 ..][0..2]));
         if (previous) |left| total += @floatFromInt(kerning(font, data, left, code));
         previous = code;
     }

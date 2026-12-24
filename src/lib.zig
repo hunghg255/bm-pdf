@@ -1,4 +1,5 @@
 const std = @import("std");
+const unaligned = @import("unaligned.zig");
 const napi = @import("napi");
 const pdf = @import("pdf.zig");
 const standard_fonts = @import("standard_fonts.zig");
@@ -222,21 +223,21 @@ fn packContextNodes(allocator: std.mem.Allocator, nodes: []const pdf.ContextNode
                 position += 1;
             },
             .Number => {
-                std.mem.writeInt(u64, output[position..][0..8], @bitCast(value.number), .little);
+                unaligned.store(u64, output[position..][0..8], @bitCast(value.number));
                 position += 8;
             },
             .Reference => {
-                std.mem.writeInt(u32, output[position..][0..4], value.reference.id, .little);
-                std.mem.writeInt(u32, output[position + 4 ..][0..4], value.reference.generation, .little);
+                unaligned.store(u32, output[position..][0..4], value.reference.id);
+                unaligned.store(u32, output[position + 4 ..][0..4], value.reference.generation);
                 position += 8;
             },
             .Name, .Literal, .Hex, .Stream => {
-                std.mem.writeInt(u32, output[position..][0..4], @intCast(value.data.len), .little);
+                unaligned.store(u32, output[position..][0..4], @intCast(value.data.len));
                 @memcpy(output[position + 4 ..][0..value.data.len], value.data);
                 position += 4 + value.data.len;
             },
             .Array, .Dictionary => {
-                std.mem.writeInt(u32, output[position..][0..4], @intCast(node.count), .little);
+                unaligned.store(u32, output[position..][0..4], @intCast(node.count));
                 position += 4;
             },
             else => {},

@@ -1,4 +1,5 @@
 const std = @import("std");
+const unaligned = @import("unaligned.zig");
 const Allocator = std.mem.Allocator;
 const Writer = std.Io.Writer;
 pub const parser = @import("parser.zig");
@@ -35,6 +36,7 @@ test {
     _ = @import("text_layout.zig");
     _ = @import("saved_blocks.zig");
     _ = @import("deflate_small.zig");
+    _ = @import("unaligned.zig");
     _ = @import("filters.zig");
     _ = @import("inflate.zig");
     _ = @import("svg.zig");
@@ -2568,7 +2570,7 @@ pub const Document = struct {
 
     fn appendU32(output: *std.ArrayList(u8), number: u32) void {
         var bytes: [4]u8 = undefined;
-        std.mem.writeInt(u32, &bytes, number, .little);
+        unaligned.store(u32, &bytes, number);
         output.appendSliceAssumeCapacity(&bytes);
     }
 
@@ -2614,8 +2616,8 @@ pub const Document = struct {
             .reference => |target| {
                 const space = try packSpace(allocator, output, 9);
                 space[0] = @intFromEnum(Kind.Reference);
-                std.mem.writeInt(u32, space[1..5], target.id, .little);
-                std.mem.writeInt(u32, space[5..9], target.generation, .little);
+                unaligned.store(u32, space[1..5], target.id);
+                unaligned.store(u32, space[5..9], target.generation);
             },
             .name => |name| try packBytes(allocator, output, .Name, name),
             .string => |data| {
@@ -2659,13 +2661,13 @@ pub const Document = struct {
     fn packCount(allocator: Allocator, output: *std.ArrayList(u8), kind: ContextScalarKind, count: usize) !void {
         const space = try packSpace(allocator, output, 5);
         space[0] = @intFromEnum(kind);
-        std.mem.writeInt(u32, space[1..5], @intCast(count), .little);
+        unaligned.store(u32, space[1..5], @intCast(count));
     }
 
     fn packNumber(allocator: Allocator, output: *std.ArrayList(u8), number: f64) !void {
         const space = try packSpace(allocator, output, 9);
         space[0] = @intFromEnum(ContextScalarKind.Number);
-        std.mem.writeInt(u64, space[1..9], @bitCast(number), .little);
+        unaligned.store(u64, space[1..9], @bitCast(number));
     }
 
     fn packBytes(allocator: Allocator, output: *std.ArrayList(u8), kind: ContextScalarKind, bytes: []const u8) !void {
@@ -2674,7 +2676,7 @@ pub const Document = struct {
         output.items.len += 5 + bytes.len;
         const space = output.items[start..];
         space[0] = @intFromEnum(kind);
-        std.mem.writeInt(u32, space[1..5], @intCast(bytes.len), .little);
+        unaligned.store(u32, space[1..5], @intCast(bytes.len));
         @memcpy(space[5..], bytes);
     }
 
