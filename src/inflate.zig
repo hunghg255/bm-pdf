@@ -1,7 +1,9 @@
 //! A table-driven zlib/DEFLATE decoder that writes straight into one output
 //! buffer. std.compress.flate streams through std.Io readers a few bits per
 //! call; PDF streams are decoded whole, so a direct decoder is several times
-//! faster. Callers fall back to std.compress.flate when this one reports an
+//! faster. The table entries and the fast loop follow libdeflate's design:
+//! an entry holds everything needed to act on its symbol, and the next entry
+//! is loaded before the current match is copied. Callers fall back to std.compress.flate when this one reports an
 //! error, so its error cases only need to be conservative, not identical.
 const std = @import("std");
 const unaligned = @import("unaligned.zig");
@@ -9,18 +11,35 @@ const Allocator = std.mem.Allocator;
 
 pub const Error = error{ InvalidFlateStream, DecodedStreamTooLarge, OutOfMemory };
 
-const primary_bits = 9;
-const distance_primary_bits = 7;
-// Entry layout: bits 0..15 symbol (or subtable offset), 16..23 code length
-// (or subtable index bits), bit 24 subtable link, bit 25 valid.
-const valid_flag: u32 = 1 << 25;
-const link_flag: u32 = 1 << 24;
+// Entry layout. Bits 0..7: input bits to drop (code plus extra bits; for a
+// link, the first-level bits). Bits 8..11: the code's own bits (for a link,
+// its subtable's index bits). Bits 16..30: literal, length or distance base,
+// or subtable offset. Everything but literals, lengths and distances is
+// `special`: a link, the end of the block, or an invalid code.
+const literal_flag: u32 = 1 << 31;
+const special_flag: u32 = 1 << 15;
+const link_flag: u32 = 1 << 14;
+const end_flag: u32 = 1 << 13;
+const invalid_entry: u32 = special_flag;
 
-fn Table(comptime first_bits: comptime_int, comptime capacity: comptime_int) type {
+/// `first_bits` is the most a first level is indexed by, and `symbols` holds
+/// each symbol's entry without its code length.
+fn Table(comptime first_bits: comptime_int, comptime capacity: comptime_int, comptime symbols: []const u32) type {
     return struct {
         entries: [capacity]u32 = undefined,
+        /// Index bits of the first level.
+        bits: u6 = first_bits,
 
         const Self = @This();
+
+        inline fn make(symbol: usize, length: usize, used: usize) u32 {
+            const width: u32 = @intCast(length - used);
+            return symbols[symbol] + (width << 8) + width;
+        }
+
+        inline fn link(start: usize, bits: usize) u32 {
+            return special_flag | link_flag | (@as(u32, @intCast(start)) << 16) | (@as(u32, @intCast(bits)) << 8) | first_bits;
+        }
 
         /// Builds the decoding table of a canonical code; rejects
         /// over-subscribed codes. Unused (incomplete) slots stay invalid.
@@ -60,15 +79,11 @@ fn Table(comptime first_bits: comptime_int, comptime capacity: comptime_int) typ
             var code: usize = 0;
             var end: usize = @as(usize, 1) << @intCast(length);
             if (length <= first_bits) while (true) {
-                entries[code] = valid_flag | (@as(u32, @intCast(length)) << 16) | sorted[index];
+                entries[code] = make(sorted[index], length, 0);
                 index += 1;
                 if (code == end - 1) {
-                    // The last code: copy the filled part up to every
-                    // remaining first-level slot.
-                    while (length < first_bits) : (length += 1) {
-                        @memcpy(entries[end .. 2 * end], entries[0..end]);
-                        end *= 2;
-                    }
+                    // The last code: a first level this wide covers all.
+                    self.bits = @intCast(length);
                     return;
                 }
                 code = nextCode(code, end);
@@ -88,6 +103,7 @@ fn Table(comptime first_bits: comptime_int, comptime capacity: comptime_int) typ
                 }
             };
             // Longer codes, through subtables under their first-level prefix.
+            self.bits = first_bits;
             end = 1 << first_bits;
             var prefix: usize = std.math.maxInt(usize);
             var start: usize = 0;
@@ -105,9 +121,9 @@ fn Table(comptime first_bits: comptime_int, comptime capacity: comptime_int) typ
                     }
                     end = start + (@as(usize, 1) << @intCast(bits));
                     if (end > capacity) return error.InvalidFlateStream;
-                    entries[prefix] = valid_flag | link_flag | (@as(u32, @intCast(bits)) << 16) | @as(u32, @intCast(start));
+                    entries[prefix] = link(start, bits);
                 }
-                const entry = valid_flag | (@as(u32, @intCast(length)) << 16) | sorted[index];
+                const entry = make(sorted[index], length, first_bits);
                 index += 1;
                 var slot = start + (code >> first_bits);
                 const stride = @as(usize, 1) << @intCast(length - first_bits);
@@ -135,8 +151,9 @@ fn Table(comptime first_bits: comptime_int, comptime capacity: comptime_int) typ
             for (1..16) |length| if (counts[length] != 0) {
                 longest = length;
             };
+            self.bits = first_bits;
             // A complete code writes every first-level slot.
-            if (left != 0) @memset(self.entries[0 .. 1 << first_bits], 0);
+            if (left != 0) @memset(self.entries[0 .. 1 << first_bits], invalid_entry);
             var used: usize = 1 << first_bits;
             if (longest > first_bits) {
                 // Widest code under each first-level prefix, to size subtables.
@@ -156,8 +173,8 @@ fn Table(comptime first_bits: comptime_int, comptime capacity: comptime_int) typ
                     const bits = width - first_bits;
                     const size = @as(usize, 1) << @intCast(bits);
                     if (used + size > capacity) return error.InvalidFlateStream;
-                    @memset(self.entries[used .. used + size], 0);
-                    self.entries[prefix] = valid_flag | link_flag | (@as(u32, bits) << 16) | @as(u32, @intCast(used));
+                    @memset(self.entries[used .. used + size], invalid_entry);
+                    self.entries[prefix] = link(used, bits);
                     used += size;
                 }
             }
@@ -165,14 +182,15 @@ fn Table(comptime first_bits: comptime_int, comptime capacity: comptime_int) typ
                 if (length == 0) continue;
                 const reversed: usize = reverse(next[length], length);
                 next[length] += 1;
-                const entry = valid_flag | (@as(u32, length) << 16) | @as(u32, @intCast(symbol));
                 if (length <= first_bits) {
+                    const entry = make(symbol, length, 0);
                     var slot = reversed;
                     while (slot < (1 << first_bits)) : (slot += @as(usize, 1) << @intCast(length)) self.entries[slot] = entry;
                 } else {
-                    const link = self.entries[reversed & ((1 << first_bits) - 1)];
-                    const base: usize = link & 0xffff;
-                    const bits: u5 = @intCast((link >> 16) & 0xff);
+                    const entry = make(symbol, length, first_bits);
+                    const parent = self.entries[reversed & ((1 << first_bits) - 1)];
+                    const base: usize = (parent >> 16) & 0x7fff;
+                    const bits: u5 = @intCast((parent >> 8) & 0xf);
                     const sub_length: u5 = @intCast(length - first_bits);
                     var slot = reversed >> first_bits;
                     while (slot < (@as(usize, 1) << bits)) : (slot += @as(usize, 1) << sub_length) self.entries[base + slot] = entry;
@@ -193,15 +211,36 @@ fn reverse(code: u16, length: u8) u16 {
     return @bitReverse(code) >> @intCast(16 - @as(u5, @intCast(length)));
 }
 
-// Complete codes fit (zlib's bounds are 1332 and 402); larger incomplete
-// ones are rejected, and the caller falls back to std's decoder.
-const LiteralTable = Table(primary_bits, 2048);
-const DistanceTable = Table(distance_primary_bits, 1024);
-
 const length_base = [29]u16{ 3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 15, 17, 19, 23, 27, 31, 35, 43, 51, 59, 67, 83, 99, 115, 131, 163, 195, 227, 258 };
 const length_extra = [29]u8{ 0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2, 3, 3, 3, 3, 4, 4, 4, 4, 5, 5, 5, 5, 0 };
 const distance_base = [30]u16{ 1, 2, 3, 4, 5, 7, 9, 13, 17, 25, 33, 49, 65, 97, 129, 193, 257, 385, 513, 769, 1025, 1537, 2049, 3073, 4097, 6145, 8193, 12289, 16385, 24577 };
 const distance_extra = [30]u8{ 0, 0, 0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6, 7, 7, 8, 8, 9, 9, 10, 10, 11, 11, 12, 12, 13, 13 };
+
+const literal_symbols = blk: {
+    var symbols: [288]u32 = @splat(invalid_entry);
+    for (0..256) |symbol| symbols[symbol] = literal_flag | (symbol << 16);
+    symbols[256] = special_flag | end_flag;
+    for (length_base, length_extra, 257..) |base, extra, symbol| symbols[symbol] = (@as(u32, base) << 16) | extra;
+    break :blk symbols;
+};
+const distance_symbols = blk: {
+    var symbols: [30]u32 = undefined;
+    for (distance_base, distance_extra, 0..) |base, extra, symbol| symbols[symbol] = (@as(u32, base) << 16) | extra;
+    break :blk symbols;
+};
+const code_length_symbols = blk: {
+    var symbols: [19]u32 = undefined;
+    for (&symbols, 0..) |*entry, symbol| entry.* = symbol << 16;
+    break :blk symbols;
+};
+
+const primary_bits = 11;
+const distance_primary_bits = 8;
+// Complete codes fit (zlib's `enough` bounds are 2342 and 402); larger
+// incomplete ones are rejected, and the caller falls back to std's decoder.
+const LiteralTable = Table(primary_bits, 2400, &literal_symbols);
+const DistanceTable = Table(distance_primary_bits, 1024, &distance_symbols);
+const CodeLengthTable = Table(7, 128, &code_length_symbols);
 
 const Bits = struct {
     input: []const u8,
@@ -229,10 +268,6 @@ const Bits = struct {
             self.buffer |= byte << @intCast(self.count);
             self.count += 8;
         }
-    }
-
-    inline fn peek(self: *Bits, comptime width: u6) u64 {
-        return self.buffer & ((@as(u64, 1) << width) - 1);
     }
 
     inline fn drop(self: *Bits, width: u32) void {
@@ -265,20 +300,31 @@ const Bits = struct {
     }
 };
 
-inline fn decodeSymbol(bits: *Bits, entries: []const u32, comptime first: u6) Error!u32 {
-    var entry = entries[@intCast(bits.peek(first))];
+/// Decodes one symbol and drops its code and extra bits. Returns its entry
+/// and the value of its extra bits.
+inline fn decodeSymbol(bits: *Bits, table: anytype) Error!struct { u32, u32 } {
+    var entry = table.entries[@intCast(bits.buffer & mask(table.bits))];
     if (entry & link_flag != 0) {
-        bits.drop(first);
-        const width: u6 = @intCast((entry >> 16) & 0xff);
-        const index = bits.buffer & ((@as(u64, 1) << width) - 1);
-        entry = entries[(entry & 0xffff) + @as(usize, @intCast(index))];
-        if (entry & valid_flag == 0) return error.InvalidFlateStream;
-        bits.drop(((entry >> 16) & 0xff) - first);
-        return entry & 0xffff;
+        bits.drop(entry & 0xff);
+        entry = table.entries[subtableSlot(entry, bits.buffer)];
     }
-    if (entry & valid_flag == 0) return error.InvalidFlateStream;
-    bits.drop((entry >> 16) & 0xff);
-    return entry & 0xffff;
+    if (entry & special_flag != 0 and entry & end_flag == 0) return error.InvalidFlateStream;
+    const extra = extraBits(entry, bits.buffer);
+    bits.drop(entry & 0xff);
+    return .{ entry, extra };
+}
+
+inline fn mask(width: u32) u64 {
+    return (@as(u64, 1) << @as(u6, @truncate(width))) - 1;
+}
+
+inline fn subtableSlot(entry: u32, buffer: u64) usize {
+    return (entry >> 16) + @as(usize, @intCast(buffer & mask((entry >> 8) & 0xf)));
+}
+
+/// The extra bits of a length or distance entry; `buffer` starts at its code.
+inline fn extraBits(entry: u32, buffer: u64) u32 {
+    return @truncate((buffer & mask(entry)) >> @as(u6, @truncate(entry >> 8)));
 }
 
 const Tables = struct {
@@ -386,6 +432,23 @@ test "partial decoding keeps the data before damage and ignores the trailer" {
     try std.testing.expectError(error.InvalidFlateStream, zlibPartial(allocator, &.{ 0x78, 0x01, 0x07, 0x00 }, 16));
 }
 
+test "partial decoding of a truncated stream keeps exactly the text before the cut" {
+    const allocator = std.testing.allocator;
+    var text: [9000]u8 = undefined;
+    var prng = std.Random.DefaultPrng.init(3);
+    // The space is the first of the shortest codes: all zeros, like the bits
+    // supplied past the end. Few matches, whose codes would be shorter.
+    for (&text) |*byte| byte.* = if (prng.random().uintLessThan(u8, 8) == 0) ' ' else ' ' + prng.random().uintLessThan(u8, 200);
+    const compressed = try @import("filters.zig").compress(allocator, allocator, &text);
+    defer allocator.free(compressed);
+    for (1..8) |eighths| {
+        const partial = try zlibPartial(allocator, compressed[0 .. compressed.len * eighths / 8], 1 << 20);
+        defer allocator.free(partial);
+        try std.testing.expect(partial.len > text.len * (eighths - 1) / 8 and partial.len < text.len);
+        try std.testing.expectEqualSlices(u8, text[0..partial.len], partial);
+    }
+}
+
 const code_length_order = [19]u8{ 16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15 };
 
 fn readDynamic(bits: *Bits, tables: *Tables) Error!void {
@@ -399,14 +462,15 @@ fn readDynamic(bits: *Bits, tables: *Tables) Error!void {
         bits.refill();
         code_lengths[symbol] = @intCast(bits.take(3));
     }
-    var length_table: Table(7, 128) = undefined;
+    var length_table: CodeLengthTable = undefined;
     try length_table.build(&code_lengths);
     var lengths: [320]u8 = @splat(0);
     var index: usize = 0;
     const total = literal_count + distance_count;
     while (index < total) {
         bits.refill();
-        const symbol = try decodeSymbol(bits, &length_table.entries, 7);
+        const entry, _ = try decodeSymbol(bits, &length_table);
+        const symbol = entry >> 16;
         switch (symbol) {
             0...15 => {
                 lengths[index] = @intCast(symbol);
@@ -434,76 +498,204 @@ fn readDynamic(bits: *Bits, tables: *Tables) Error!void {
     try tables.distances.build(lengths[literal_count..total]);
 }
 
-fn block(allocator: Allocator, output: *std.ArrayList(u8), reader: *Bits, tables: *const Tables, limit: usize) Error!void {
-    // A local copy, so the compiler can keep it in registers: through the
-    // pointer, every output write could alias it.
-    var local = reader.*;
-    defer reader.* = local;
-    const bits = &local;
-    // The hot loop of every inflate, audited instead of checked: table
-    // indexes are below 2^bits (first level) or inside the subtable `build`
-    // sized and bounds-checked; writes stay below `room`, which keeps a
-    // longest match plus eight spare bytes inside the capacity; match
-    // sources start at or after 0 because `distance <= begin` is checked.
+/// Whether 16-byte vectors are single registers.
+const vectors = (std.simd.suggestVectorLength(u8) orelse 0) >= 16;
+/// The bytes a match is copied by.
+const Chunk = if (vectors) @Vector(16, u8) else u64;
+
+inline fn copyChunk(buffer: [*]u8, target: usize, source: usize) void {
+    @as(*align(1) Chunk, @ptrCast(buffer + target)).* = @as(*align(1) const Chunk, @ptrCast(buffer + source)).*;
+}
+
+/// Copies a match; may write up to `overshoot` bytes past its end.
+const overshoot = 32;
+inline fn copyMatch(buffer: [*]u8, begin: usize, distance: usize, count: usize) void {
     @setRuntimeSafety(false);
-    const literals: []const u32 = &tables.literals.entries;
-    const distances: []const u32 = &tables.distances.entries;
+    const size = @sizeOf(Chunk);
+    const end = begin + count;
+    var target = begin;
+    if (distance >= size) {
+        // Each chunk is read from bytes already written.
+        while (true) {
+            copyChunk(buffer, target, target - distance);
+            copyChunk(buffer, target + size, target + size - distance);
+            target += 2 * size;
+            if (target >= end) return;
+        }
+    }
+    if (distance == 1) {
+        const word = @as(u64, buffer[begin - 1]) * 0x0101010101010101;
+        while (true) {
+            unaligned.store(u64, buffer[target..][0..8], word);
+            unaligned.store(u64, buffer[target + 8 ..][0..8], word);
+            target += 16;
+            if (target >= end) return;
+        }
+    }
+    // Overlapping words: each one makes `distance` more bytes valid.
+    const step = @min(distance, 8);
+    while (true) {
+        unaligned.store(u64, buffer[target..][0..8], unaligned.load(u64, buffer[target - distance ..][0..8]));
+        target += step;
+        if (target >= end) return;
+    }
+}
+
+/// The local state of the fast loop. Only the low byte of `count` counts, so
+/// whole entries can be subtracted from it.
+const Hold = struct {
+    buffer: u64,
+    count: u32,
+    position: usize,
+
+    inline fn refill(self: *Hold, input: [*]const u8) void {
+        @setRuntimeSafety(false);
+        self.buffer |= unaligned.load(u64, input[self.position..][0..8]) << @truncate(self.count);
+        self.position += 7 - ((self.count >> 3) & 7);
+        self.count |= 56;
+    }
+
+    inline fn drop(self: *Hold, entry: u32) void {
+        self.buffer >>= @truncate(entry);
+        self.count -%= entry;
+    }
+};
+
+/// Input and output space the fast loop needs at the start of a turn: two
+/// refills; two literals and a longest match.
+const fast_input = 24;
+const fast_output = 3 + 258 + overshoot;
+
+fn block(allocator: Allocator, output: *std.ArrayList(u8), reader: *Bits, tables: *const Tables, limit: usize) Error!void {
     // Longest match plus the spare bytes of word-wise copies.
     const reserve = 258 + 8;
-    var buffer = output.allocatedSlice();
-    var length = output.items.len;
-    defer output.items.len = length;
     while (true) {
-        if (buffer.len - length < reserve) {
-            output.items.len = length;
-            try output.ensureUnusedCapacity(allocator, @max(reserve, length));
-            buffer = output.allocatedSlice();
+        if (output.capacity - output.items.len < reserve) {
+            try output.ensureUnusedCapacity(allocator, @max(reserve, output.items.len));
         }
-        // Writes below `room` need no capacity check.
-        const room = buffer.len - reserve;
-        // At most two literals per refill: a refill leaves at least 56 bits
-        // and a code takes at most 15.
-        bits.refill();
-        var symbol = try decodeSymbol(bits, literals, primary_bits);
-        if (symbol < 256) {
-            if (length == limit) return error.DecodedStreamTooLarge;
-            buffer[length] = @intCast(symbol);
-            length += 1;
-            if (length > room) continue;
-            symbol = try decodeSymbol(bits, literals, primary_bits);
-            if (symbol < 256) {
-                if (length == limit) return error.DecodedStreamTooLarge;
-                buffer[length] = @intCast(symbol);
-                length += 1;
-                continue;
-            }
+        const space = @min(output.capacity, limit);
+        if (reader.input.len >= fast_input and reader.position <= reader.input.len - fast_input and
+            space >= fast_output and output.items.len <= space - fast_output)
+        {
+            if (try fastLoop(output, reader, tables, space - fast_output)) return;
+            // Little room may be left: check again before writing more.
+            continue;
         }
-        if (symbol == 256) return;
-        const code = symbol - 257;
-        if (code >= 29) return error.InvalidFlateStream;
-        // At least 26 bits remain: a length code's extra bits take 5.
-        const count = length_base[code] + bits.take(length_extra[code]);
-        bits.refill();
-        const distance_code = try decodeSymbol(bits, distances, distance_primary_bits);
-        if (distance_code >= 30) return error.InvalidFlateStream;
-        const distance = distance_base[distance_code] + bits.take(distance_extra[distance_code]);
-        if (bits.exhausted()) return error.InvalidFlateStream;
-        const begin = length;
+        // Near the end of the input, the buffer or the limit: one symbol at
+        // a time, with every check.
+        reader.refill();
+        const entry, const extra = try decodeSymbol(reader, &tables.literals);
+        // Bits past the end of the input decode to nothing.
+        if (reader.exhausted()) return error.InvalidFlateStream;
+        if (entry & literal_flag != 0) {
+            if (output.items.len == limit) return error.DecodedStreamTooLarge;
+            output.appendAssumeCapacity(@truncate(entry >> 16));
+            continue;
+        }
+        if (entry & end_flag != 0) return;
+        const count = (entry >> 16) + extra;
+        reader.refill();
+        const distance_entry, const distance_extra_value = try decodeSymbol(reader, &tables.distances);
+        const distance = (distance_entry >> 16) + distance_extra_value;
+        if (reader.exhausted()) return error.InvalidFlateStream;
+        const begin = output.items.len;
         if (distance > begin) return error.InvalidFlateStream;
         if (count > limit - begin) return error.DecodedStreamTooLarge;
-        length = begin + count;
-        if (distance >= 8) {
-            // Each word is read from bytes already written.
-            var at: usize = 0;
-            while (at < count) : (at += 8) {
-                const word = unaligned.load(u64, buffer[begin - distance + at ..][0..8]);
-                unaligned.store(u64, buffer[begin + at ..][0..8], word);
+        output.items.len += count;
+        for (output.items[begin..], output.items[begin - distance ..][0..count]) |*target, source| target.* = source;
+    }
+}
+
+/// Decodes until the block ends (returns true) or the input or output is too
+/// close to its end (false). `last` is the last output length to go on from.
+fn fastLoop(output: *std.ArrayList(u8), reader: *Bits, tables: *const Tables, last: usize) Error!bool {
+    // The hot loop of every inflate, audited instead of checked. Table
+    // indexes are below 2^bits (first level) or inside the subtable `build`
+    // sized and bounds-checked. A turn starts with at least 56 bits and
+    // `fast_input` bytes: two literals, a length and its extra bits take at
+    // most 11 + 11 + 20 bits, a distance 28, and both refills stay inside
+    // the input. It writes at most `fast_output` bytes, and match sources
+    // start at or after 0 because `distance <= length` is checked.
+    @setRuntimeSafety(false);
+    const input = reader.input.ptr;
+    const last_input = reader.input.len - fast_input;
+    const literals = &tables.literals.entries;
+    const distances = &tables.distances.entries;
+    const literal_mask = mask(tables.literals.bits);
+    const distance_mask = mask(tables.distances.bits);
+    const buffer = output.items.ptr;
+    var length = output.items.len;
+    // Local copies, so the compiler can keep them in registers: through the
+    // pointers, every output write could alias them.
+    var hold = Hold{ .buffer = reader.buffer, .count = reader.count, .position = reader.position };
+    defer {
+        output.items.len = length;
+        reader.buffer = hold.buffer;
+        reader.count = hold.count & 0xff;
+        reader.position = hold.position;
+    }
+    hold.refill(input);
+    var entry = literals[@intCast(hold.buffer & literal_mask)];
+    while (true) {
+        var saved = hold.buffer;
+        hold.drop(entry);
+        if (entry & literal_flag != 0) {
+            buffer[length] = @truncate(entry >> 16);
+            length += 1;
+            entry = literals[@intCast(hold.buffer & literal_mask)];
+            saved = hold.buffer;
+            hold.drop(entry);
+            if (entry & literal_flag != 0) {
+                buffer[length] = @truncate(entry >> 16);
+                length += 1;
+                entry = literals[@intCast(hold.buffer & literal_mask)];
+                saved = hold.buffer;
+                hold.drop(entry);
+                if (entry & literal_flag != 0) {
+                    buffer[length] = @truncate(entry >> 16);
+                    length += 1;
+                    hold.refill(input);
+                    entry = literals[@intCast(hold.buffer & literal_mask)];
+                    if (hold.position <= last_input and length <= last) continue;
+                    return false;
+                }
             }
-        } else if (distance == 1) {
-            @memset(buffer[begin..][0..count], buffer[begin - 1]);
-        } else {
-            for (begin..begin + count) |at| buffer[at] = buffer[at - distance];
         }
+        if (entry & special_flag != 0) {
+            if (entry & link_flag != 0) {
+                entry = literals[subtableSlot(entry, hold.buffer)];
+                saved = hold.buffer;
+                hold.drop(entry);
+                if (entry & literal_flag != 0) {
+                    buffer[length] = @truncate(entry >> 16);
+                    length += 1;
+                    hold.refill(input);
+                    entry = literals[@intCast(hold.buffer & literal_mask)];
+                    if (hold.position <= last_input and length <= last) continue;
+                    return false;
+                }
+            }
+            if (entry & end_flag != 0) return true;
+            if (entry & special_flag != 0) return error.InvalidFlateStream;
+        }
+        const count = (entry >> 16) + extraBits(entry, saved);
+        if (hold.count & 0xff < 28) hold.refill(input);
+        entry = distances[@intCast(hold.buffer & distance_mask)];
+        if (entry & special_flag != 0) {
+            if (entry & link_flag == 0) return error.InvalidFlateStream;
+            hold.drop(entry & 0xff);
+            entry = distances[subtableSlot(entry, hold.buffer)];
+            if (entry & special_flag != 0) return error.InvalidFlateStream;
+        }
+        const distance = (entry >> 16) + extraBits(entry, hold.buffer);
+        hold.drop(entry);
+        if (distance > length) return error.InvalidFlateStream;
+        // Loaded before the copy: the two do not depend on each other.
+        hold.refill(input);
+        entry = literals[@intCast(hold.buffer & literal_mask)];
+        copyMatch(buffer, length, distance, count);
+        length += count;
+        if (hold.position > last_input or length > last) return false;
     }
 }
 
@@ -542,6 +734,24 @@ test "inflate round-trips std's deflate output (fixed, dynamic and stored blocks
     try std.testing.expectEqualStrings("abc", decoded);
 }
 
+test "inflate stays inside its buffer when matches end near the capacity" {
+    // Long matches and few literals: the output grows many times, and the
+    // fast loop stops at every distance from the end of the buffer.
+    const allocator = std.testing.allocator;
+    const filters = @import("filters.zig");
+    var data: [60000]u8 = undefined;
+    for ([_]usize{ 1, 2, 3, 7, 8, 9, 15, 16, 17, 40, 300 }) |period| {
+        for (&data, 0..) |*byte, index| byte.* = @truncate((index % period) *% 37 +% index / 5000);
+        for (0..40) |cut| {
+            const compressed = try filters.compress(allocator, allocator, data[0 .. data.len - cut * 7]);
+            defer allocator.free(compressed);
+            const decoded = try zlib(allocator, compressed, 1 << 20);
+            defer allocator.free(decoded);
+            try std.testing.expectEqualSlices(u8, data[0 .. data.len - cut * 7], decoded);
+        }
+    }
+}
+
 test "inflate rejects bad headers, checksums and codes" {
     const allocator = std.testing.allocator;
     try std.testing.expectError(error.InvalidFlateStream, zlib(allocator, &.{ 0x79, 0x9c, 0x03, 0x00 }, 16));
@@ -549,22 +759,29 @@ test "inflate rejects bad headers, checksums and codes" {
     try std.testing.expectError(error.InvalidFlateStream, zlib(allocator, &.{ 0x78, 0x01, 0x07, 0x00 }, 16));
 }
 
-/// Adler-32, sixteen bytes per step.
+/// Adler-32 over columns: each 16-bit lane adds up one byte position of
+/// successive chunks, so a chunk costs a few additions and no multiplication.
+/// Without vector instructions a lane is a quarter of a 64-bit integer.
 fn adler32(data: []const u8) u32 {
     const modulus = 65521;
-    // The most bytes before the sums must be reduced (zlib's NMAX).
-    const run = 5552 / 16 * 16;
-    const weights: @Vector(16, u32) = .{ 16, 15, 14, 13, 12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1 };
+    const width = if (vectors) 16 else 8;
+    // The most chunks a 16-bit lane of `later` holds: 255 * 23 * 22 / 2.
+    const most = 23;
+    // Reducing after this many bytes keeps the sums below 2^32 (zlib's NMAX).
+    const run = 5552 / (width * most) * (width * most);
     var a: u32 = 1;
     var b: u32 = 0;
     var rest = data;
     while (rest.len > 0) {
         const length = @min(rest.len, run);
         var index: usize = 0;
-        while (index + 16 <= length) : (index += 16) {
-            const chunk: @Vector(16, u32) = @as(@Vector(16, u8), rest[index..][0..16].*);
-            b += a * 16 + @reduce(.Add, chunk * weights);
-            a += @reduce(.Add, chunk);
+        while (length - index >= width) {
+            const chunks: usize = @min((length - index) / width, most);
+            const sum, const weighted, const later = columns(rest[index..].ptr, chunks);
+            // A byte counts once for itself and every byte after it.
+            b += a * @as(u32, @intCast(chunks * width)) + later * width + weighted;
+            a += sum;
+            index += chunks * width;
         }
         for (rest[index..length]) |byte| {
             a += byte;
@@ -575,6 +792,45 @@ fn adler32(data: []const u8) u32 {
         rest = rest[length..];
     }
     return (b << 16) | a;
+}
+
+/// The sum of `count` chunks' bytes, the sum weighted by each byte's distance
+/// from the end of its chunk, and the sum of every chunk's bytes times the
+/// number of chunks after it.
+inline fn columns(data: [*]const u8, count: usize) struct { u32, u32, u32 } {
+    @setRuntimeSafety(false);
+    if (vectors) {
+        const Lanes = @Vector(16, u16);
+        const Wide = @Vector(16, u32);
+        var sums: Lanes = @splat(0);
+        var later: Lanes = @splat(0);
+        for (0..count) |index| {
+            later +%= sums;
+            sums +%= @as(Lanes, @as(*align(1) const @Vector(16, u8), @ptrCast(data + index * 16)).*);
+        }
+        const weights: Wide = .{ 16, 15, 14, 13, 12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1 };
+        return .{ @reduce(.Add, @as(Wide, sums)), @reduce(.Add, @as(Wide, sums) * weights), @reduce(.Add, @as(Wide, later)) };
+    }
+    // Bytes 0, 2, 4, 6 of a word and bytes 1, 3, 5, 7.
+    const lanes = 0x00ff00ff00ff00ff;
+    var sums = [2]u64{ 0, 0 };
+    var later = [2]u64{ 0, 0 };
+    for (0..count) |index| {
+        const word = unaligned.load(u64, data[index * 8 ..][0..8]);
+        later[0] += sums[0];
+        later[1] += sums[1];
+        sums[0] += word & lanes;
+        sums[1] += (word >> 8) & lanes;
+    }
+    var totals = [3]u32{ 0, 0, 0 };
+    inline for (0..8) |byte| {
+        const shift = byte / 2 * 16;
+        const sum: u32 = @as(u16, @truncate(sums[byte % 2] >> shift));
+        totals[0] += sum;
+        totals[1] += sum * @as(u32, 8 - byte);
+        totals[2] += @as(u16, @truncate(later[byte % 2] >> shift));
+    }
+    return .{ totals[0], totals[1], totals[2] };
 }
 
 test "adler32 matches the standard library at every length" {
@@ -591,16 +847,13 @@ test "adler32 matches the standard library at every length" {
     try std.testing.expectEqual(std.hash.Adler32.hash(&data), adler32(&data));
 }
 
-/// The symbol and code length the table gives for the next 15 input bits.
-fn lookup(entries: []const u32, comptime first: u6, pattern: u64) ?[2]u32 {
-    var entry = entries[@intCast(pattern & ((@as(u64, 1) << first) - 1))];
-    if (entry & valid_flag == 0) return null;
-    if (entry & link_flag != 0) {
-        const width: u6 = @intCast((entry >> 16) & 0xff);
-        entry = entries[(entry & 0xffff) + @as(usize, @intCast((pattern >> first) & ((@as(u64, 1) << width) - 1)))];
-        if (entry & valid_flag == 0) return null;
-    }
-    return .{ entry & 0xffff, (entry >> 16) & 0xff };
+/// The entry the table gives for the next 15 input bits, and the bits of its
+/// code before the subtable.
+fn lookup(table: anytype, pattern: u64) ?[2]u32 {
+    const entry = table.entries[@intCast(pattern & mask(table.bits))];
+    if (entry & link_flag == 0) return if (entry == invalid_entry) null else .{ entry, 0 };
+    const long = table.entries[subtableSlot(entry, pattern >> @intCast(entry & 0xff))];
+    return if (long == invalid_entry) null else .{ long, entry & 0xff };
 }
 
 test "complete-code tables decode like the general builder" {
@@ -628,11 +881,11 @@ test "complete-code tables decode like the general builder" {
         if (symbols == 30) {
             var general: DistanceTable = undefined;
             var complete: DistanceTable = undefined;
-            try compareBuilders(DistanceTable, distance_primary_bits, &general, &complete, lengths[0..30]);
+            try compareBuilders(DistanceTable, &general, &complete, lengths[0..30]);
         } else {
             var general: LiteralTable = undefined;
             var complete: LiteralTable = undefined;
-            compareBuilders(LiteralTable, primary_bits, &general, &complete, lengths[0..288]) catch |err| {
+            compareBuilders(LiteralTable, &general, &complete, lengths[0..288]) catch |err| {
                 // Codes too long for the table's capacity fail in both.
                 if (err != error.InvalidFlateStream) return err;
             };
@@ -640,7 +893,7 @@ test "complete-code tables decode like the general builder" {
     }
 }
 
-fn compareBuilders(comptime T: type, comptime first: u6, general: *T, complete: *T, lengths: []const u8) !void {
+fn compareBuilders(comptime T: type, general: *T, complete: *T, lengths: []const u8) !void {
     var counts: [16]u16 = @splat(0);
     for (lengths) |length| counts[length] += 1;
     counts[0] = 0;
@@ -653,8 +906,8 @@ fn compareBuilders(comptime T: type, comptime first: u6, general: *T, complete: 
     try fast;
     var pattern: u64 = 0;
     while (pattern < 1 << 15) : (pattern += 1) {
-        const expected = lookup(&general.entries, first, pattern);
-        const actual = lookup(&complete.entries, first, pattern);
+        const expected = lookup(general, pattern);
+        const actual = lookup(complete, pattern);
         try std.testing.expectEqual(expected, actual);
         try std.testing.expect(expected != null);
     }
