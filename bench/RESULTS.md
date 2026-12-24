@@ -193,6 +193,8 @@ Fixed while measuring: a lookup of an object the context had already lent out re
 
 ## Recent changes
 
+- The stream readers (`decodePDFRawStream`, `lib/core/decode/readers.js`) handle single matches, LZW codes, ASCII85 groups and runs in JavaScript. They called the engine for each one, and on WebAssembly every call copied the ArrayBuffers behind its arguments, so decoding was quadratic in the output size. Decoding all 2,137 Flate streams of bixby_guide.pdf went from about 30 s to 0.16 s on WebAssembly; LZW-decoding 256 KB went from 7 s to 3 ms on WebAssembly and from 83 ms to 3 ms natively.
+- Hot loops load and store words with `src/unaligned.zig`. In ReleaseSmall `std.mem.readInt` and `writeInt` compile to byte-by-byte copies. The WebAssembly inflater alone is 1.3-1.9x faster; loading a file made of object streams takes about 17% less time, decoding a PNG about 10% less, and the module is 1.4 KB smaller. Most whole-document scenarios are unchanged.
 - Copied pages are written from their source text (with renumbered references) until they change, instead of re-serializing the parsed copy. Page templates are recorded while pages are loaded.
 - Arenas are a single-threaded bump allocator (src/arena.zig). Zig's std arena is thread-safe and paid atomic operations on every allocation.
 - Large saved outputs (512 KiB and up) are copied with non-temporal stores, which skip reading the destination into the cache.

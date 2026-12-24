@@ -4,6 +4,7 @@
 //! faster. Callers fall back to std.compress.flate when this one reports an
 //! error, so its error cases only need to be conservative, not identical.
 const std = @import("std");
+const unaligned = @import("unaligned.zig");
 const Allocator = std.mem.Allocator;
 
 pub const Error = error{ InvalidFlateStream, DecodedStreamTooLarge, OutOfMemory };
@@ -213,7 +214,7 @@ const Bits = struct {
     inline fn refill(self: *Bits) void {
         if (self.count > 56) return;
         if (self.position + 8 <= self.input.len) {
-            const word = std.mem.readInt(u64, self.input[self.position..][0..8], .little);
+            const word = unaligned.load(u64, self.input[self.position..][0..8]);
             self.buffer |= word << @intCast(self.count);
             self.position += (63 - self.count) >> 3;
             self.count |= 56;
@@ -495,8 +496,8 @@ fn block(allocator: Allocator, output: *std.ArrayList(u8), reader: *Bits, tables
             // Each word is read from bytes already written.
             var at: usize = 0;
             while (at < count) : (at += 8) {
-                const word = std.mem.readInt(u64, buffer[begin - distance + at ..][0..8], .little);
-                std.mem.writeInt(u64, buffer[begin + at ..][0..8], word, .little);
+                const word = unaligned.load(u64, buffer[begin - distance + at ..][0..8]);
+                unaligned.store(u64, buffer[begin + at ..][0..8], word);
             }
         } else if (distance == 1) {
             @memset(buffer[begin..][0..count], buffer[begin - 1]);

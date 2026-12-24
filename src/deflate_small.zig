@@ -4,6 +4,7 @@
 //! stream, which costs far more than the few hundred bytes being compressed;
 //! for such inputs the fixed code's output is within a few percent.
 const std = @import("std");
+const unaligned = @import("unaligned.zig");
 const Allocator = std.mem.Allocator;
 
 /// Inputs up to this size go through `zlib`; larger ones use std's encoder.
@@ -83,8 +84,8 @@ fn hash(comptime table_bits: comptime_int, bytes: []const u8, at: usize) usize {
 inline fn matchLength(bytes: []const u8, start: usize, at: usize, longest: usize) usize {
     var length: usize = 0;
     while (length + 8 <= longest) {
-        const a = std.mem.readInt(u64, bytes[start + length ..][0..8], .little);
-        const b = std.mem.readInt(u64, bytes[at + length ..][0..8], .little);
+        const a = unaligned.load(u64, bytes[start + length ..][0..8]);
+        const b = unaligned.load(u64, bytes[at + length ..][0..8]);
         const difference = a ^ b;
         if (difference != 0) return length + @ctz(difference) / 8;
         length += 8;
